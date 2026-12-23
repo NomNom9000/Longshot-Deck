@@ -330,7 +330,7 @@ All of it is in gen/:
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads (and
   that it is called through its slot, with a mod's code module; such a stub's, all the setjmp owners) and the setjmp owner
-  there, and the function called in place of a thunk (one B to another function: `lift::Program::called`); its edits' key,
+  there (a call of one, and a jump to one, takes a host setjmp), and the function called in place of a thunk (one B to another function: `lift::Program::called`); its edits' key,
   `FunctionEdits::key`; its profile counts; for a function the mods' switches
   change, its switches and each version's inputs), and each unit a key of the lifter, the
   IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when

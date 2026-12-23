@@ -1041,6 +1041,184 @@ fn a_setjmp_owner_put_in_an_import_slot_has_its_longjmps_come_back() {
     }
 }
 
+/// The C harness of [`a_jump_to_a_setjmp_owner_has_its_longjmps_come_back`], after [`SETJMP_HARNESS`]'s start and
+/// host/hos_setjmp.c. FNS stands for the functions' addresses, LIVE for whether the stub reads its slot.
+const SETJMP_JUMPS_HARNESS: &str = r#"
+uint8_t a64_dirty[4096 + 4096 / 256];
+#define DECLARE(a) void f_##a(Ctx *);
+FNS(DECLARE)
+void *a64_lookup(uint64_t t) {
+#define IS(a) if (t == 0x##a) return (void *)f_##a;
+    FNS(IS)
+    return 0;
+}
+static int bad;
+void a64_icall(Ctx *c, uint64_t t) {
+    void (*f)(Ctx *) = (void (*)(Ctx *))a64_lookup(t);
+    if (f) { f(IN(c)); return; }
+    printf("FAIL a jump to %#llx\n", (unsigned long long)t); exit(1);
+}
+void a64_icall_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_icall(OUT(c), t); }
+void a64_ijump_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_ijump_hook(OUT(c), t); a64_icall(OUT(c), t); }
+void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) {
+    (void)c, (void)insn;
+    printf("FAIL the guest stopped at %#llx\n", (unsigned long long)pc); bad = 1;   /* (after its bl longjmp) */
+}
+/* (the owner gives its x19, 7, once its longjmp came back; the caller adds its own, 5) */
+static void check(const char *what, void (*f)(Ctx *), uint64_t x0) {
+    Ctx c; memset(&c, 0, sizeof c);
+    c.x[0] = x0; c.x[1] = 0x80000800; c.x[8] = 0x80000014; c.x[19] = 77; c.x[31] = 0x80000f00;
+    f(IN(&c));
+    if (c.x[0] != 12) { printf("FAIL %s: x0 %d, not 12\n", what, (int)c.x[0]); bad = 1; }
+    if (hos_setjmp_depth(&c)) { printf("FAIL %s: a slot is left\n", what); bad = 1; }
+}
+int main(void) {
+    char *mem = mmap((void *)0x200080000000, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    if (mem == MAP_FAILED) { puts("FAIL no memory"); return 1; }
+    uint64_t *slot = (uint64_t *)(mem + 0x1f8);
+    check("a bl", f_80000070, 0);
+    check("a bl of a b", f_80000080, 0);
+    check("a bl of code that ends in a b", f_80000090, 0);
+    check("a bl of a cbz", f_800000a0, 0);
+    check("a bl of code that runs on into it", f_800000b0, 0);
+    check("a loop of jumps between two functions, longer than the host's stack", f_800000c0, 3000000);
+    if (!LIVE) return bad;
+    static const uint64_t held[] = {0x80000100, 0x80000140, 0x80000148};
+    for (int i = 0; i < 3; i++) {
+        *slot = held[i];
+        printf("the slot holds %#llx\n", (unsigned long long)held[i]);
+        check("a bl of the stub", f_80000060, 0);
+        check("a blr of the stub", f_80000050, 0);
+    }
+    return bad;
+}
+"#;
+
+/// A function that jumps to one that calls setjmp, as compiled code ends in a call: its longjmps come back to it, with
+/// a mod's module or without, and where an import slot holds the function that jumps.
+#[test]
+fn a_jump_to_a_setjmp_owner_has_its_longjmps_come_back() {
+    const X19_5: u32 = 0xd280_00b3; // mov x19, #5
+    const ADD_X0_X19: u32 = 0x8b13_0000; // add x0, x0, x19
+    const X9_0: u32 = 0xd280_0009; // mov x9, #0
+    let b = |from: u32, to: u32| 0x1400_0000 | (to.wrapping_sub(from) >> 2 & 0x3ff_ffff);
+    let bl = |from: u32, to: u32| b(from, to) | 0x8000_0000;
+    let caller = |at: u32, to: u32| [X19_5, bl(at + 4, to), ADD_X0_X19, RET];
+    let mut words = vec![0u32; 0x200 / 4];
+    let mut put = |at: u32, code: &[u32]| words[at as usize / 4..][..code.len()].copy_from_slice(code);
+    put(0x14, &[0x9000_0010, 0xf940_fe11, 0x9107_e210, 0xd61f_0220]); // an import stub of the slot at 0x1f8
+    put(0x24, &[ADD_X0_1, RET]);
+    put(0x30, &[0xa900_7833, 0xd280_0000, RET]); // setjmp: stp x19, x30, [x1]; mov x0, #0; ret
+    put(0x40, &[0xa940_7833, 0xd280_0020, 0xd61f_03c0]); // longjmp: ldp x19, x30, [x1]; mov x0, #1; br x30
+    put(0x50, &[X19_5, BLR_X8, ADD_X0_X19, RET]);
+    put(0x60, &caller(0x60, 0x14));
+    put(0x70, &caller(0x70, 0x100));
+    put(0x80, &caller(0x80, 0x140));
+    put(0x90, &caller(0x90, 0x148));
+    put(0xa0, &caller(0xa0, 0x150));
+    put(0xb0, &caller(0xb0, 0xfc));
+    put(0xc0, &caller(0xc0, 0x180));
+    put(0xfc, &[X9_0]); // (into the owner)
+    // the owner: stp x19, x30, [sp, #-16]!; mov x19, #7; bl setjmp; cbnz x0, #12; bl longjmp; udf; mov x0, x19;
+    // ldp x19, x30, [sp], #16; ret
+    let (setjmp, longjmp) = (bl(0x108, 0x30), bl(0x110, 0x40));
+    put(0x100, &[0xa9bf_7bf3, 0xd280_00f3, setjmp, 0xb500_0060, longjmp, 0, 0xaa13_03e0, 0xa8c1_7bf3, RET]);
+    put(0x140, &[b(0x140, 0x100)]);
+    put(0x148, &[X9_0, b(0x14c, 0x100)]);
+    put(0x150, &[0xb4ff_fd80, RET]); // cbz x0, the owner
+    // an owner that jumps round to its caller X0 times: sub x0, x0, #1; cbz x0, #8; b the caller; mov x9, x30;
+    // bl setjmp; mov x30, x9; mov x0, #7; ret
+    let (keep, back) = (0xaa1e_03e9, 0xaa09_03fe);
+    put(0x160, &[0xd100_0400, 0xb400_0040, b(0x168, 0x180), keep, bl(0x170, 0x30), back, 0xd280_00e0, RET]);
+    put(0x180, &[b(0x180, 0x160)]);
+    words[0x1f8 / 4] = BASE as u32 + 0x24;
+    let mem: Vec<u8> = words.iter().flat_map(|w: &u32| w.to_le_bytes()).collect();
+    let module = |name: &str, base: u64, size: u64| Module {
+        name: name.into(),
+        base,
+        size,
+        build_id: String::new(),
+        segments: vec![Segment { name: ".text".into(), addr: base, size }],
+    };
+    let entries: [u64; 19] = [
+        0x14, 0x24, 0x30, 0x40, 0x50, 0x60, 0x70, 0x80, 0x90, 0xa0, 0xb0, 0xc0, 0xfc, 0x100, 0x140, 0x148, 0x150,
+        0x160, 0x180,
+    ];
+    let entries = entries.map(|e| BASE + e);
+    let names = std::collections::HashMap::from([(BASE + 0x30, "setjmp".to_string())]);
+    let opts = llvm::Options {
+        polls: false,
+        mark_bitmap: false,
+        dirty_pages: 4096,
+        memory_base: 0x2000_0000_0000,
+        ..llvm::Options::default()
+    };
+    let host = include_str!("../../../../host/hos_setjmp.c");
+    let host: String = host.lines().filter(|l| !l.starts_with("#include")).map(|l| format!("{l}\n")).collect();
+    for live in [false, true] {
+        let modules = match live {
+            true => vec![module("main", BASE, 0xf0), module("mod0.subsdk9", BASE + 0xf0, 0x110)],
+            false => vec![module("main", BASE, 0x200)],
+        };
+        let img = Image::new(BASE, mem.clone(), modules).unwrap();
+        let p =
+            cfg::discover(&img, cfg::Inputs { entries: entries.into(), names: names.clone(), ..Default::default() });
+        assert_eq!(
+            p.setjmp_owners,
+            BTreeMap::from([(BASE + 0x100, vec![BASE + 0x10c]), (BASE + 0x160, vec![BASE + 0x174])])
+        );
+        assert_eq!((p.live_slots, p.mod_setjmp), (live, live));
+        let all: Vec<u64> = p.functions.keys().copied().collect();
+        let fns: String = all.iter().map(|a| format!(" X({a:08x})")).collect();
+        let defines = format!("#define LIVE {}\n#define FNS(X){fns}\n", u8::from(live));
+        let c = format!("{}{host}{defines}{SETJMP_JUMPS_HARNESS}", SETJMP_HARNESS[0]);
+        runs(&img, &p, &all, opts, &format!("setjmp-jumps-{live}"), &c);
+    }
+}
+
+/// An owner's code that comes round to its start keeps the host setjmp it runs in, and a function the owner may jump
+/// round to takes none, as far as the lift can tell; another function's jump there takes one. The functions' keys tell
+/// them apart.
+#[test]
+fn an_owners_own_jump_to_its_start_takes_no_second_setjmp() {
+    // 0x00: bl setjmp (0x10); 0x04: cbz x0, #-4; 0x08: ret; 0x0c: b 0x00; 0x10: ret
+    let img = image(&[0x9400_0004, 0xb4ff_ffe0, RET, 0x17ff_fffd, RET]);
+    let mut p = plan(&[(BASE, 3), (BASE + 4, 2), (BASE + 0xc, 1), (BASE + 0x10, 1)]);
+    p.setjmp_owners.insert(BASE, vec![BASE + 4]);
+    let taken = |e: u64| lifted(&img, &p, &NONE, BASE + e).body.to_string().contains("setjmp");
+    assert!(!taken(4), "the owner's own code");
+    assert!(taken(0xc), "another function");
+    let key = |p: &Plan| Program::new(&img, p, &NONE).inputs(BASE + 4);
+    let mut apart = p.clone();
+    apart.functions.insert(BASE, cfg::plan::Function::from_pcs([BASE + 0x10], BTreeSet::new()));
+    assert_ne!(key(&p), key(&apart), "whether it is the owner's is in its inputs");
+    let round = |ends: u32, live: bool, switched: &BTreeSet<u64>| {
+        // 0x00: bl setjmp (0x14); 0x04: what the owner ends in; 0x08: ret; 0x0c: b 0x00; 0x10: b 0x0c; 0x14: ret
+        let img = image(&[0x9400_0005, ends, RET, 0x17ff_fffd, B_BACK_4, RET]);
+        let mut p = plan(&[(BASE, 3), (BASE + 8, 1), (BASE + 0xc, 1), (BASE + 0x10, 1), (BASE + 0x14, 1)]);
+        p.setjmp_owners.insert(BASE, vec![BASE + 4]);
+        p.live_slots = live;
+        p.jump_tables.insert(BASE + 4, vec![BASE + 8]);
+        if live {
+            p.plt.insert(BASE + 0x10, cfg::plan::Plt { target: BASE + 0x14, slot: BASE + 0x20 });
+        }
+        let program = Program::new(&img, &p, &NONE).switching(switched);
+        let taken = program.lift(BASE + 0xc).unwrap().body.to_string().contains("setjmp");
+        assert_eq!(program.inputs(BASE + 0xc).contains(":plain"), !taken, "its key says so");
+        taken
+    };
+    let none = BTreeSet::new();
+    assert!(round(RET, false, &none));
+    assert!(round(0x1400_0004, false, &none), "b 0x14, which returns");
+    assert!(!round(B_FWD_8, false, &none), "b 0x0c: round at once");
+    assert!(!round(0xb400_0060, false, &none), "cbz x0, 0x10: round through another");
+    assert!(!round(0xd61f_0100, false, &none), "br x8: anywhere, whatever table it has");
+    assert!(!round(0x1400_0003, true, &none), "b 0x10, a stub that reads its slot");
+    assert!(!round(0x1400_0004, false, &BTreeSet::from([BASE + 0x14])), "b 0x14, which a mod's switch changes");
+    p.setjmp_owners.insert(BASE, vec![BASE + 4; mir::SETJMP_RETS + 1]);
+    assert!(Program::new(&img, &p, &NONE).lift(BASE + 0xc).is_err(), "more returns than a slot holds");
+}
+
 #[test]
 fn a_replaced_blr_sets_its_return_address() {
     let img = image(&[BLR_X8, RET]);

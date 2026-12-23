@@ -597,6 +597,8 @@ pub struct Session {
     edits: Edits,
     /// The functions the mods' switches change, by entry, with their versions.
     switched: BTreeMap<u64, switches::Switched>,
+    /// Those functions' entries.
+    switched_entries: BTreeSet<u64>,
     /// The game's main module's build (the profile's never-run functions are only said for it).
     build: String,
     profile: Option<profile::Profile>,
@@ -897,6 +899,7 @@ impl Session {
             image,
             plan,
             edits,
+            switched_entries: switched.keys().copied().collect(),
             switched,
             build,
             profile,
@@ -973,7 +976,9 @@ impl Session {
     }
 
     fn program(&self) -> Program<'_> {
-        Program::new(&self.image, &self.plan, &self.edits.functions).keeping(&self.kept_thunks)
+        Program::new(&self.image, &self.plan, &self.edits.functions)
+            .keeping(&self.kept_thunks)
+            .switching(&self.switched_entries)
     }
 
     /// What the profile says of the function at `entry`.
