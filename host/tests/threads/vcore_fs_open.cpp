@@ -39,7 +39,7 @@ void hos_vcore_back(void) { if (!held) held = 1, takes++; }
 
 /* resolve_path builds the prompt file on the first open. */
 typedef struct { int handles, writers; char work[HOS_FS_PATH]; } Save;
-enum { MOUNT_PLAIN, MOUNT_STAGED, SLOT_PROGRESS = 1, SAVE_READ = 1, SAVE_UNKNOWN_LOAD = 5 };
+enum { MOUNT_PLAIN, MOUNT_STAGED, MOUNT_DIRECT, SLOT_PROGRESS = 1, SAVE_READ = 1, SAVE_UNKNOWN_LOAD = 5 };
 typedef struct { Save *owner; uint64_t serial; int mode; } SaveMount;
 static Save staged;
 static int mount_current(SaveMount access) { (void)access; return 1; }
@@ -103,7 +103,9 @@ static HosRomfsFile *hos_romfs_open(const char *rel) {
     return rom_found ? &rom_file : NULL;
 }
 static void hos_romfs_file_close(HosRomfsFile *f) { (void)f; }
-typedef struct { HANDLE h; HosRomfsFile *rom; int writable, aliased; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; } Handle;
+typedef struct { HANDLE h; HosRomfsFile *rom; int writable, aliased; char path[HOS_FS_PATH]; Save *save; char relative[HOS_FS_PATH]; void *kept; } Handle;
+static void save_kept_retry(void) {}
+static void *save_kept_open(Save *s, HANDLE h, const char *relative, const char *path, int aliased) { (void)s; (void)h; (void)relative; (void)path; (void)aliased; return NULL; }
 static uint64_t new_handle(Handle *h) { free(h); return 7; }
 /* (which files are a save slot's: host/tests/fs/save_commit.cpp's) */
 static void slot_opened(Handle *h, SaveMount access, const char *path) { (void)h; (void)access; (void)path; }

@@ -1715,6 +1715,13 @@ int hos_posix_save_file_single_link(HANDLE handle) {
     struct stat st;
     return fstat(file->fd, &st) == 0 && st.st_nlink == 1;
 }
+/* (which file a handle is, whatever name opened it) */
+int hos_posix_save_file_id(HANDLE handle, uint64_t id[2]) {
+    struct stat st;
+    if (fstat(((HFile *)handle)->fd, &st)) return 0;
+    id[0] = st.st_dev, id[1] = st.st_ino;
+    return 1;
+}
 /* (save journals need directory entries on disk too, before relying on a flushed file's name) */
 BOOL hos_posix_sync_directory(LPCSTR name) {
     char path[PATH_MAX];

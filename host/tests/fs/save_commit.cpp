@@ -84,7 +84,7 @@ int64_t __wrap_hos_romfs_file_read(HosRomfsFile* f, uint64_t off, void* buf, uin
   return fail_romfs ? -1 : got;
 }
 extern int test_fail_renames, test_crash_apply, test_fail_journal_move, test_fail_journal_delete, test_committed_deletes,
-    test_save_locks, test_save_lock_asked, test_save_lock_got, test_fail_close, test_fail_flush;
+    test_save_locks, test_save_lock_asked, test_save_lock_got, test_fail_close, test_fail_flush, test_fail_fsync;
 int test_save_lock_event(void);
 void test_hold_save_lock(void);
 void test_release_save_lock(void);
@@ -1144,6 +1144,193 @@ TEST_CASE("(h) the work copy failing at mount falls back to writes in place") {
   }
   CHECK(f.commit() == 0);
   CHECK(write_notes.back() == WriteNote(GAME_SAVE_WRITE_PUBLISHED, before + 6, 42));
+  f.unmount();
+}
+
+// (the copies of the player's files an in-place save keeps while it writes: <uid>.<n>.kept in save-work)
+static int kept(const Fs& f) {
+  int n = 0;
+  for (auto& e : fs::directory_iterator(f.w.parent_path())) n += e.path().extension() == ".kept";
+  return n;
+}
+// (a save folder whose link keeps it from a work copy, so the game writes in place)
+static Fs in_place(const char* name, const std::string& old) {
+  Fs f = fresh(name);
+  fs::create_directories(f.c / "slot_44");
+  wr(f.c / "slot_44/progress.sav", old);
+  wr(f.root / "outside.sav", old);
+  fs::create_symlink(f.root / "outside.sav", f.c / "slot_44/caption.sav");
+  f.mount();
+  REQUIRE(f.said("using the committed folder") > 0);
+  return f;
+}
+// (as the game saves: it cuts the file to 0, then writes it; only the first 16 bytes find room)
+static void failed_save(Fs& f, uint64_t h) {
+  CHECK(f.call(H_resize, {h, 0}) == 0);
+  CHECK(limited(16, [&] { return f.write(h, std::string(64, 'N')); }) == ERROR);
+}
+
+// (the saves are compared in brackets, so a failure doesn't print them)
+TEST_CASE("a failed in-place save keeps the slot's earlier save") {
+  const std::string old(100000, 'o');   // (more than one of the copy's 64 KB blocks)
+  Fs f = in_place("in-place-failed-write", old);
+  for (const char* file : {"slot_44/progress.sav", "slot_44/caption.sav"}) {
+    CAPTURE(file);
+    const auto reader = f.open(file, 1);
+    const auto h = f.open(file);
+    failed_save(f, h);
+    f.close(h);
+    CHECK((rd(f.c / file) == old));
+    CHECK((f.read(reader, 1000) == old.substr(0, 1000)));   // (a handle open all along reads the file put back)
+    f.close(reader);
+    CHECK(kept(f) == 0);
+  }
+  CHECK(fs::is_symlink(f.c / "slot_44/caption.sav"));   // (written back through the link, which stays one)
+  CHECK((rd(f.root / "outside.sav") == old));
+
+  // (two handles on the file: put back once the last closes, an unmount in between included)
+  const auto a = f.open("slot_44/progress.sav"), b = f.open("slot_44/progress.sav");
+  failed_save(f, a);
+  f.close(a);
+  f.unmount();
+  f.close(b);
+  CHECK((rd(f.c / "slot_44/progress.sav") == old));
+  CHECK(kept(f) == 0);
+
+  // (the file put back is an ordinary one again: a change of its size alone stays)
+  f.mount();
+  const auto h = f.open("slot_44/progress.sav");
+  CHECK(f.call(H_resize, {h, 5}) == 0);
+  f.close(h);
+  CHECK(rd(f.c / "slot_44/progress.sav") == "ooooo");
+  f.unmount();
+}
+
+TEST_CASE("two names of one in-place save share the copy from before both writers") {
+  const std::string old(4096, 'o');
+  Fs f = in_place("in-place-two-names", old);
+  fs::create_hard_link(f.c / "slot_44/progress.sav", f.c / "slot_44/again.sav");
+  const auto a = f.open("slot_44/progress.sav"), b = f.open("slot_44/again.sav");
+  failed_save(f, a);
+  failed_save(f, b);   // (its content is the first writer's by now)
+  CHECK(kept(f) == 1);
+  f.close(a);
+  f.close(b);
+  CHECK((rd(f.c / "slot_44/progress.sav") == old));
+  CHECK(fs::equivalent(f.c / "slot_44/progress.sav", f.c / "slot_44/again.sav"));
+  CHECK(kept(f) == 0);
+  f.unmount();
+}
+
+TEST_CASE("an in-place save with no room for a copy on the disk is refused and the file left as it is") {
+  const std::string old(4096, 'o');
+  Fs f = in_place("in-place-no-room", old);
+  const fs::path progress = f.c / "slot_44/progress.sav";
+  const auto refused = [&](uint64_t h) {
+    CHECK(f.call(H_resize, {h, 0}) == ERROR);
+    CHECK(f.write(h, "N") == ERROR);
+    return 0;
+  };
+  for (int again = 0; again < 2; again++) {   // (the game tries again at once)
+    const auto h = f.open("slot_44/progress.sav");
+    limited(16, [&] { return refused(h); });
+    f.close(h);
+    CHECK((rd(progress) == old));
+    CHECK(kept(f) == 0);
+  }
+  {   // (nor on a copy whose name may not be on the disk)
+    const auto h = f.open("slot_44/progress.sav");
+    test_fail_fsync = 1;
+    refused(h);
+    test_fail_fsync = 0;
+    f.close(h);
+    CHECK((rd(progress) == old));
+    CHECK(kept(f) == 0);
+  }
+  const auto h = f.open("slot_44/progress.sav");   // (room again)
+  CHECK(f.call(H_resize, {h, 0}) == 0);
+  CHECK(f.write(h, "new") == 0);
+  f.close(h);
+  CHECK(rd(progress) == "new");
+  CHECK(kept(f) == 0);
+  f.unmount();
+}
+
+TEST_CASE("an earlier save goes back with no room on the drive, and never over another file") {
+  const std::string old(4096, 'o');
+  Fs f = in_place("in-place-put-back", old);
+  const fs::path progress = f.c / "slot_44/progress.sav";
+  auto h = f.open("slot_44/progress.sav");
+  failed_save(f, h);
+  limited(16, [&] { return f.close(h), 0; });
+  CHECK((rd(progress) == old));
+  CHECK(kept(f) == 0);
+
+  // (its file can't be removed, moved or replaced by the game while its copy may have to go back)
+  f.create("slot_44/other.sav");
+  h = f.open("slot_44/progress.sav");
+  failed_save(f, h);
+  const uint64_t from = f.path("slot_44/progress.sav"), other = f.path("slot_44/other.sav", 512);
+  CHECK(f.call(H_remove, {from}) != 0);
+  CHECK(f.call(H_rename, {from, f.path("slot_44/moved.sav", 768)}) != 0);
+  CHECK(f.call(H_rename, {other, from}) != 0);
+  CHECK(f.call(H_rmtree, {f.path("slot_44")}) != 0);
+  CHECK(f.call(H_remove, {f.path("slot_44//progress.sav")}) != 0);
+  f.close(h);
+  CHECK((rd(progress) == old));
+  CHECK(f.call(H_remove, {f.path("slot_44/progress.sav")}) == 0);
+
+  // (nor through the save's read-only mount, whose other calls outside a slot's folder take no lock)
+  f.put(1536, "ro", 3);
+  REQUIRE(f.call(H_readonly, {1536, 0, 128}) == 0);
+  wr(f.c / "system.sav", old);
+  h = f.open("system.sav");
+  failed_save(f, h);
+  const std::string alias = "ro:/system.sav";
+  const uint64_t there_too = f.put(1600, alias.c_str(), alias.size() + 1);
+  CHECK(f.call(H_remove, {there_too}) != 0);
+  f.close(h);
+  CHECK((rd(f.c / "system.sav") == old));
+  __atomic_store_n(&test_save_locks, 0, __ATOMIC_SEQ_CST);
+  CHECK(f.call(H_remove, {there_too}) == 0);
+  CHECK(__atomic_load_n(&test_save_locks, __ATOMIC_SEQ_CST) > 0);   // (locked with no file open for writing too: one may be opened meanwhile)
+
+  // (another program put a file there meanwhile: it stays, and so does the copy)
+  wr(progress, old);
+  h = f.open("slot_44/progress.sav");
+  failed_save(f, h);
+  wr(f.root / "theirs.sav", "theirs");
+  fs::rename(f.root / "theirs.sav", progress);
+  f.close(h);
+  CHECK(rd(progress) == "theirs");
+  CHECK((rd(f.root / "save-work" / (std::string(UID) + ".slot_44-progress.sav.0.kept")) == old));
+  f.unmount();
+}
+
+TEST_CASE("an earlier save that can't be put back stays in save-work") {
+  const std::string old(4096, 'o');
+  Fs f = in_place("in-place-not-put-back", old);
+  const std::string name = std::string(UID) + ".slot_44-caption.sav.";   // (the copy says which file it is of)
+  const fs::path earlier = f.root / "save-work" / (name + "0.kept"), copy = f.root / "save-work" / (name + "1.kept");
+  wr(earlier, "an earlier run's");   // (never written over, put back or removed)
+  auto h = f.open("slot_44/caption.sav");
+  failed_save(f, h);
+  limited(16, [&] {   // (through a link a rename can't put it back)
+    f.close(h);
+    CHECK((rd(f.root / "outside.sav") != old));
+    h = f.open("slot_44/caption.sav");   // (the game's next try: nothing is changed before the copy is back)
+    CHECK(f.call(H_resize, {h, 0}) == ERROR);
+    CHECK(f.write(h, "N") == ERROR);
+    f.close(h);
+    return 0;
+  });
+  CHECK((rd(copy) == old));
+  h = f.open("slot_44/caption.sav", 1);   // (room again: back before anything reads the file)
+  CHECK((f.read(h, old.size()) == old));
+  f.close(h);
+  CHECK((rd(f.root / "outside.sav") == old));
+  CHECK_FALSE(there(copy));
+  CHECK(rd(earlier) == "an earlier run's");
   f.unmount();
 }
 

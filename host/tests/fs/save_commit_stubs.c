@@ -167,7 +167,9 @@ int __wrap_fdatasync(int fd) {
     return test_disk_on ? __real_fdatasync(fd) : 0;
 }
 int __real_fsync(int fd);
+int test_fail_fsync;   /* (the folders' flushes: a file's is fdatasync) */
 int __wrap_fsync(int fd) {
+    if (test_fail_fsync) { errno = EIO; return -1; }
     char path[4096];
     if (test_disk_on) disk_step("sync %s\n", fd_path(fd, path, sizeof path));
     return test_disk_on ? __real_fsync(fd) : 0;
