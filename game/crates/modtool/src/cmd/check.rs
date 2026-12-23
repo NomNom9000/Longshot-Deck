@@ -38,10 +38,8 @@ const SOURCE_MAX: u64 = 16 << 20;
 pub(crate) fn run(args: &[OsString], _cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("check", args, &["--types"], &[])?;
     let dir = moddir::folder(a.at_most("check", 1)?);
-    // (a built-in mod of a checkout's game/mods/ is checked as the game takes its own: a system/ id allowed there only)
     let built_in = moddir::is_built_in(&dir);
-    let reader = if built_in { api::manifest::Reader::System } else { api::manifest::Reader::Player };
-    let m = ModDir::open_as(&dir, reader)?;
+    let m = ModDir::open_here(&dir)?;
     let mut report = Report::default();
     if built_in {
         check_built_in(&dir, &mut report)?;

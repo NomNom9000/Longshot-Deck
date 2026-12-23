@@ -30,7 +30,7 @@ use crate::{apitypes, components, declarations};
 pub(crate) fn run(args: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) -> Result<()> {
     let a = Args::parse("types", args, &["--game", "--lib"], &[])?;
     let dir = moddir::folder(a.at_most("types", 1)?);
-    let m = ModDir::open(&dir)?;
+    let m = ModDir::open_here(&dir)?;
     let mut written = apitypes::write(&dir, m.manifest.as_ref().ok())?;
     written.push(apitypes::reference(&dir)?);
     for (rel, w) in &written {
@@ -175,6 +175,32 @@ mod tests {
         assert!(matches!(r, Err(crate::Error::Failed(_))), "{text}");
         assert!(text.contains("not ok - add: src/main.ts:1:"), "{text}");
         assert!(std::fs::read_to_string(s.path().join("mod.d.ts")).expect("kept").contains("Promise<Awaited<number>>"));
+    }
+
+    #[test]
+    fn a_built_in_librarys_declarations_are_written_in_game_mods_alone() {
+        let s = Scratch::new("types-lib-system");
+        s.write("game/crates/api/Cargo.toml", "[package]\n");
+        let manifest = crate::testing::toml_of(
+            r#"{"id": "system/lib", "name": "L", "version": "1.0.0", "api": "0.1", "runtime": "js",
+            "entry": "src/main.ts", "game": {"builds": ["*"]}, "exports": ["add"],
+            "system": {"enabled": "with-mods", "required": false}}"#,
+        );
+        for dir in ["game/mods/lib", "elsewhere/lib"] {
+            s.write(&format!("{dir}/mod.toml"), &manifest);
+            s.write(&format!("{dir}/src/main.ts"), "export function add(a: number): number { return a; }\n");
+        }
+        let b = FakeBuilder::new("types-lib-system");
+        let at = |dir: &str| s.path().join(dir).to_string_lossy().into_owned();
+        // (docs/modding/system-mods.md has a system mod's `mod.d.ts` written by `mod types --lib`)
+        let (r, text) = b.run(&["types", &at("game/mods/lib"), "--lib"]);
+        assert!(r.is_ok(), "{text}");
+        let d = std::fs::read_to_string(s.path().join("game/mods/lib/mod.d.ts")).expect("written");
+        assert!(d.contains("declare module \"mod:system/lib\""), "{d}");
+        // (a player's folder claiming a system/ id is refused still)
+        let (r, text) = b.run(&["types", &at("elsewhere/lib"), "--lib"]);
+        assert!(r.is_err(), "{text}");
+        assert!(!s.path().join("elsewhere/lib/mod.d.ts").exists());
     }
 
     #[test]

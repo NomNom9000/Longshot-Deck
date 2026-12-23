@@ -55,6 +55,12 @@ impl ModDir {
         Ok(Self { dir: dir.to_path_buf(), manifest, raw })
     }
 
+    /// The mod at `dir`, read as the game reads it where it is: a built-in mod of a checkout's `game/mods/` as the build
+    /// takes its own (a `system/` id allowed there only), any other as a player's.
+    pub(crate) fn open_here(dir: &Path) -> Result<Self> {
+        Self::open_as(dir, if is_built_in(dir) { Reader::System } else { Reader::Player })
+    }
+
     /// Its manifest file's name.
     #[must_use]
     pub fn file_name(&self) -> &'static str {
