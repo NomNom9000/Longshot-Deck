@@ -21,7 +21,8 @@ The text icons (dialogue, the control hints, the menus) are not images: they are
 
 The Switch face keeps the game's own images for its default controls; only the other bindings get images.
 
-Pad inputs: `south east west north back guide start lstick rstick lshoulder rshoulder up down left right ltrigger rtrigger`.
+Pad inputs: `south east west north back guide start lstick rstick lshoulder rshoulder up down left right ltrigger rtrigger
+rpaddle1 lpaddle1 rpaddle2 lpaddle2` (the paddles R4 L4 R5 L5: notes and letters, no lines).
 Switch buttons: `a b x y ls rs l r zl zr plus minus left up right down`.
 
 ## Drawing one by hand

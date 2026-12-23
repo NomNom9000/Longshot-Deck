@@ -349,7 +349,7 @@ static void make_clusters(Page *pg, const int *bind) {
         key[r] = -1;
         if (pg->side[r] < 0) continue;
         if (p < 0 || p >= PG_PADS || !f->part[p].on) {
-            key[r] = 2000 + r;   /* (nothing bound: a bar of its own, no line) */
+            key[r] = 2000 + r;   /* (a paddle, not on the picture: a bar of its own, no line) */
             continue;
         }
         const int fr = group_of(p) >= 0 ? frame_of_group(pg, group_of(p)) : -1;
@@ -397,8 +397,8 @@ static void assign_sides(Page *pg, const int *bind) {
     int cap[2] = {0, 0};   /* (each side's panes: its labels, at most) */
     for (int r = 0; r < PG_ROWS; r++) {
         const int p = bind[r];
-        const int on = p >= 0 && p < PG_PADS && f->part[p].on;
-        pg->side[r] = on ? pg_row_side[r] : -1;   /* (no input bound, or none on this face: no label, no line) */
+        /* (no input bound: no label; one the picture does not show, a paddle: its label with no line) */
+        pg->side[r] = p >= 0 && p < PG_PADS ? pg_row_side[r] : -1;
         if (pg_row_side[r] >= 0) cap[pg_row_side[r]]++;
     }
     float overall = 1e30f;
@@ -990,7 +990,8 @@ typedef struct {
 #define MAZE_POPS 150000      /* the most states one search looks at */
 #endif
 #ifndef MAZE_BUDGET
-#define MAZE_BUDGET 6000000L  /* and the whole solve: then it settles for what it has (jumps), never runs on */
+#define MAZE_BUDGET 6000000L  /* and one look at the orders: then it settles for what it has (jumps), never runs on
+                                 (pg_solve: up to three looks, two of them for labels without a line) */
 #endif
 struct Maze {
     float g[MW * MH * NS];
@@ -998,7 +999,7 @@ struct Maze {
     uint32_t seen[MW * MH * NS], stamp;
     Heap heap[MW * MH * NS];
     int popped;
-    long spent;   /* (states looked at in the whole solve) */
+    long spent;   /* (states looked at in this look at the orders) */
 };
 
 static void heap_push(Heap *h, int *n, float f, int s) {
@@ -1379,14 +1380,55 @@ static void pool_add(const Page *pg, Pool *p, int order[2][PG_ROWS], int game, f
     if (p->n < PG_POOL) p->n++;
 }
 
+/* the best page laid out in full so far */
+typedef struct {
+    int order[2][PG_ROWS], game;
+    int n;       /* its conflicts and jumps (count_conflicts) */
+    float len;   /* its lines' length */
+    Path paths[PG_ROWS];
+} Laid;
+
+/* an order laid out in full (the maze round what still crosses), kept when it has fewer crossings, or as many and shorter */
+static void lay_order(Page *pg, int order[2][PG_ROWS], int game, Laid *best) {
+    Path paths[PG_ROWS];
+    memcpy(pg->order, order, sizeof pg->order);
+    place(pg, game);
+    route_all(pg, paths);
+    reroute(pg, paths);
+    int n = 0;
+    float len = 0;
+    for (int c = 0; c < pg->ncl; c++)
+        n += paths[c].conflicts * 1000 + paths[c].hops, len += paths[c].n ? path_len(&paths[c]) : 0;
+#ifdef PG_DEBUG
+    fprintf(stderr, "laid: %d conflicts, %.0f long\n", n, len);
+#endif
+    if (n > best->n || (n == best->n && len >= best->len)) return;
+    best->n = n, best->len = len, best->game = game;
+    memcpy(best->order, order, sizeof best->order);
+    memcpy(best->paths, paths, sizeof best->paths);
+}
+
+/* a side's groups in the order they have on a page solved without those that have no line, which go to the side's ends: the
+   first `top` of them to the top, the others to the bottom */
+static void order_bare_at_ends(const Page *pg, int *order, int side, const PgLayout *without, int top) {
+    float key[PG_ROWS];   /* (the higher on the page, the greater) */
+    int n = 0, bare = 0;
+    for (int c = 0; c < pg->ncl; c++) {
+        const Cluster *k = &pg->cl[c];
+        if (k->side != side) continue;
+        float y = without->row_y[__builtin_ctz((unsigned)k->rows)];
+        if (k->target < 0) y = (bare < top ? 1e6f : -1e6f) - (float)bare, bare++;
+        int at = n++;
+        for (; at > 0 && key[at - 1] < y; at--) key[at] = key[at - 1], order[at] = order[at - 1];
+        key[at] = y, order[at] = c;
+    }
+}
+
 const PgArea pg_area_default = {PG_AREA_LEFT, PG_AREA_TOP, PG_AREA_RIGHT, PG_AREA_BOTTOM};
 
-int pg_solve(const PgFace *face, const int *bind_in, const PgArea *area, PgLayout *out) {
-    /* (Move and Rotate Camera are the sticks themselves, whatever the LS and RS rows' clicks are on: a row bound to a stick's
-       click is in their group) */
-    int bind[PG_ROWS];
-    memcpy(bind, bind_in, sizeof bind);
-    bind[SW_LS] = PAD_LSTICK, bind[SW_RS] = PAD_RSTICK;
+/* the page for these inputs, the sticks' rows as given too (pg_solve puts them on the sticks). It calls itself at most once:
+   without the labels that have no line, so the inner page has none and never calls again */
+static int solve(const PgFace *face, const int *bind, const PgArea *area, PgLayout *out) {
     memset(out, 0, sizeof *out);
     for (int r = 0; r < PG_ROWS; r++) out->row_y[r] = pg_row_y[r];
     Page pg;
@@ -1488,26 +1530,31 @@ int pg_solve(const PgFace *face, const int *bind_in, const PgArea *area, PgLayou
             lay.n++;
         }
         pool = lay;
-        int best_n = 1 << 30;
-        float best_len = 1e30f;
-        for (int i = 0; i < pool.n; i++) {
-            memcpy(alt.order, pool.order[i], sizeof alt.order);
-            place(&alt, pool.game[i]);
-            route_all(&alt, try_paths);
-            reroute(&alt, try_paths);
-            int n = 0;
-            float len = 0;
-            for (int c = 0; c < alt.ncl; c++)
-                n += try_paths[c].conflicts * 1000 + try_paths[c].hops, len += try_paths[c].n ? path_len(&try_paths[c]) : 0;
-#ifdef PG_DEBUG
-            fprintf(stderr, "pool %d: quick %.0f, laid %d conflicts, %.0f long\n", i, pool.cost[i], n, len);
-#endif
-            if (n < best_n || (n == best_n && len < best_len)) {
-                best_n = n, best_len = len, best_game = pool.game[i];
-                memcpy(best_order, pool.order[i], sizeof best_order), memcpy(paths, try_paths, sizeof try_paths);
-            }
-            if (!n) break;   /* (the best ranked clean one: done) */
+        Laid laid = {.n = 1 << 30, .len = 1e30f};
+        for (int i = 0; i < pool.n && laid.n; i++)   /* (until one is clean) */
+            lay_order(&alt, pool.order[i], pool.game[i], &laid);
+        /* (every order crosses: a label without a line takes a place on its side all the same, and the pool has one page
+           for all of its places (same_lines). The page is solved without those labels, then they go on their side's ends) */
+        int bare[2] = {0, 0}, lined[PG_ROWS];
+        memcpy(lined, bind, sizeof lined);
+        for (int c = 0; c < pg.ncl; c++) {
+            if (pg.cl[c].target >= 0) continue;
+            bare[pg.cl[c].side]++;
+            for (int r = 0; r < PG_ROWS; r++)
+                if (pg.cl[c].rows >> r & 1) lined[r] = -1;
         }
+        PgLayout without;
+        if (laid.n >= 1000 && bare[0] + bare[1] && solve(face, lined, area, &without)) {
+            pg.maze->spent = 0;   /* (the first orders may have spent the maze's work) */
+            for (int l = 0; l <= bare[0] && laid.n >= 1000; l++)
+                for (int r = 0; r <= bare[1] && laid.n >= 1000; r++) {
+                    int order[2][PG_ROWS];
+                    order_bare_at_ends(&pg, order[0], 0, &without, l);
+                    order_bare_at_ends(&pg, order[1], 1, &without, r);
+                    lay_order(&alt, order, 0, &laid);
+                }
+        }
+        memcpy(best_order, laid.order, sizeof best_order), memcpy(paths, laid.paths, sizeof paths), best_game = laid.game;
         memcpy(pg.order, best_order, sizeof best_order);
         place(&pg, best_game);
         free(pg.maze);
@@ -1583,6 +1630,15 @@ int pg_solve(const PgFace *face, const int *bind_in, const PgArea *area, PgLayou
     out->nframe = pg.nframe;
     memcpy(out->frame, pg.frame, sizeof pg.frame);
     return 1;
+}
+
+int pg_solve(const PgFace *face, const int *bind_in, const PgArea *area, PgLayout *out) {
+    /* (Move and Rotate Camera are the sticks themselves, whatever the LS and RS rows' clicks are on: a row bound to a stick's
+       click is in their group) */
+    int bind[PG_ROWS];
+    memcpy(bind, bind_in, sizeof bind);
+    bind[SW_LS] = PAD_LSTICK, bind[SW_RS] = PAD_RSTICK;
+    return solve(face, bind, area, out);
 }
 
 /* ---- drawing ---- */

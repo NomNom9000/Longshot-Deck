@@ -1,7 +1,8 @@
 // The ocarina's note icons follow the inputs that play the notes: host/prompts.c texture_runs and note_binds (cut,
 // note_icons.c) choose each note's picture by its Ocarina note row's input in the column the face shows (a pad input on a
 // pad face, a way of the right stick among them: its disc; a key on the keyboard face), else by its Switch button's, and by
-// the note's default button where the face has no picture for that pad input (a paddle, the Guide button). The letters
+// the note's default button where the face has no picture for that pad input (the Guide button, a paddle in a build from
+// before their icons, as kPad's). The letters
 // beside Talk (A B X Y) follow the buttons alone, whatever the rows, with the same default; the controls page's lines (after
 // the controller's picture) the buttons with none: a paddle has no place on it.
 #include "check.h"
@@ -12,6 +13,7 @@
 extern "C" int note_icon_chosen(const uint8_t (*entries)[4], const uint32_t* offs, int n, const int* bind, int face, uint32_t off);
 extern "C" int n64_a_built_in(const uint8_t (*entries)[4], const uint32_t* offs, int n, int cut);
 extern "C" int n64_a_after_runs(int input);
+extern "C" int found_built(const uint8_t (*entries)[4], const uint32_t* offs, int n, int font);
 extern "C" void set_keyboard_textures(int on);
 extern "C" void ring_places_of(int face, const int* bind, int place[4]);
 extern "C" int sw_count(void);
@@ -80,6 +82,22 @@ TEST_CASE("a note on an input the face has no picture for shows its default butt
     bind[sw_count() + SW_L] = 'K';
     CHECK((!note_icon_chosen(kKeys, kKeyOffs, 2, bind.data(), KEYBOARD, 400) &&
            !note_icon_chosen(kKeys, kKeyOffs, 2, bind.data(), KEYBOARD, 401)));
+}
+
+TEST_CASE("a note and a letter on a paddle the face has a picture for show it, not the default button's") {
+    static const uint8_t kPaddles[][4] = {{SW_L, LSHOULDER, 1, 0}, {SW_L, PADDLE, 1, 0}, {SW_A, EAST, 1, 0}, {SW_A, PADDLE, 1, 0},
+                                          {SW_A, EAST, 0, 0}, {SW_A, PADDLE, 0, 0}, {ALWAYS, 0, 0, 0}};
+    static const uint32_t offs[] = {100, 101, 102, 103, 200, 201, 300};
+    std::vector<int> bind(binds_count(), 0);
+    for (int r = 0; r < 5; r++) bind[note_row_pad() + r] = -1;
+    bind[SW_A] = PADDLE, bind[SW_L] = LSHOULDER, bind[note_row_pad() + ROW_L] = PADDLE;
+    for (const int face : {SWITCH, XBOX, STEAMDECK}) {
+        CAPTURE(face);
+        const auto on = [&](uint32_t off) {
+            return note_icon_chosen(kPaddles, offs, sizeof offs / sizeof *offs, bind.data(), face, off) != 0;
+        };
+        CHECK((!on(100) && on(101) && !on(102) && on(103) && !on(200) && on(201)));
+    }
 }
 
 TEST_CASE("a letter beside Talk on an input the face has none for shows its default button; the controls page's line goes") {
@@ -206,6 +224,16 @@ TEST_CASE("a build has the N64's A when an entry of its textures is for it, and 
     CHECK(!n64_a_after_runs(LSHOULDER));   // (a run's bytes are no entry)
 }
 
+TEST_CASE("the start finds the N64's A by its picture and the paddles' icons by the font") {
+    static const uint8_t kA[][4] = {{SW_L, LSHOULDER, 1, 0}, {SW_L, N64_A, 1, 0}};
+    static const uint8_t kBoth[][4] = {{SW_L, LSHOULDER, 1, 0}, {SW_L, PADDLE, 1, 0}, {SW_L, N64_A, 1, 0}};
+    CHECK(found_built(kBoth, kPadOffs, 3, 1) == 3);
+    CHECK(found_built(kA, kPadOffs, 2, 0) == 1);   // (a build from before the paddles' icons)
+    CHECK(found_built(kPad, kPadOffs, PAD_N, 0) == 0);
+    CHECK(found_built(kBoth, kPadOffs, -1, 1) == 2);   // (the font alone: the build does not know the game's textures)
+    CHECK(found_built(kBoth, kPadOffs, -1, 0) == 0);   // (and from before them)
+    CHECK(found_built(kBoth, kPadOffs, 3, -1) == 1);   // (no font: the texts have the game's own icons)
+}
 
 // (pre-#4358 textures.bin: legacy TEX_N64_NOTE (flags == 2) entries — low-D A on SW_A and the four C-button arrows on
 // ALWAYS in fixed order R/Down, A/Right, Y/Left, X/Up — appear after the Switch-2 notes and before LETTERS; they must

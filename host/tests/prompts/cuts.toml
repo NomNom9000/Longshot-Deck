@@ -8,7 +8,7 @@ block = "enum { HOS_SW_A"
 
 [prompts_texture_runs]
 source = "host/prompts.c"
-parts = [{block = "static int bin_has_n64_a("}, {block = "static void add_run("}, {block = "static Run *texture_runs("},
+parts = [{block = "static uint8_t *font_read("}, {block = "static int bin_has("}, {between = ["static int n64_a_built;", "/* HOS_PROMPT_* (faces[]) */"]}, {block = "static void add_run("}, {block = "static Run *texture_runs("},
          {block = "static int note_row_input("}, {block = "static int default_pad("}, {block = "static void drawn_on("},
          {block = "static const int *note_binds("}, {block = "static const int *letter_binds("},
          {block = "static void ring_places("}]
@@ -71,7 +71,23 @@ replace = [["of_pad[default_pad(face, bind, s)]", "s"]]
 
 [[prompts_texture_runs.mutant]]
 name = "every build taken to have the N64's A"
-replace = [["if (t[at + 1] == HOS_PAD_N64_A) return 1;", "if (count) return 1;"]]
+replace = [["if (t[at + 1] == input) return 1;", "if (count) return 1;"]]
+
+[[prompts_texture_runs.mutant]]
+name = "every build taken to have the paddles' icons"
+replace = [["paddles_built = font && game_prompts_font_paddles(font + 8, (size_t)n - 8);", "paddles_built = 1;"]]
+
+[[prompts_texture_runs.mutant]]
+name = "no build taken to have the paddles' icons"
+replace = [["paddles_built = font && game_prompts_font_paddles(font + 8, (size_t)n - 8);", "paddles_built = 0;"]]
+
+[[prompts_texture_runs.mutant]]
+name = "a build with the font alone taken to have no paddles' icons"
+replace = [["paddles_built = font &&", "paddles_built = n64_a_built && font &&"]]
+
+[[prompts_texture_runs.mutant]]
+name = "the paddles' icons looked for in the font as it is stored"
+replace = [["wr32le(b + i, rd32le(b + i) ^ *key);", "(void)0;"]]
 
 [[prompts_texture_runs.mutant]]
 name = "a build without the notes' textures taken to have the N64's A"
@@ -173,16 +189,16 @@ name = "a row's key spaced on a pad face"
 replace = [["bind[(keys ? NOTE_ROW_KEY : NOTE_ROW_PAD) + row]", "bind[NOTE_ROW_KEY + row]"]]
 
 [[prompts_hint_shift.mutant]]
-name = "no room for the default button of a note on a paddle"
-replace = [["(p >= HOS_PAD_ART_N && p < HOS_PAD_RS_UP)", "0"]]
+name = "no room for the default button of a note on a paddle without an icon"
+replace = [["((uint32_t)p >= npads && p < HOS_PAD_RS_UP)", "0"]]
 
 [[prompts_hint_shift.mutant]]
-name = "a key whose code is a paddle's number spaced as a default button"
-replace = [["if (!keys && (p < 0", "if ((p < 0"]]
+name = "a paddle with an icon, or the key of a paddle's number, spaced as the default button"
+replace = [["(uint32_t)p >= npads && p < HOS_PAD_RS_UP", "p >= 17 && p < HOS_PAD_RS_UP"]]
 
 [[prompts_hint_shift.mutant]]
 name = "a disc spaced as the note's default button"
-replace = [["(p >= HOS_PAD_ART_N && p < HOS_PAD_RS_UP)", "p >= HOS_PAD_ART_N"]]
+replace = [["((uint32_t)p >= npads && p < HOS_PAD_RS_UP)", "(uint32_t)p >= npads"]]
 
 # (what ring.bin has written: the Talk ring once it moved, the staff's blank notes always, a note's parts by its input)
 [prompts_layout_runs]

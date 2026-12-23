@@ -347,7 +347,9 @@ fn footer_caption(action: &FooterAction, face: i32, switch2_pro: bool) -> Option
             }
             (code, name.to_owned())
         };
-        Some(Hint { glyph: game_core::prompts::guide_icon(face, input), name })
+        // (the paddles' icons say R4, L4: a Switch 2 Pro Controller's GR and GL by name)
+        let named = switch2_pro && input >= bindings::PADDLE;
+        Some(Hint { glyph: game_core::prompts::guide_icon(face, input).filter(|_| !named), name })
     });
     Some(Action { id: action.input_key, label: action.label.clone(), enabled: action.enabled, hint })
 }
@@ -721,7 +723,8 @@ mod tests {
         }
         assert_eq!(bindings::bind(Set::Pad, 3, 0, Some(17), false), bindings::Bound::Done);
         for (pro, expected) in [(true, "GR"), (false, "R4")] {
-            assert_eq!(footer_caption(&action, 0, pro).unwrap().hint.unwrap().name, expected);
+            let hint = footer_caption(&action, 0, pro).unwrap().hint.unwrap();
+            assert_eq!((hint.name.as_str(), hint.glyph.is_some()), (expected, !pro));
         }
         host_sys::fake::reset();
     }

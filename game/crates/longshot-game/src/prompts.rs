@@ -505,6 +505,21 @@ pub unsafe extern "C" fn game_prompts_font_write(otf: *mut u8, n: usize, face: c
     }
 }
 
+/// Whether the decrypted font (`otf`, `n` bytes, behind its header) has the back paddles' icons: 1, else 0 (one built
+/// before them, or no font).
+///
+/// # Safety
+///
+/// `otf` readable for `n` bytes (or null: 0).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_prompts_font_paddles(otf: *const u8, n: usize) -> c_int {
+    if otf.is_null() {
+        return 0;
+    }
+    // SAFETY: the caller's contract.
+    c_int::from(game_core::prompts::font_has_paddles(unsafe { core::slice::from_raw_parts(otf, n) }))
+}
+
 /// The face and the controls into the decrypted font's format 4 subtables (`otf`, `n` bytes, behind its header): how
 /// many buttons bound.
 ///

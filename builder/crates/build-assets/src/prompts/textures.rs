@@ -142,6 +142,8 @@ pub struct Inputs<'a> {
     pub game_font: &'a [u8],
     /// The face's Kenney font.
     pub kenney: Option<&'a [u8]>,
+    /// The font of the paddles' icons ([`faces::PADDLE_FONT`]); the keyboard face has none.
+    pub paddles: Option<&'a [u8]>,
     /// The folder of the face's hand-made pictures (`<faces>/<face>/`), if any.
     pub hand: Option<&'a Path>,
 }
@@ -302,7 +304,7 @@ fn note_layers(face: &str, inp: &Inputs<'_>, icons: &Icons) -> Result<Vec<Layer>
 /// A face's layers, in `textures.bin`'s order, each a hand-made one when the face's folder has it. `log` hears of a
 /// game line not found.
 pub fn face_layers(face: &str, inp: &Inputs<'_>, log: &mut dyn FnMut(String)) -> Result<Vec<Layer>> {
-    let icons = Icons::new(face, inp.game_font, inp.kenney)?;
+    let icons = Icons::new(face, inp.game_font, inp.kenney, inp.paddles)?;
     let mut layers = note_layers(face, inp, &icons)?;
     if face == "keyboard" {
         hand_layers(inp, &mut layers)?;
@@ -605,7 +607,8 @@ mod tests {
             .iter()
             .map(|&(name, _)| (name.to_string(), Texture { format: 0, width: 93, height: 93, gobs: 1, data: 0 }))
             .collect();
-        let inputs = Inputs { bntx: &[], textures: &textures, game_font: &font, kenney: None, hand: None };
+        let inputs =
+            Inputs { bntx: &[], textures: &textures, game_font: &font, kenney: None, paddles: None, hand: None };
         let layers = face_layers("keyboard", &inputs, &mut |_| {}).unwrap();
         // (each note on each key; no disc: the keyboard face shows keys)
         assert_eq!(layers.len(), NOTES.len() * keys.len());
@@ -649,8 +652,17 @@ mod tests {
             ("ps5", &include_bytes!("../../../../../third_party/kenney_input/kenney_input_playstation_series.otf")[..]),
             ("steamdeck", &include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf")[..]),
         ] {
-            let inputs = Inputs { bntx: &[], textures: &textures, game_font: &[], kenney: Some(kenney), hand: None };
-            let layers = note_layers(face, &inputs, &Icons::new(face, &[], Some(kenney)).unwrap()).unwrap();
+            let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+            let inputs = Inputs {
+                bntx: &[],
+                textures: &textures,
+                game_font: &[],
+                kenney: Some(kenney),
+                paddles: Some(deck),
+                hand: None,
+            };
+            let icons = Icons::new(face, &[], Some(kenney), Some(deck)).unwrap();
+            let layers = note_layers(face, &inputs, &icons).unwrap();
             for l in &layers {
                 let (w, h) = note_size(l);
                 assert!(w <= 76 && h <= 68 && (near(w, 75) || near(h, 67)), "{face} {}: {w} x {h}", l.name);
@@ -694,8 +706,17 @@ mod tests {
             game.insert(DEFAULT[sw(s)], texture::decode(&bntx, &t).unwrap());
             textures.insert(name.to_string(), t);
         }
-        let inputs = Inputs { bntx: &bntx, textures: &textures, game_font: &font, kenney: None, hand: None };
-        let layers = note_layers("switch", &inputs, &Icons::new("switch", &font, None).unwrap()).unwrap();
+        let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+        let inputs = Inputs {
+            bntx: &bntx,
+            textures: &textures,
+            game_font: &font,
+            kenney: None,
+            paddles: Some(deck),
+            hand: None,
+        };
+        let icons = Icons::new("switch", &font, None, Some(deck)).unwrap();
+        let layers = note_layers("switch", &inputs, &icons).unwrap();
         for (name, s) in NOTES {
             for (p, input) in PADS.iter().enumerate() {
                 let made = layers.iter().find(|l| l.texture == name && l.pad == p as u8);
@@ -704,6 +725,47 @@ mod tests {
                 let same = game.get(input).map(|g| g.data == made.im.data);
                 assert!(same != Some(false), "{name} on {input}: not the game's picture of that button");
                 assert!(note_size(made).0.abs_diff(67) <= 1, "{name} on {input}: {:?}", note_size(made));
+            }
+        }
+    }
+
+    #[test]
+    fn a_note_and_a_letter_on_a_paddle_have_its_own_picture() {
+        // (#4360: without a layer for the paddle the staff shows the game's note, the picture of the default input. The
+        // archive: every texture over the same empty blocks, the leader lines' small, as nothing here looks at them)
+        let bytes = include_bytes!("../../../../../third_party/kenney_input/kenney_input_xbox_series.otf");
+        let textures: HashMap<String, Texture> = KNOWN
+            .iter()
+            .map(|&(n, format, w, h)| {
+                let (width, height) = if n.starts_with("ControllerGuide") { (64, 64) } else { (w, h) };
+                (n.to_string(), Texture { format, width, height, gobs: 16, data: 0 })
+            })
+            .collect();
+        let bntx = vec![0; 4 << 20];
+        assert!(textures.values().all(|t| t.within(bntx.len())));
+        let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+        let inputs = Inputs {
+            bntx: &bntx,
+            textures: &textures,
+            game_font: bytes,
+            kenney: Some(bytes),
+            paddles: Some(deck),
+            hand: None,
+        };
+        // (the Switch face's own icons are the game's font's, left out here: its paddles are the same as the others')
+        for face in ["switch", "xbox"] {
+            let layers = face_layers(face, &inputs, &mut |_| {}).unwrap();
+            for (name, button) in NOTES.into_iter().chain(LETTERS) {
+                let on = |pad: usize| {
+                    let of = |l: &&Layer| l.texture == name && l.sw == sw(button) as u8 && usize::from(l.pad) == pad;
+                    layers.iter().find(of).map(|l| &l.im.data)
+                };
+                // (vk_api.h's HOS_PAD_RPADDLE1 to HOS_PAD_LPADDLE2)
+                for paddle in 17..21 {
+                    let picture = on(paddle).unwrap_or_else(|| panic!("{face}: {name} on input {paddle}: a picture"));
+                    let own = (0..paddle).all(|p| on(p) != Some(picture));
+                    assert!(own, "{face}: {name} on input {paddle}: a picture of its own");
+                }
             }
         }
     }

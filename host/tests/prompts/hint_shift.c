@@ -1,14 +1,14 @@
 /* host/prompts.c's hint_shift (cut): the ocarina hint's icons spaced for what they show. Each note's icon the input on its
    Switch button (an Xbox pad's LB and RB wider than the room the game leaves); once the texts show the Ocarina note rows
    (rows), a row's input in the column the face shows in place of its button's (host/nn_hid.c oc_notes plays it so), a way
-   of the right stick a disc, as wide as the game's icons. A pad input without an icon (a paddle, none) shows the button's
-   default, so it has that one's room. */
+   of the right stick a disc, as wide as the game's icons. A pad input without an icon (none; a paddle past the inputs of
+   a hint.bin from before their icons) shows the button's default, so it has that one's room; a paddle with one its own. */
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "cut/prompts_switch_buttons.inc"
 ;
-enum { HOS_PROMPT_SWITCH = 0, HOS_PROMPT_KEYBOARD = 5, HOS_PAD_ART_N = 17, HOS_PAD_RS_UP = 26 };
+enum { HOS_PROMPT_SWITCH = 0, HOS_PROMPT_KEYBOARD = 5, HOS_PAD_RS_UP = 26 };
 static const unsigned char hos_prompt_switch_pad[HOS_SW_N] = {
     [HOS_SW_A] = 1, [HOS_SW_B] = 0, [HOS_SW_X] = 3, [HOS_SW_Y] = 2, [HOS_SW_L] = 9, [HOS_SW_R] = 10};
 /* (host/prompts_parts.h: the controls' Ocarina note rows, L R A Y X, after the buttons' and the movement keys: each row's pad
@@ -33,7 +33,7 @@ static int same(const float *got, const float *want, const char *what) {
 
 int main(void) {
     memcpy(hint, "HPHN", 4);
-    hint[4] = 17;   /* (the pad inputs: up to the right trigger) */
+    hint[4] = 17;   /* (pad inputs: up to the right trigger, as builds before the paddles' icons) */
     extra(9, 10), extra(10, 12);   /* (LB and RB: wider than the hint's room) */
     int bind[NOTE_ROW_KEY + 5] = {0};
     for (int r = 0; r < 5; r++) bind[NOTE_ROW_PAD + r] = -1;   /* (the note rows unset) */
@@ -74,7 +74,13 @@ int main(void) {
     if (!same(s, (const float[6]){-27, -17, -5, 0, 0, -27}, "Y on the north button")) return 1;
     hint_shift(hint, n, HOS_PROMPT_SWITCH, bind, 1, s);
     if (!same(s, (const float[6]){-27, -17, -5, -5, 0, -27}, "the Switch's: X on it")) return 1;
+    /* (a build with the paddles' icons, 21 inputs: a paddle's own width, L's row on L4, 6 wider, not LB's 10; R on L5, no
+       wider, not RB's 12; the right stick's ways still discs) */
     for (int b = 0; b < 4; b++) bind[b] = hos_prompt_switch_pad[b];
+    hint[4] = 21, extra(3, 0), extra(18, 6);
+    bind[NOTE_ROW_PAD + 0] = 18, bind[NOTE_ROW_PAD + 4] = 26;
+    hint_shift(hint, 8 + 4 * 21, 1, bind, 1, s);
+    if (!same(s, (const float[6]){-6, 0, 0, 0, 0, -6}, "paddles with icons")) return 1;
     /* (the keyboard face: by key; Switch A on the key 0x45, its icon 7 wider, L on 0x51, 9 wider) */
     for (int r = 0; r < 5; r++) bind[NOTE_ROW_PAD + r] = -1;
     memset(hint + 8, 0, 4 * 256);

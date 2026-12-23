@@ -12,15 +12,17 @@ static int first_key(const GameBinds *binds, int b) {
 }
 
 /* whether the face shown has an icon for a pad input: one of its controller's (Guide: the Switch's alone; no stick's press on
-   the Steam Deck), or for an Ocarina note row (note) a way of the right stick, a disc on every face */
+   the Steam Deck; a paddle in a build with their icons, hos_prompts_paddles), or for an Ocarina note row (note) a way of the
+   right stick, a disc on every face */
 static int has_icon(int face, int pad, int note) {
     static const unsigned icons[HOS_PROMPT_N] = HOS_PROMPT_FACE_ICONS;
+    if (pad >= HOS_PAD_RPADDLE1 && pad <= HOS_PAD_LPADDLE2 && !hos_prompts_paddles()) return 0;
     if (pad >= 0 && pad < HOS_PAD_ART_N) return icons[face] >> pad & 1;
     return note && pad >= HOS_PAD_RS_UP && pad <= HOS_PAD_RS_RIGHT;
 }
 
 /* the pad input the prompts show for control b (HOS_PAD_*), -1 none: its first, or the second slot's when the first is clear or
-   has no icon on this face (a paddle) and the second has one */
+   has no icon on this face (Guide on most) and the second has one */
 static int first_pad(const GameBinds *binds, int b, int face) {
     const int pad = binds->pad[b][0], second = binds->pad[b][1], note = b >= HOS_KEY_OC_NOTE_L;
     return pad < 0 || (!has_icon(face, pad, note) && has_icon(face, second, note)) ? second : pad;

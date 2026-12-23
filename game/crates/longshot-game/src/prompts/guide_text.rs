@@ -5,8 +5,6 @@ use content::text::{Encoding, Msbt};
 
 const GUIDE_MESSAGES: &str = "LayoutMsg/PlusMenu_00.msbt";
 const PREFIX: &str = "Pa_System_00-Pa_SystemController_00-Pa_Btn";
-const PAD_BASE: u32 = 0xf700;
-const FACE_CODES: u32 = 32;
 const LIMIT: usize = 32 << 20;
 
 // Native Guide roles in binding-table order.
@@ -51,16 +49,13 @@ fn fixed_icons(source: &[u8], face: i32, binds: &[i32; 16]) -> Option<Vec<u8>> {
             // The font also carries the untouched "any direction" stock glyphs (STICK_GAME in game-core).
             4 => Some('\u{f8d6}'),
             5 => Some('\u{f8dd}'),
-            _ if (0..game_core::prompts::PAD_ART_N).contains(&pad) => {
-                char::from_u32(PAD_BASE + FACE_CODES * face as u32 + pad as u32)
-            }
-            _ => None,
+            _ => game_core::prompts::guide_icon(face, pad),
         };
         if let Some(fixed) = fixed {
             let mut utf8 = [0; 4];
             glyph.copy_from_slice(fixed.encode_utf8(&mut utf8).as_bytes());
         } else {
-            // An unbound action has no input to show, and paddles have diagram positions but no atlas glyph.
+            // An unbound action has no input to show, nor has a paddle an icon in a font built before them.
             // Keep the byte length without leaving a logical code that a live rebind can remap.
             glyph.fill(b' ');
         }
@@ -111,6 +106,7 @@ mod tests {
         binds[2] = 12;
         binds[3] = -1;
         binds[6] = game_core::prompts::PAD_ART_N;
+        binds[7] = 18; // (the left paddle)
         let bytes = before.write().unwrap();
         let patched = fixed_icons(&bytes, 3, &binds).unwrap();
         let after = Msbt::read(&patched).unwrap();
@@ -118,6 +114,7 @@ mod tests {
         assert_eq!(before.get(b"Jump"), after.get(b"Jump"));
         assert_eq!(after.get(format!("{PREFIX}B_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f76b}\0".as_bytes());
         assert_eq!(after.get(format!("{PREFIX}X_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f76c}\0".as_bytes());
+        assert_eq!(after.get(format!("{PREFIX}R_00-T_IconR_00").as_bytes()).unwrap().text, "\u{f772}\0".as_bytes());
         for role in ["Y_00-T_IconR_00", "L_00-T_IconL_00"] {
             assert_eq!(after.get(format!("{PREFIX}{role}").as_bytes()).unwrap().text, b"   \0");
         }

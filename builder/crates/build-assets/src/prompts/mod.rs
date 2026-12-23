@@ -75,9 +75,9 @@ pub fn wrap(key: u32, otf: &[u8]) -> Vec<u8> {
 }
 
 /// The recipes' versions: raised when the same inputs would make another output ([`crate::cache`]).
-const FONT_RECIPE: &str = "prompts font 4"; // (4: the N64's A note) The Guide's stock stick aliases are in every pack.
+const FONT_RECIPE: &str = "prompts font 5"; // (5: the paddles) The Guide's stock stick aliases are in every pack.
 const PS5_MARK_RECIPE: &str = "larger face marks 1";
-const TEXTURES_RECIPE: &str = "prompts textures 8"; // (8: the notes the game's size; 7: no round shadow for L and R; 4: the N64's A; 3: the stick's ways)
+const TEXTURES_RECIPE: &str = "prompts textures 9"; // (9: the paddles; 8: the notes the game's size; 7: no round shadow for L and R; 4: the N64's A)
 const LAYOUT_RECIPE: &str = "prompts layouts 7"; // (7: the staff's notes' parts; 5: the System Guide outputs)
 
 /// Where the prompts' own inputs are (the repository's, not the game's).
@@ -355,6 +355,10 @@ pub fn make(
         } else if let Some(f) = faces::face(face) {
             key.text("kenney", &kenney.get(f.font).map(|b| build_base::key::sha1_hex(b)).unwrap_or_default());
         }
+        if face != "keyboard" {
+            let paddles = kenney.get(faces::PADDLE_FONT).map(|b| build_base::key::sha1_hex(b));
+            key.text("paddles", &paddles.unwrap_or_default());
+        }
         cache.key_tree(&mut key, "hand", &sources.faces.join(face), ".png")?;
         let stamp = format!("prompts.textures.{face}");
         if !fresh(&stamp, &key, &mut done) {
@@ -464,6 +468,7 @@ fn face_file(
         textures,
         game_font,
         kenney: faces::face(face).and_then(|f| kenney.get(f.font)).map(Vec::as_slice),
+        paddles: kenney.get(faces::PADDLE_FONT).map(Vec::as_slice),
         hand: hand.is_dir().then_some(hand.as_path()),
     };
     let layers = textures::face_layers(face, &inp, &mut |l| report.log(l))?;

@@ -2,8 +2,8 @@
    button moved, and only those for the places the buttons are at; the staff's blank notes' (placed 0xff) whatever the
    controls; a note's shadows, flash and ripple (placed 0xfe) while its icon is of another shape than its Switch button's:
    L and R on any but the Switch's own shoulder buttons, the others off the round ones, by the input that plays it. On an
-   input the face has no picture for (a paddle on any, the Guide button on any but the Switch's, the stick presses on the
-   Steam Deck's, none) the note shows its default button, so the parts are that button's; with no key on the keyboard's it is
+   input the face has no picture for (the Guide button on any but the Switch's, the stick presses on the Steam Deck's, a
+   paddle in a build from before their icons, none) the note shows its default button, so the parts are that button's; with no key on the keyboard's it is
    the game's picture, with its own. */
 #include <stdint.h>
 #include <stdio.h>
@@ -15,7 +15,7 @@ enum { HOS_PROMPT_SWITCH = 0, HOS_PROMPT_XBOX = 1, HOS_PROMPT_STEAMDECK = 4, HOS
        MAX_PATH = 260, INVALID_FILE_ATTRIBUTES = -1 };
 /* (gpu/vk/vk_api.h's pad inputs, and host/prompts_parts.h's N64 A) */
 enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_GUIDE = 5, HOS_PAD_LSTICK = 7, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER,
-       HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER = 15, HOS_PAD_ART_N = 17, HOS_PAD_RPADDLE1 = HOS_PAD_ART_N, HOS_PAD_LPADDLE2 = 20,
+       HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER = 15, HOS_PAD_RPADDLE1 = 17, HOS_PAD_LPADDLE2 = 20,
        HOS_PAD_RS_UP = 26, HOS_PAD_RS_DOWN, HOS_PAD_RS_LEFT, HOS_PAD_RS_RIGHT,
        HOS_PAD_N64_A };
 /* (host/prompts_parts.h: the controls' Ocarina note rows, L R A Y X, after the buttons' and the movement keys) */
@@ -34,6 +34,7 @@ typedef GamePromptsRun Run;
 static const char *const faces[] = {"switch", "xbox", "ps5", "ps4", "steamdeck", "keyboard"};
 static inline uint32_t rd32le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static int textures = 1;   /* (whether the build has the faces' textures.bin) */
+static int paddles = 1;    /* (whether they have the paddles' pictures) */
 static int GetFileAttributesA(const char *path) { return strstr(path, "textures.bin") && !textures ? INVALID_FILE_ATTRIBUTES : 0; }
 static void hos_log(const char *fmt, ...) { (void)fmt; }
 static int hint_rows(const int *bind) { (void)bind; return 0; }
@@ -68,7 +69,7 @@ static uint8_t *textures_bin(const char *path, long *n) {
     e[0] = HOS_SW_A, e[1] = HOS_PAD_RPADDLE1, e[4] = 1, e[12] = 1, e += ENTRY;
     for (int k = 0; k < 6; k++)
         for (int in = 0; in < 256; in++) {
-            if (keys ? in == 0 : in > HOS_PAD_N64_A || (in >= HOS_PAD_ART_N && in < HOS_PAD_RS_UP)) continue;
+            if (keys ? in == 0 : in > HOS_PAD_N64_A || (in >= (paddles ? HOS_PAD_LPADDLE2 + 1 : HOS_PAD_RPADDLE1) && in < HOS_PAD_RS_UP)) continue;
             if (!keys && ((in == HOS_PAD_GUIDE && !sw) || (deck && (in == HOS_PAD_LSTICK || in == HOS_PAD_RSTICK)))) continue;
             if (sw && in == hos_prompt_switch_pad[notes[k]]) continue;
             if (!keys && notes[k] == HOS_SW_B && in >= HOS_PAD_RS_UP) continue;   /* (B plays no note) */
@@ -113,8 +114,12 @@ int main(void) {
     if (!written(HOS_PROMPT_SWITCH, "blanks ", "the Switch's controls and icons")) return 1;
     const uint64_t usual = key;
     bind[HOS_SW_A] = HOS_PAD_RPADDLE1, bind[HOS_SW_L] = HOS_PAD_LPADDLE2, bind[NOTE_ROW_PAD + 1] = HOS_PAD_RPADDLE1;
+    if (!written(HOS_PROMPT_SWITCH, "blanks a l r ", "A, L and the R row on paddles: their own pictures' shapes") ||
+        !written(HOS_PROMPT_XBOX, "blanks a l r ", "the same with an Xbox pad's icons")) return 1;
+    paddles = 0;   /* (a build from before the paddles' icons) */
     if (!written(HOS_PROMPT_SWITCH, "blanks ", "A, L and the R row on paddles: the Switch's own buttons") ||
         !written(HOS_PROMPT_XBOX, "blanks l r ", "the same with an Xbox pad's icons: its B, LB and RB")) return 1;
+    paddles = 1;
     bind[HOS_SW_L] = HOS_PAD_LSHOULDER, bind[NOTE_ROW_PAD + 1] = -1;
     /* (the Guide button: the Switch's has an icon, no disc; the others' none) */
     bind[HOS_SW_A] = HOS_PAD_GUIDE;

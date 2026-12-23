@@ -1608,6 +1608,14 @@ uint64_t game_prompts_font_at(void);
 // `otf` writable for `n` decrypted bytes after the file header; `bind` readable for `GAME_PROMPTS_BINDS` ints.
 int game_prompts_font_write(uint8_t *otf, size_t n, int face, const int *bind);
 
+// Whether the decrypted font (`otf`, `n` bytes, behind its header) has the back paddles' icons: 1, else 0 (one built
+// before them, or no font).
+//
+// # Safety
+//
+// `otf` readable for `n` bytes (or null: 0).
+int game_prompts_font_paddles(const uint8_t *otf, size_t n);
+
 // The face and the controls into the decrypted font's format 4 subtables (`otf`, `n` bytes, behind its header): how
 // many buttons bound.
 //

@@ -8,9 +8,9 @@
 #define HOS_PROMPT_FACE_NAMES {"switch", "xbox", "ps4", "ps5", "steamdeck", "keyboard"}
 /* the pad input whose icon an unbound Switch button shows (DEFAULT), in HOS_SW_* order */
 #define HOS_PROMPT_SWITCH_PADS {HOS_PAD_EAST, HOS_PAD_SOUTH, HOS_PAD_NORTH, HOS_PAD_WEST, HOS_PAD_LSTICK, HOS_PAD_RSTICK, HOS_PAD_LSHOULDER, HOS_PAD_RSHOULDER, HOS_PAD_LTRIGGER, HOS_PAD_RTRIGGER, HOS_PAD_START, HOS_PAD_BACK, HOS_PAD_LEFT, HOS_PAD_UP, HOS_PAD_RIGHT, HOS_PAD_DOWN}
-/* the pad inputs each face has an icon of its own for (bit HOS_PAD_*), in HOS_PROMPT_* order; the keyboard's shows the
+/* the pad inputs each face has an icon for (bit HOS_PAD_*; the paddles' on all), in HOS_PROMPT_* order; the keyboard's shows the
    Switch's for a button on no key */
-#define HOS_PROMPT_FACE_ICONS {0x1ffff, 0x1ffdf, 0x1ffdf, 0x1ffdf, 0x1fe5f, 0x1ffff}
+#define HOS_PROMPT_FACE_ICONS {0x1fffff, 0x1fffdf, 0x1fffdf, 0x1fffdf, 0x1ffe5f, 0x1fffff}
 
 _Static_assert(HOS_PROMPT_N == 6, "faces.rs: 6 faces");
 _Static_assert(HOS_PROMPT_SWITCH == 0, "faces.rs all_faces: switch");
@@ -19,7 +19,7 @@ _Static_assert(HOS_PROMPT_PS4 == 2, "faces.rs all_faces: ps4");
 _Static_assert(HOS_PROMPT_PS5 == 3, "faces.rs all_faces: ps5");
 _Static_assert(HOS_PROMPT_STEAMDECK == 4, "faces.rs all_faces: steamdeck");
 _Static_assert(HOS_PROMPT_KEYBOARD == 5, "faces.rs all_faces: keyboard");
-_Static_assert(HOS_PAD_ART_N == 17, "faces.rs: 17 pad inputs");
+_Static_assert(HOS_PAD_ART_N == 21, "faces.rs: 21 pad inputs");
 _Static_assert(HOS_PAD_SOUTH == 0, "faces.rs PADS: south");
 _Static_assert(HOS_PAD_EAST == 1, "faces.rs PADS: east");
 _Static_assert(HOS_PAD_WEST == 2, "faces.rs PADS: west");
@@ -37,6 +37,10 @@ _Static_assert(HOS_PAD_LEFT == 13, "faces.rs PADS: left");
 _Static_assert(HOS_PAD_RIGHT == 14, "faces.rs PADS: right");
 _Static_assert(HOS_PAD_LTRIGGER == 15, "faces.rs PADS: ltrigger");
 _Static_assert(HOS_PAD_RTRIGGER == 16, "faces.rs PADS: rtrigger");
+_Static_assert(HOS_PAD_RPADDLE1 == 17, "faces.rs PADS: rpaddle1");
+_Static_assert(HOS_PAD_LPADDLE1 == 18, "faces.rs PADS: lpaddle1");
+_Static_assert(HOS_PAD_RPADDLE2 == 19, "faces.rs PADS: rpaddle2");
+_Static_assert(HOS_PAD_LPADDLE2 == 20, "faces.rs PADS: lpaddle2");
 _Static_assert(HOS_SW_N == 16, "faces.rs: 16 Switch buttons");
 _Static_assert(HOS_SW_A == 0, "faces.rs SW: a");
 _Static_assert(HOS_SW_B == 1, "faces.rs SW: b");

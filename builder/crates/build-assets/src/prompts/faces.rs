@@ -11,7 +11,7 @@
 //! that picture ([`Parts`]), for the page's leader lines.
 
 /// The `HOS_PAD_*` inputs (`gpu/vk/vk_api.h`), in order.
-pub const PADS: [&str; 17] = [
+pub const PADS: [&str; 21] = [
     "south",
     "east",
     "west",
@@ -29,7 +29,22 @@ pub const PADS: [&str; 17] = [
     "right",
     "ltrigger",
     "rtrigger",
+    "rpaddle1",
+    "lpaddle1",
+    "rpaddle2",
+    "lpaddle2",
 ];
+
+/// The first paddle in [`PADS`] (`HOS_PAD_RPADDLE1`): each face has icons of its own for the inputs before it.
+pub const PADDLE: usize = 17;
+
+/// The font of the paddles' icons, in `third_party/kenney_input`: the Steam Deck's, the one with back buttons.
+pub const PADDLE_FONT: &str = "kenney_input_steam_deck.otf";
+
+/// The paddles' glyphs in [`PADDLE_FONT`], in [`PADS`] order, the same on every face: named as the Controls page names
+/// them (host-sys `pad_name`).
+pub const PADDLE_ICON: [&str; 4] =
+    ["steamdeck_button_r4", "steamdeck_button_l4", "steamdeck_button_r5", "steamdeck_button_l5"];
 
 /// A pad input's number.
 pub fn pad(name: &str) -> usize {
@@ -72,8 +87,8 @@ pub const DEFAULT: [&str; 16] = [
     "down",
 ];
 
-/// The game's own icon for each pad input (in [`PADS`] order): what the Switch face shows.
-pub const SWITCH_ICON: [u32; 17] = [
+/// The game's own icon for each pad input before the paddles (in [`PADS`] order): what the Switch face shows.
+pub const SWITCH_ICON: [u32; PADDLE] = [
     0xE041, 0xE040, 0xE043, 0xE042, 0xE04C, 0xE04A, 0xE04B, 0xE056, 0xE057, 0xE044, 0xE045, 0xE060, 0xE061, 0xE062,
     0xE063, 0xE046, 0xE047,
 ];
@@ -458,12 +473,12 @@ pub fn c_header() -> String {
     h += "/* the pad input whose icon an unbound Switch button shows (DEFAULT), in HOS_SW_* order */\n";
     let pads: Vec<String> = DEFAULT.iter().map(|p| format!("HOS_PAD_{}", up(p))).collect();
     h += &format!("#define HOS_PROMPT_SWITCH_PADS {{{}}}\n", pads.join(", "));
-    h += "/* the pad inputs each face has an icon of its own for (bit HOS_PAD_*), in HOS_PROMPT_* order; the keyboard's shows the\n   \
+    h += "/* the pad inputs each face has an icon for (bit HOS_PAD_*; the paddles' on all), in HOS_PROMPT_* order; the keyboard's shows the\n   \
           Switch's for a button on no key */\n";
     let icons: Vec<String> = faces
         .iter()
-        .map(|f| face(f).map_or(PADS.to_vec(), |f| PADS.into_iter().filter(|p| f.icon(p).is_some()).collect()))
-        .map(|has| format!("{:#x}", has.iter().fold(0u32, |bits, p| bits | 1 << pad(p))))
+        .map(|f| (0..PADS.len()).filter(move |&p| p >= PADDLE || face(f).is_none_or(|f| f.icon(PADS[p]).is_some())))
+        .map(|has| format!("{:#x}", has.fold(0u32, |bits, p| bits | 1 << p)))
         .collect();
     h += &format!("#define HOS_PROMPT_FACE_ICONS {{{}}}\n\n", icons.join(", "));
     h += &format!("_Static_assert(HOS_PROMPT_N == {}, \"faces.rs: {} faces\");\n", faces.len(), faces.len());

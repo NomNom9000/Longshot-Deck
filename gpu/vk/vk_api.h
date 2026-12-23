@@ -122,8 +122,10 @@ enum { HOS_PAD_SOUTH, HOS_PAD_EAST, HOS_PAD_WEST, HOS_PAD_NORTH, HOS_PAD_BACK, H
        HOS_PAD_RS_UP = 26, HOS_PAD_RS_DOWN, HOS_PAD_RS_LEFT, HOS_PAD_RS_RIGHT,
        HOS_PAD_RS_MASK = 1 << HOS_PAD_RS_UP | 1 << HOS_PAD_RS_DOWN | 1 << HOS_PAD_RS_LEFT | 1 << HOS_PAD_RS_RIGHT };
 /* (longshot) the inputs that have prompt artwork (host/prompts.c, builder/crates/build-assets/src/prompts's PADS): the prompt font's code
-   points go by this count, so the paddles past it show their Switch button's default icon */
-enum { HOS_PAD_ART_N = HOS_PAD_RTRIGGER + 1 };
+   points go by this count: the four paddles are the last. An input added after them has none until it is drawn: a control on it
+   shows its default button's. (An input a face has no glyph for, as Home on most, has the game's icon in texts and the
+   control's default button's picture in textures) */
+enum { HOS_PAD_ART_N = HOS_PAD_LPADDLE2 + 1 };
 /* (longshot) a DualShock 4's or DualSense's touchpad click, which opens the Insert menu as F1 does when it is the Controller
    menu button (host/pad_sdl.c, game/crates/api/src/services/menu_input.rs): its own bit past HOS_PAD_N, so it is not one
    of the inputs the Controls page binds */

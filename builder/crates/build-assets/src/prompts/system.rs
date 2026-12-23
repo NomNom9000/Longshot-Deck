@@ -1,6 +1,6 @@
 //! System guide assets. The placement data refers to native pane records and never remaps their names or messages.
 
-use super::faces::{self, PADS};
+use super::faces::{self, PADDLE, PADS};
 use super::guides::{HAND_GUIDES, guide_at};
 use super::layout::{Run, f32_at, layout_copies, layout_panes, put_runs, u32_at, u64_at};
 use crate::texture::Texture;
@@ -51,7 +51,6 @@ const HEIGHT: usize = 0x30;
 const END: usize = 0x34;
 const FLAGS: usize = 0x38;
 const MAX_COPIES: usize = 8;
-const PADDLES: [&str; 4] = ["rpaddle1", "lpaddle1", "rpaddle2", "lpaddle2"];
 
 struct Row {
     record: u32,
@@ -344,13 +343,13 @@ impl Guide {
 pub(super) fn face_bin(face: &str) -> Option<Vec<u8>> {
     let parts = faces::parts(face)?;
     let mut out = b"HPGF\x01\0\0\0".to_vec();
-    for name in PADS.into_iter().chain(PADDLES) {
+    for (input, name) in PADS.into_iter().enumerate() {
         if let Some(part) = parts.get(name) {
             let (x, y, r) = guide_at(part);
             for value in [x, y, r] {
                 out.extend((value as f32).to_le_bytes());
             }
-            let from = if PADDLES.contains(&name) { 2 } else { u8::from(r == 0.0) };
+            let from = if input >= PADDLE { 2 } else { u8::from(r == 0.0) };
             out.extend([1, from, 0, 0]);
         } else {
             out.extend([0; 16]);

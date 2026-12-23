@@ -22,6 +22,9 @@ fn default_bind() -> [i32; BINDS] {
     b
 }
 
+/// The inputs a pad control can be bound to (`HOS_PAD_N`).
+const PAD_N: i32 = host_sys::bindings::PAD_N;
+
 /// `bind` with Ocarina note row `row` (L R A Y X: host/nn_hid.c's `HOS_KEY_OC_NOTE_*`) on this pad input (-1 none) and
 /// key (0 none).
 fn with_note_row(mut bind: [i32; BINDS], row: usize, pad: i32, key: i32) -> [i32; BINDS] {
@@ -30,12 +33,12 @@ fn with_note_row(mut bind: [i32; BINDS], row: usize, pad: i32, key: i32) -> [i32
     bind
 }
 
-/// Controls changed: face buttons swapped, a paddle, keys moved (one under 0x30: no icon), the movement keys moved.
+/// Controls changed: face buttons swapped, an input without an icon, keys moved (one under 0x30: no icon), the movement keys moved.
 fn other_bind() -> [i32; BINDS] {
     let mut b = default_bind();
     b.swap(0, 1);
     b.swap(2, 3);
-    b[6] = 18; // (a paddle: the default's icon)
+    b[6] = PAD_N; // (past every pad input: the default's icon)
     b[7] = -1;
     b[SW_N] = 0x20;
     b[SW_N + 2] = 0x41;
@@ -142,6 +145,15 @@ fn each_code_shows_what_the_c_showed() {
                                 key_slot_of(&mut slots, b, k)
                             });
                             assert_eq!(got, as_bound, "U+{c:04X}, the note line's disc of Switch button {b}");
+                            continue;
+                        }
+                        // (a paddle's codes too (#4360))
+                        if (PADDLE_BASE..PADDLE_BASE + SW_N as u32 * PADDLES).contains(&c) {
+                            let b = ((c - PADDLE_BASE) / PADDLES) as usize;
+                            let as_bound = text_code(SWITCH_CODE[b], face, &bind, built, &snapshot, |b, k| {
+                                key_slot_of(&mut slots, b, k)
+                            });
+                            assert_eq!(got, as_bound, "U+{c:04X}, Switch button {b} on a paddle");
                             continue;
                         }
                         assert_eq!(
@@ -487,10 +499,16 @@ fn the_codes_are_the_fonts_as_built() {
     );
     assert_eq!(KEYBOARD, FACES - 1);
     assert_eq!(usize::try_from(PAD_ART_N).unwrap(), faces::PADS.len());
+    assert_eq!((PADDLE as usize, PADDLES as usize), (faces::PADDLE, faces::PADDLE_ICON.len()));
+    for (pad, icon) in (PADDLE..).zip(faces::PADDLE_ICON) {
+        // (no controller known: a paddle's usual name, the Controls page's)
+        let name = host_sys::bindings::pad_name(pad, -1, false);
+        assert_eq!(icon.strip_prefix("steamdeck_button_"), Some(name.to_lowercase().as_str()), "input {pad}'s icon");
+    }
     assert_eq!(SW_N, faces::SW.len());
     assert_eq!(
-        (PAD_BASE, FACE_CODES, STATIC_AT, BIND_BASE),
-        (glyphs::PAD_BASE, glyphs::FACE_CODES, glyphs::STATIC_AT, glyphs::BIND_BASE)
+        (PAD_BASE, FACE_CODES, STATIC_AT, BIND_BASE, PADDLE_BASE),
+        (glyphs::PAD_BASE, glyphs::FACE_CODES, glyphs::STATIC_AT, glyphs::BIND_BASE, glyphs::PADDLE_BASE)
     );
     assert_eq!(
         (KEY_BASE, SLOT_BASE, SLOTS, STICK_KEYS, STICK_GAME, DISC_BASE),
@@ -523,6 +541,138 @@ fn the_codes_are_the_fonts_as_built() {
     }
 }
 
+/// The prompts' font as the builder makes it (build-assets' [`faces_font`](build_assets::prompts::glyphs::faces_font)),
+/// from Kenney's fonts and a stand-in for the game's icon font: Kenney's keyboard font, a glyph of its own for each of the
+/// game's codes.
+fn built_font() -> Vec<u8> {
+    use build_assets::font::FontEdit;
+    use build_assets::prompts::{faces, glyphs, keys};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let third_party = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../third_party");
+    let mut kenney = BTreeMap::new();
+    for dir in ["kenney_input", "kenney_input_keyboard"] {
+        for file in std::fs::read_dir(third_party.join(dir)).unwrap() {
+            let path = file.unwrap().path();
+            if path.extension().is_some_and(|x| x == "otf") {
+                kenney.insert(path.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    let keyboard = FontEdit::new(&kenney[keys::FONT]).unwrap();
+    let codes: BTreeSet<u32> = faces::SWITCH
+        .into_iter()
+        .chain(faces::SWITCH_ICON)
+        .chain(faces::STATIC.map(|(c, _)| c))
+        .chain(keys::STICKS.map(|(c, _, _)| c))
+        .collect();
+    let drawn: BTreeSet<u16> =
+        keyboard.cmap().into_values().filter(|&g| keyboard.outline(g).bounds().is_some()).collect();
+    assert!(drawn.len() >= codes.len());
+    let game = keyboard.write(&codes.into_iter().zip(drawn).collect(), &BTreeSet::new()).unwrap();
+    let fonts = glyphs::Fonts { game: &game, label: None, kenney: &kenney };
+    glyphs::faces_font(&fonts, &faces::all_faces()).unwrap().font
+}
+
+/// The glyph of `code` in a font (its first format 4 subtable), 0 none.
+fn glyph_in(otf: &[u8], code: u32) -> u32 {
+    let Some(Ok((off, len))) = cmap_of(otf) else { return 0 };
+    let cmap = &otf[off..off + len];
+    cmap4_subtables(cmap).first().map_or(0, |&(so, sn)| cmap4_glyph(&cmap[so..so + sn], code))
+}
+
+/// Where each contour of an outline starts, 0 to 1 across and up its box.
+fn in_its_box(o: &build_assets::font::outline::Outline) -> Vec<(f64, f64)> {
+    let (x0, y0, x1, y1) = o.bounds().unwrap();
+    o.contours.iter().map(|c| ((c.start.0 - x0) / (x1 - x0), (c.start.1 - y0) / (y1 - y0))).collect()
+}
+
+#[test]
+fn a_control_shows_the_icon_of_the_pad_input_it_is_on() {
+    // (#4360: each Switch button on each pad input, the paddles too, in the font the builder makes: the icon a text's code
+    // draws and the one the font's own code is pointed at are the input's, no other input's, so never the default's)
+    let font = built_font();
+    let built = build_assets::font::FontEdit::new(&font).unwrap();
+    let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+    let deck = build_assets::font::FontEdit::new(deck).unwrap();
+    for face in 0..KEYBOARD {
+        // (the icon of button `b` on input `pad`)
+        let icon_on = |b: usize, pad: i32| {
+            let mut bind = default_bind();
+            bind[b] = pad;
+            let code = text_code(SWITCH_CODE[b], face, &bind, true, &[], |_, _| None).unwrap();
+            assert_eq!(button_of(code, &[]), Some(b), "U+{code:04X} says its button");
+            let again = text_code(code, face, &bind, true, &[], |_, _| None).unwrap();
+            assert_eq!(again, code, "a text drawn again");
+            let mut served = font.clone();
+            bind_font(&mut served, face, &bind);
+            let icon = glyph_in(&font, code);
+            assert_eq!(
+                glyph_in(&served, SWITCH_CODE[b]),
+                icon,
+                "face {face}, button {b} on input {pad}: the font's own"
+            );
+            icon
+        };
+        let icons: Vec<u32> = (0..PAD_ART_N).map(|pad| icon_on(0, pad)).collect();
+        for (pad, icon) in icons.iter().enumerate() {
+            assert_ne!(*icon, 0, "face {face}, input {pad}: an icon");
+            assert_eq!(icons.iter().position(|i| i == icon), Some(pad), "face {face}, input {pad}: an icon of its own");
+        }
+        // (each paddle's own glyph, in proportion to its box: R4 is not L5)
+        for (pad, name) in (PADDLE..).zip(build_assets::prompts::faces::PADDLE_ICON) {
+            let (got, want) =
+                (built.outline(icons[pad as usize] as u16), deck.outline(deck.glyph_by_name(name).unwrap()));
+            let (got, want) = (in_its_box(&got), in_its_box(&want));
+            assert_eq!(got.len(), want.len(), "face {face}, input {pad}: {name}");
+            let near = got.iter().zip(&want).all(|(g, w)| (g.0 - w.0).abs() < 0.02 && (g.1 - w.1).abs() < 0.02);
+            assert!(near, "face {face}, input {pad}: {name}");
+        }
+        for b in 1..SW_N {
+            for pad in 0..PAD_ART_N {
+                assert_eq!(icon_on(b, pad), icons[pad as usize], "face {face}, button {b} on input {pad}");
+            }
+        }
+        // (the ocarina's note line: a note row on a paddle)
+        for pad in PADDLE..PAD_ART_N {
+            let bind = with_note_row(default_bind(), 0, pad, 0);
+            let code = note_code(0, 0, face, &bind, |_, _| None);
+            assert_eq!(glyph_in(&font, code), icons[pad as usize], "face {face}, the low D on input {pad}");
+        }
+    }
+}
+
+#[test]
+fn a_font_from_before_the_paddles_icons_shows_the_defaults() {
+    // (a developer's runtime over a base built before them: the default's icon, not a blank)
+    let mut built = built_font();
+    let font = build_assets::font::FontEdit::new(&built).unwrap();
+    let paddles = |c: u32| {
+        (PADDLE_BASE..PADDLE_BASE + SW_N as u32 * PADDLES).contains(&c)
+            || (PAD_BASE..KEY_BASE).contains(&c)
+                && (PADDLE as u32..PAD_ART_N as u32).contains(&((c - PAD_BASE) % FACE_CODES))
+    };
+    let codes = font.cmap().into_iter().filter(|&(c, _)| !paddles(c)).collect();
+    let mut older = font.write(&codes, &SWITCH_CODE.into_iter().collect()).unwrap();
+    let mut on_paddle = default_bind();
+    on_paddle[0] = PADDLE;
+    // (what the host chooses a control's first or second input by, before the font is bound)
+    assert!(font_has_paddles(&built));
+    assert!(!font_has_paddles(&older));
+    assert!(!font_has_paddles(&built[..60]));
+    bind_font(&mut older, 1, &on_paddle);
+    let default = text_code(SWITCH_CODE[0], 1, &default_bind(), true, &[], |_, _| None).unwrap();
+    let code = text_code(SWITCH_CODE[0], 1, &on_paddle, true, &[], |_, _| None).unwrap();
+    let icon = guide_icon(1, PADDLE);
+    // (the next font bound has them: tests sharing a process find the paddles built)
+    bind_font(&mut built, 1, &on_paddle);
+    assert_eq!(code, default);
+    assert_ne!(glyph_in(&older, SWITCH_CODE[0]), 0);
+    assert_eq!(glyph_in(&older, SWITCH_CODE[0]), glyph_in(&older, default));
+    assert_eq!(icon, None);
+    assert!(guide_icon(1, PADDLE).is_some());
+}
+
 /// What a text's code draws, as the font is built (build-assets' glyphs: a `BIND_BASE` code is its face's icon of its
 /// pad input, a `STICK_GAME` code the game's own stick icon, a slot the key it is pointed at, a note line code the disc
 /// or the N64's A it is pointed at).
@@ -542,10 +692,10 @@ enum Shows {
 }
 
 fn shows(c: u32) -> Shows {
-    let pads = FACES as u32 * SW_N as u32 * PAD_ART_N as u32;
+    let pads = FACES as u32 * SW_N as u32 * PADDLE as u32;
     if (BIND_BASE..BIND_BASE + pads).contains(&c) {
         let at = c - BIND_BASE;
-        return Shows::Pad(at / PAD_ART_N as u32 / SW_N as u32, at % PAD_ART_N as u32);
+        return Shows::Pad(at / PADDLE as u32 / SW_N as u32, at % PADDLE as u32);
     }
     if (STICK_GAME..STICK_GAME + 15).contains(&c) {
         return Shows::Stick(c - STICK_GAME);
@@ -1157,14 +1307,16 @@ fn the_ocarina_note_line_shows_the_note_rows_inputs_column_by_column() {
     lock(&LIVE_FONT).slots.clear();
 }
 
-/// A button on a paddle shows its default in the layout the other face buttons are on, in the texts, the ocarina's note
-/// line and the font: Layout preset Xbox / PC (a new profile's with an Xbox pad) has A B X Y on the pad inputs 0 to 3, Swap
+/// A button on an input without an icon shows its default in the layout the other face buttons are on, in the texts, the
+/// ocarina's note line and the font: Layout preset Xbox / PC (a new profile's with an Xbox pad) has A B X Y on the pad inputs 0 to 3, Swap
 /// Face A and B there and X and Y as the Switch has them.
 #[test]
-fn a_button_on_a_paddle_shows_its_default_in_the_layout_the_others_are_on() {
+fn a_button_without_an_icon_shows_its_default_in_the_layout_the_others_are_on() {
+    // (past every pad input, as a paddle is in a font from before their icons)
+    const NO: i32 = PAD_N;
     let xbox = 1;
     let (nintendo, pc, swap_face) = ([1, 0, 3, 2], [0, 1, 2, 3], [0, 1, 3, 2]);
-    let icon = |code: u32| (code - BIND_BASE) as i32 % PAD_ART_N;
+    let icon = |code: u32| (code - BIND_BASE) as i32 % PADDLE;
     let font_of = |bind: &[i32; BINDS]| {
         let mut f = font();
         bind_font(&mut f, xbox, bind);
@@ -1180,24 +1332,28 @@ fn a_button_on_a_paddle_shows_its_default_in_the_layout_the_others_are_on() {
             let mut bind = default_bind();
             bind[..4].copy_from_slice(&layout);
             let whole = font_of(&bind);
-            bind[b] = 17;
-            assert_eq!(shown(bind[..4].try_into().unwrap(), b), layout[b], "{layout:?}, button {b} on a paddle");
-            assert_eq!(font_of(&bind), whole, "{layout:?}, button {b} on a paddle: the font as with it on its default");
-            // (its note's row on a paddle, where the line has one)
+            bind[b] = NO;
+            assert_eq!(shown(bind[..4].try_into().unwrap(), b), layout[b], "{layout:?}, button {b} without an icon");
+            assert_eq!(
+                font_of(&bind),
+                whole,
+                "{layout:?}, button {b} without an icon: the font as with it on its default"
+            );
+            // (its note's row on one too, where the line has one)
             bind[b] = layout[b];
             if let Some(j) = NOTE_LINE.iter().position(|&n| n == b) {
-                bind[NOTE_ROW_PAD + NOTE_ROW[j]] = 18;
+                bind[NOTE_ROW_PAD + NOTE_ROW[j]] = NO;
                 assert_eq!(icon(note_code(j, 0, xbox, &bind, |_, _| None)), layout[b], "{layout:?}, note {j}");
             }
         }
     }
-    assert_eq!([shown([17, 18, 2, 3], 0), shown([17, 18, 2, 3], 1)], [0, 1], "A and B both: X and Y say the layout");
+    assert_eq!([shown([NO, NO, 2, 3], 0), shown([NO, NO, 2, 3], 1)], [0, 1], "A and B both: X and Y say the layout");
     // (X and Y both: A and B on the south and the east say Xbox / PC, which Swap Face has them on too)
-    assert_eq!([shown([0, 1, 17, 18], 2), shown([0, 1, 17, 18], 3)], [2, 3], "X and Y both, A and B as Xbox / PC");
-    assert_eq!([shown([1, 0, 17, 18], 2), shown([1, 0, 17, 18], 3)], [3, 2], "X and Y both, A and B as the Switch");
+    assert_eq!([shown([0, 1, NO, NO], 2), shown([0, 1, NO, NO], 3)], [2, 3], "X and Y both, A and B as Xbox / PC");
+    assert_eq!([shown([1, 0, NO, NO], 2), shown([1, 0, NO, NO], 3)], [3, 2], "X and Y both, A and B as the Switch");
     // (nothing says one: Layout preset Auto's for the controller shown, the keyboard's prompts as the Switch's)
     let mut none = default_bind();
-    none[..4].copy_from_slice(&[17, 18, 19, 20]);
+    none[..4].fill(NO);
     none[SW_N..SW_N + 4].fill(0);
     for face in 0..FACES {
         let layout = if face == 0 || face == KEYBOARD { nintendo } else { pc };
@@ -1205,10 +1361,10 @@ fn a_button_on_a_paddle_shows_its_default_in_the_layout_the_others_are_on() {
             assert_eq!(icon(button_code(b, b, face, &none, |_, _| None)), on, "face {face}, button {b}");
         }
     }
-    none[NOTE_ROW_PAD + NOTE_ROW[4]] = 18;
+    none[NOTE_ROW_PAD + NOTE_ROW[4]] = NO;
     assert_eq!(icon(note_code(4, 0, xbox, &none, |_, _| None)), 0, "the A note's");
     let mut whole = none;
     whole[..4].copy_from_slice(&pc);
     assert_eq!(font_of(&none), font_of(&whole), "the font as Xbox / PC");
-    assert_eq!(shown([17, 4, 2, 0], 0), 1, "the south button is Y's, the east one free");
+    assert_eq!(shown([NO, 4, 2, 0], 0), 1, "the south button is Y's, the east one free");
 }

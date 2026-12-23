@@ -4,12 +4,13 @@
 //! Every text in the game draws its button icons from this font: A B X Y at U+E040..E043, L R ZL ZR at E044..E047,
 //! Plus and Minus at E04B and E04C, the stick presses at E056 and E057, the d-pad at E060..E063. The font made has,
 //! for each face, one icon per pad input at [`PAD_BASE`] + [`FACE_CODES`] x face + pad input and the face's d-pad
-//! icons at + [`STATIC_AT`]..; each Switch button's icon on each pad input at [`BIND_BASE`]..; and each of the Switch
-//! buttons' and d-pad icons' code points in a cmap segment of its own: `host/prompts.c` points each at the face's icon
-//! of the pad input bound to it, and again when the face or the controls change, so the icons follow the controls.
+//! icons at + [`STATIC_AT`]..; each Switch button's icon on each pad input at [`BIND_BASE`].. (on a paddle at
+//! [`PADDLE_BASE`]..); and each of the Switch buttons' and d-pad icons' code points in a cmap segment of its own:
+//! `host/prompts.c` points each at the face's icon of the pad input bound to it, and again when the face or the controls
+//! change, so the icons follow the controls.
 //! As built, the font's code points are the game's.
 
-use super::faces::{self, PADS, STATIC, SWITCH, SWITCH_ICON};
+use super::faces::{self, PADDLE, PADDLE_ICON, PADS, STATIC, SWITCH, SWITCH_ICON};
 use super::icons::kenney_prompt_outline;
 use super::keys::{self, Stick};
 use crate::font::FontEdit;
@@ -25,8 +26,12 @@ pub const FACE_CODES: u32 = 32;
 pub const STATIC_AT: u32 = 24;
 /// A Switch button's icon in a text once the face or the controls changed while the game runs: `BIND_BASE + (face x
 /// 16 + Switch button) x 17 + pad input`, the face's icon of that pad input (a code of its own for each: the game
-/// keeps a code's glyph drawn, so a new icon is drawn anew).
+/// keeps a code's glyph drawn, so a new icon is drawn anew). A paddle's are at [`PADDLE_BASE`].
 pub const BIND_BASE: u32 = 0xF000;
+/// A Switch button's icon in a text on a paddle, after [`BIND_BASE`]'s of six faces: `PADDLE_BASE + Switch button x 4 +
+/// paddle`, once for every face, as the paddles' icons are the same on each (a code a face would not fit before
+/// [`PAD_BASE`]).
+pub const PADDLE_BASE: u32 = 0xF660;
 /// How much wider than the game's icon a wide Kenney icon may be (the Menu and View pills).
 const WIDE: f64 = 1.6;
 /// How much wider than the game's icon a word key may be.
@@ -274,7 +279,8 @@ pub fn faces_font(fonts: &Fonts<'_>, names: &[&str]) -> Result<Made> {
         let bytes = fonts.kenney.get(name).ok_or_else(|| Error::format(name, "Kenney's font is missing"))?;
         ttf_parser::Face::parse(bytes, 0).map_err(|e| Error::format(name, format!("not a font this reads ({e})")))
     };
-    assert!(BIND_BASE + (names.len() * SWITCH.len() * PADS.len()) as u32 <= PAD_BASE);
+    assert!(BIND_BASE + (names.len() * SWITCH.len() * PADDLE) as u32 <= PADDLE_BASE);
+    const { assert!(PADDLE_BASE as usize + SWITCH.len() * PADDLE_ICON.len() <= PAD_BASE as usize) };
     assert!(PAD_BASE + FACE_CODES * names.len() as u32 <= keys::KEY_BASE);
     // The Guide uses the stock stick artwork even in a pack built without the keyboard face.
     let mut placed: BTreeMap<u32, u16> = keys::STICKS
@@ -289,9 +295,22 @@ pub fn faces_font(fonts: &Fonts<'_>, names: &[&str]) -> Result<Made> {
         let g = game.add(&format!("note_disc_{icon}"), &disc(icon as usize, a_box), a_width);
         placed.insert(keys::DISC_BASE + icon, g);
     }
+    // (the paddles' icons, in the boxes of the game's R and L)
+    let deck = Kenney { face: parse(faces::PADDLE_FONT)?, dualsense: false };
+    let mut paddles = [0; PADDLE_ICON.len()];
+    for (p, name) in PADDLE_ICON.iter().enumerate() {
+        let target = at(if p % 2 == 0 { 0xE045 } else { 0xE044 })?;
+        let (o, w) = draw(&game, target, &deck, name, 1.0)
+            .ok_or_else(|| Error::format(faces::PADDLE_FONT, format!("no {name}")))?;
+        paddles[p] = game.add(&format!("pad_{}", PADS[PADDLE + p]), &o, w);
+        for b in 0..SWITCH.len() {
+            placed.insert(PADDLE_BASE + (b * PADDLE_ICON.len() + p) as u32, paddles[p]);
+        }
+    }
     let mut widths = Vec::new();
     for (n, &name) in names.iter().enumerate() {
         let base = PAD_BASE + FACE_CODES * n as u32;
+        placed.extend((base + PADDLE as u32..).zip(paddles));
         if name == "switch" || name == "keyboard" {
             for (i, &icon) in SWITCH_ICON.iter().enumerate() {
                 placed.insert(base + i as u32, at(icon)?);
@@ -304,7 +323,7 @@ pub fn faces_font(fonts: &Fonts<'_>, names: &[&str]) -> Result<Made> {
         } else {
             let f = faces::face(name).ok_or_else(|| Error::format("prompts", format!("no face {name}")))?;
             let k = Kenney { face: parse(f.font)?, dualsense: name == "ps5" };
-            for (i, pad) in PADS.iter().enumerate() {
+            for (i, pad) in PADS[..PADDLE].iter().enumerate() {
                 let target = at(SWITCH_ICON[i])?;
                 let g = match f.icon(pad).and_then(|kn| draw(&game, target, &k, &kn, 1.0)) {
                     Some((o, w)) => game.add(&format!("pad_{name}_{pad}"), &o, w),
@@ -334,9 +353,9 @@ pub fn faces_font(fonts: &Fonts<'_>, names: &[&str]) -> Result<Made> {
         }
         widths.push(face_widths);
         for b in 0..SWITCH.len() {
-            for i in 0..PADS.len() {
+            for i in 0..PADDLE {
                 let g = placed[&(base + i as u32)];
-                placed.insert(BIND_BASE + ((n * SWITCH.len() + b) * PADS.len() + i) as u32, g);
+                placed.insert(BIND_BASE + ((n * SWITCH.len() + b) * PADDLE + i) as u32, g);
             }
         }
     }

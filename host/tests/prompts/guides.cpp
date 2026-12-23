@@ -64,6 +64,9 @@ static std::vector<std::pair<std::string, Binds>> scenarios() {
                                    {"plus", "lstick"}, {"a", "back"}, {"b", "start"}, {"rs", "ltrigger"}, {"left", "rtrigger"}, {"right", "lshoulder"}})},
         {"small-buttons", rebind(d, {{"a", "guide"}, {"b", "back"}, {"x", "start"}, {"y", "lstick"}})},
         {"paddles", rebind(d, {{"a", "rpaddle1"}, {"b", "lpaddle1"}, {"zl", "rpaddle2"}, {"minus", "lpaddle2"}})},
+        // (three labels without a line on one side: on the Steam Deck the orders tried first all cross)
+        {"paddles-one-side", rebind(d, {{"a", "rpaddle1"}, {"b", "lpaddle1"}, {"x", "rpaddle2"}})},
+        {"paddles-dpad", rebind(d, {{"left", "rpaddle1"}, {"up", "lpaddle1"}, {"right", "rpaddle2"}})},
         {"sticks-on-face", rebind(d, {{"ls", "north"}, {"rs", "south"}, {"a", "lstick"}, {"y", "rstick"}})},
         {"mirrored", rebind(d, {{"a", "west"}, {"y", "east"}, {"zl", "rtrigger"}, {"zr", "ltrigger"}, {"l", "rshoulder"}, {"r", "lshoulder"},
                                 {"minus", "start"}, {"plus", "back"}, {"ls", "rstick"}, {"left", "right"}})}};
@@ -123,6 +126,21 @@ static void check_layout(const std::string& face, const std::string& name, const
     }
 }
 
+// Every action on an input has its label on the page, and a line only when the face's picture has that input (no picture shows
+// the paddles, #4360: such a label has a bar of its own); an action on none has no label.
+static void check_shown(const PgFace& face, const Binds& b, const PgLayout& l) {
+    int lined = 0;
+    for (int i = 0; i < l.nline; i++) lined |= l.line_cluster_rows[i];
+    for (int s = 0; s < 16; s++) {
+        const std::string action = kSw[s];
+        CAPTURE(action);
+        const int p = s == sw("ls") ? pad("lstick") : s == sw("rs") ? pad("rstick") : b[s];   // (the sticks themselves)
+        CHECK((l.row_side[s] >= 0) == (p >= 0));
+        CHECK((lined >> s & 1) == (p >= 0 && face.part[p].on));
+        if (p >= 0 && !face.part[p].on) CHECK(std::count(l.box_rows, l.box_rows + l.nbox, 1 << s) == 1);
+    }
+}
+
 static std::string hpgf(const PgFace& f) {
     std::string d("HPGF\x01\x00\x00\x00", 8);
     for (const PgPart& p : f.part) {
@@ -179,6 +197,9 @@ TEST_CASE("every face and case laid out clean") {
     size_t f = 0;
     for (const auto& [name, face] : all) {
         check_startup(face, cases[1].second);
+        const auto paddles = std::find_if(cases.begin(), cases.end(), [](const auto& c) { return c.first == "paddles"; });
+        REQUIRE(paddles != cases.end());
+        check_startup(face, paddles->second);
         for (size_t i = 0; i < cases.size(); i++) {
             if (i >= drawn && (i - drawn) % all.size() != f % all.size()) continue;
             const auto& [c, b] = cases[i];
@@ -187,6 +208,17 @@ TEST_CASE("every face and case laid out clean") {
             CAPTURE(c);
             REQUIRE(pg_solve(&face, b.data(), nullptr, &l));
             check_layout(name, c, l);
+            check_shown(face, b, l);
+        }
+        for (int s = 0; s <= 16; s++) {   // (one action on a paddle, the rest the game's; last, one on nothing)
+            Binds b = cases[0].second;
+            b[s % 16] = s < 16 ? 17 + s % 4 : -1;
+            PgLayout l{};
+            const std::string c = std::string(kSw[s % 16]) + (s < 16 ? " on a paddle" : " on nothing");
+            REQUIRE(pg_solve(&face, b.data(), nullptr, &l));
+            check_layout(name, c, l);
+            check_shown(face, b, l);
+            CHECK((s == 16 || l.row_side[s] == pg_row_side[s]));   // (room on its own side: it stays there)
         }
         PgFace mirror = face;   // (the right stick on the left: Rotate Camera's row moves left)
         for (PgPart& p : mirror.part) p.x = PG_W - p.x;
@@ -199,5 +231,28 @@ TEST_CASE("every face and case laid out clean") {
         check_layout("reflected-" + name, "right-stick-on-left", l);
         CHECK(l.row_side[sw("rs")] == 0);
         f++;
+    }
+}
+
+// pg_read_face takes a face without its sticks. Move and Rotate Camera are always on them, so their labels have no line then.
+// With a line that conflicts whatever the order, the page is solved once more without such labels, and that must end.
+TEST_CASE("a face without its sticks and with a line always in conflict is laid out") {
+    const Binds b = scenarios()[0].second;
+    const auto all = faces();
+    const auto whole = all.find("steamdeck");   // (one face: each of these solves tries every order, over a second)
+    REQUIRE(whole != all.end());
+    for (int gone = 1; gone < 4; gone++) {   // (the left stick, the right, both)
+        CAPTURE(gone);
+        PgFace face = whole->second;
+        if (gone & 1) face.part[pad("lstick")].on = 0;
+        if (gone & 2) face.part[pad("rstick")].on = 0;
+        const PgPart& p = face.part[pad("start")];   // (a box to keep off, over a button: no line reaches it clear)
+        REQUIRE(face.nkeep < PG_KEEP);
+        float* const box = face.keep[face.nkeep++];
+        box[0] = p.x - 40, box[1] = p.y - 40, box[2] = p.x + 40, box[3] = p.y + 40;
+        PgLayout l{};
+        REQUIRE(pg_solve(&face, b.data(), nullptr, &l));
+        CHECK(l.conflicts > 0);
+        check_shown(face, b, l);
     }
 }

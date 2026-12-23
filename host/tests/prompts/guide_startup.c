@@ -87,6 +87,7 @@ const int *texture_bind(int face, const int *bind, int *own) {
 }
 const LsSettings *game_settings(void) { return NULL; }   /* (no game: every setting its default) */
 int hos_prompts_n64_a(void) { return 1; }
+int hos_prompts_paddles(void) { return 1; }
 void game_binds_read(GameBinds *out) {
     ++reads;
     memset(out->pad, -1, sizeof out->pad);

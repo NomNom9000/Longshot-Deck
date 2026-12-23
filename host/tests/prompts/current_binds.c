@@ -3,8 +3,9 @@
    row's pad input and first key (each the second slot's when the first is clear); one snapshot read a call. With N64
    ocarina button prompts on, the note rows' pad inputs are the N64's A and C buttons' (the low D HOS_PAD_N64_A, then the
    right stick's down, right, left, up), whatever they are bound to; their keys and every button as bound. Where the build
-   has no N64 A (hos_prompts_n64_a), every row as bound. A first input the face shown has no icon for (a paddle; Guide but
-   with the Switch's; a stick's press on the Steam Deck) gives way to a second it has one for. */
+   has no N64 A (hos_prompts_n64_a), every row as bound. A first input the face shown has no icon for (Guide but with the
+   Switch's; a stick's press on the Steam Deck; a paddle where the build has none for them, hos_prompts_paddles) gives way to
+   a second it has one for. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,8 @@ static int settings_on;   /* (0: no game yet, game_settings NULL) */
 const LsSettings *game_settings(void) { return settings_on ? &settings : NULL; }
 static int a_built = 1;
 int hos_prompts_n64_a(void) { return a_built; }
+static int paddles_built;
+int hos_prompts_paddles(void) { return paddles_built; }
 
 int main(void) {
     static const int moves[5][4][2] = {   /* W A S D; up on I; up on I's second slot; up unbound; down on K */
@@ -108,6 +111,19 @@ int main(void) {
                    shown[HOS_SW_A], cases[c][3], shown[NOTE_ROW_PAD], cases[c][4]);
         CHECK(shown[HOS_SW_A] == cases[c][3] && shown[NOTE_ROW_PAD] == cases[c][4]);
         CHECK(shown[HOS_SW_B] == 10);   /* (another button as before) */
+    }
+    /* (a build with the paddles' icons: a paddle first shows, and a paddle second in place of an input without one) */
+    static const int with[][4] = {
+        {HOS_PROMPT_SWITCH, PADDLE, UP, PADDLE}, {HOS_PROMPT_XBOX, PADDLE, UP, PADDLE}, {HOS_PROMPT_PS4, PADDLE, UP, PADDLE},
+        {HOS_PROMPT_PS5, OTHER, UP, OTHER}, {HOS_PROMPT_STEAMDECK, OTHER, UP, OTHER}, {HOS_PROMPT_KEYBOARD, PADDLE, UP, PADDLE},
+        {HOS_PROMPT_XBOX, HOS_PAD_GUIDE, PADDLE, PADDLE}, {HOS_PROMPT_STEAMDECK, HOS_PAD_LSTICK, OTHER, OTHER},
+        {HOS_PROMPT_XBOX, UP, PADDLE, UP}, {HOS_PROMPT_XBOX, HOS_PAD_GUIDE, UP, UP}};
+    paddles_built = 1;
+    for (size_t c = 0; c < sizeof with / sizeof *with; c++) {
+        int shown[BINDS];
+        pair = with[c] + 1;
+        hos_prompts_current_binds(with[c][0], shown);
+        CHECK(shown[HOS_SW_A] == with[c][3] && shown[NOTE_ROW_PAD] == with[c][3]);
     }
     return LS_DONE();
 }

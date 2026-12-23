@@ -5,8 +5,9 @@
 //! The host serves the prompts' font at the start (`host/prompts.c`, built for one face and the controls then) and,
 //! after a change of face or controls, writes the new font's cmap where the game keeps it ([`font_write`]). The game
 //! keeps each code's glyph drawn by the code, whatever the font says later, so a text's Switch button codes are
-//! rewritten to codes of their own for the face and the pad input (`BIND_BASE..`: never drawn before with another icon;
-//! in UTF-8 three bytes, as the game's) as the game lays a box out or draws it, and the box is laid out and drawn anew.
+//! rewritten to codes of their own for the face and the pad input (`BIND_BASE..`, a paddle's `PADDLE_BASE..`: never drawn
+//! before with another icon; in UTF-8 three bytes, as the game's) as the game lays a box out or draws it, and the box is
+//! laid out and drawn anew.
 //! The keyboard face's keys take codes given out as they come (`SLOT_BASE..`), each pointed at its key's icon in the
 //! font where the game keeps it; the last twenty-five of those codes are the ocarina's note line's ([`NOTE_CODE_BASE`]). The
 //! game's one-icon texts are shared (every text box showing a button's icon points at the same bytes), so a code
@@ -26,8 +27,12 @@ use crate::lock;
 
 /// The Switch's buttons (`HOS_SW_N`).
 pub const SW_N: usize = 16;
-/// The pad inputs with an icon (`HOS_PAD_ART_N`: up to the right trigger).
-pub const PAD_ART_N: i32 = 17;
+/// The pad inputs with an icon (`HOS_PAD_ART_N`: the buttons, then the four paddles).
+pub const PAD_ART_N: i32 = 21;
+/// The first paddle (`HOS_PAD_RPADDLE1`): the inputs before it have an icon of each face's own, the paddles one for all.
+const PADDLE: i32 = host_sys::bindings::PADDLE;
+/// The paddles.
+const PADDLES: u32 = (PAD_ART_N - PADDLE) as u32;
 /// The faces (`HOS_PROMPT_N`).
 pub const FACES: i32 = 6;
 /// The Switch's face (`HOS_PROMPT_SWITCH`).
@@ -73,6 +78,8 @@ const STICK_GAME: u32 = 0xF8D0;
 /// (build-assets keys.rs `DISC_BASE`).
 const DISC_BASE: u32 = 0xF8E0;
 const BIND_BASE: u32 = 0xF000;
+/// A Switch button's code on a paddle, after `BIND_BASE`'s: one for every face.
+const PADDLE_BASE: u32 = 0xF660;
 
 /// The Switch buttons' code points in the font, in `HOS_SW_*` order.
 const SWITCH_CODE: [u32; SW_N] = [
@@ -149,10 +156,7 @@ pub fn text_code(
         return Some(key_slot(SW_N + stick, (shows - KEY_BASE) as i32).unwrap_or(STICK_GAME + stick as u32));
     }
     let mut k = STATIC_CODE.iter().position(|&s| s == c);
-    let pads = FACES as u32 * SW_N as u32 * PAD_ART_N as u32;
-    if (BIND_BASE..BIND_BASE + pads).contains(&c) {
-        b = Some(((c - BIND_BASE) / PAD_ART_N as u32 % SW_N as u32) as usize);
-    }
+    b = b.or_else(|| pad_code_button(c));
     if (PAD_BASE + STATIC_AT..PAD_BASE + FACE_CODES * FACES as u32).contains(&c) {
         let at = (c - PAD_BASE) % FACE_CODES;
         if (STATIC_AT..STATIC_AT + 3).contains(&at) {
@@ -208,11 +212,29 @@ fn default_pad(face: i32, bind: &[i32; BINDS], b: usize) -> i32 {
     }
 }
 
-/// The code of Switch button `b` showing the face's icon of pad input `pad`; of `default` when `pad` has none (a
-/// paddle, or none bound).
+/// The code of Switch button `b` showing the face's icon of pad input `pad`; of `default` when `pad` has none
+/// ([`has_icon`]).
 fn pad_code(b: usize, pad: i32, default: i32, face: i32) -> u32 {
-    let pad = if (0..PAD_ART_N).contains(&pad) { pad } else { default };
-    BIND_BASE + (face as u32 * SW_N as u32 + b as u32) * PAD_ART_N as u32 + pad as u32
+    let pad = if has_icon(pad) { pad } else { default };
+    if pad >= PADDLE {
+        return PADDLE_BASE + b as u32 * PADDLES + (pad - PADDLE) as u32;
+    }
+    BIND_BASE + (face as u32 * SW_N as u32 + b as u32) * PADDLE as u32 + pad as u32
+}
+
+/// The Switch button a code [`pad_code`] gave says, `None` for any other code.
+fn pad_code_button(c: u32) -> Option<usize> {
+    if (PADDLE_BASE..PADDLE_BASE + SW_N as u32 * PADDLES).contains(&c) {
+        return Some(((c - PADDLE_BASE) / PADDLES) as usize);
+    }
+    let pads = FACES as u32 * SW_N as u32 * PADDLE as u32;
+    (BIND_BASE..BIND_BASE + pads).contains(&c).then(|| ((c - BIND_BASE) / PADDLE as u32 % SW_N as u32) as usize)
+}
+
+/// Whether the font has an icon for pad input `pad`: none bound has none, nor a paddle in a font built before theirs
+/// ([`PADDLES_BUILT`]).
+fn has_icon(pad: i32) -> bool {
+    (0..PADDLE).contains(&pad) || (PADDLE..PAD_ART_N).contains(&pad) && PADDLES_BUILT.load(Ordering::Relaxed)
 }
 
 // ---- the ocarina's note line ----
@@ -238,8 +260,7 @@ fn button_of(c: u32, slots: &[(u8, u8)]) -> Option<usize> {
     if (SLOT_BASE..SLOT_BASE + KEY_SLOTS as u32).contains(&c) {
         return slots.get((c - SLOT_BASE) as usize).map(|&(b, _)| usize::from(b)).filter(|&b| b < SW_N);
     }
-    let pads = FACES as u32 * SW_N as u32 * PAD_ART_N as u32;
-    (BIND_BASE..BIND_BASE + pads).contains(&c).then(|| ((c - BIND_BASE) / PAD_ART_N as u32 % SW_N as u32) as usize)
+    pad_code_button(c)
 }
 
 /// The one icon a text of 3 bytes shows, `None` for any other text.
@@ -470,9 +491,8 @@ fn cmap4_bind(st: &mut [u8], face: i32, bind: &[i32; BINDS]) -> i32 {
             done += 1;
             continue;
         }
-        // (a paddle: the default's icon)
         let pad = bind[b];
-        let bound = (0..PAD_ART_N).contains(&pad);
+        let bound = has_icon(pad);
         let gid = cmap4_glyph(st, base + if bound { pad } else { default_pad(face, bind, b) } as u32);
         if gid != 0 && cmap4_point(st, SWITCH_CODE[b], gid) && bound && !keys {
             done += 1;
@@ -545,6 +565,20 @@ fn cmap4_subtables(cmap: &[u8]) -> Vec<(usize, usize)> {
     v
 }
 
+/// Whether a format 4 subtable (`st`) has the paddles' icons.
+fn cmap4_paddles(st: &[u8]) -> bool {
+    cmap4_glyph(st, PAD_BASE + PADDLE as u32) != 0
+}
+
+/// Whether the decrypted font (`otf`, behind its 8-byte header) has the paddles' icons: what [`bind_font`] finds, for the
+/// host to choose each control's input by before it binds the font (host/prompts.c `find_built`).
+#[must_use]
+pub fn font_has_paddles(otf: &[u8]) -> bool {
+    let Some(Ok((off, len))) = cmap_of(otf) else { return false };
+    let cmap = &otf[off..off + len];
+    cmap4_subtables(cmap).last().is_some_and(|&(so, sn)| cmap4_paddles(&cmap[so..so + sn]))
+}
+
 /// The face and the controls into the decrypted font's format 4 subtables (`otf`: the font behind its 8-byte header);
 /// how many buttons bound (the last subtable's).
 pub fn bind_font(otf: &mut [u8], face: i32, bind: &[i32; BINDS]) -> i32 {
@@ -560,6 +594,7 @@ pub fn bind_font(otf: &mut [u8], face: i32, bind: &[i32; BINDS]) -> i32 {
         if seen.len() < 8 {
             seen.push(so);
         }
+        PADDLES_BUILT.store(cmap4_paddles(&cmap[so..so + sn]), Ordering::Relaxed);
         done = cmap4_bind(&mut cmap[so..so + sn], face, bind);
     }
     done
@@ -592,6 +627,9 @@ fn cmap_point(cmap: &mut [u8], code: u32, to: u32) -> bool {
 static FONT_READY: AtomicBool = AtomicBool::new(false);
 /// The build drew the keyboard face.
 static KEYBOARD_BUILT: AtomicBool = AtomicBool::new(false);
+/// The font has the paddles' icons (each [`bind_font`] looks): one from a build before them, which a developer's runtime
+/// may run over, does not, and a control on a paddle shows its default's icon there.
+static PADDLES_BUILT: AtomicBool = AtomicBool::new(true);
 /// The served font: its length (header included; 0 none served) and its first 64 bytes decrypted (the tables'
 /// directory, which a binding leaves as is).
 static FONT_SERVED: Mutex<(u32, [u8; 64])> = Mutex::new((0, [0; 64]));
@@ -661,7 +699,7 @@ pub fn guide_font() -> Option<Vec<u8>> {
 pub fn guide_icon(face: i32, input: i32) -> Option<char> {
     let code = if face == KEYBOARD && KEYBOARD_BUILT.load(Ordering::Relaxed) && (1..256).contains(&input) {
         KEY_BASE + u32::try_from(input).ok()?
-    } else if (0..KEYBOARD).contains(&face) && (0..PAD_ART_N).contains(&input) {
+    } else if (0..KEYBOARD).contains(&face) && has_icon(input) {
         PAD_BASE + FACE_CODES * u32::try_from(face).ok()? + u32::try_from(input).ok()?
     } else {
         return None;

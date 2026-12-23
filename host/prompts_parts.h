@@ -68,6 +68,9 @@ void hos_prompts_current_binds(int face, int *bind);
 /* whether this build can draw the notes as N64 ocarina button prompts, found once at the start (prompts.c choose_face): 0
    for a runtime over a base whose textures are older than the N64's A (HOS_PAD_N64_A) */
 int hos_prompts_n64_a(void);
+/* whether this build's font has the paddles' icons, found with it: 0 for one from before them, where a control on a paddle shows
+   its second input's icon, else its default button's (the System guide: its label with no icon, when no second has one) */
+int hos_prompts_paddles(void);
 
 /* ---- prompts_sizes.c */
 /* a mod's size table (a, an bytes) with ours (b) merged in, each file the larger entry (malloc, *n bytes; *raised: how many

@@ -755,11 +755,12 @@ mods' keybinds stay as they are.
 
 If a new binding is already in use, the menu names the other and asks: Rebind swaps them, the other control taking what
 this field had (nothing, where it was empty). The game's prompts show a control's first button or key, and its second
-where the first is empty or a button with no icon (a paddle). With no icon for either, a paddle shows as the control's
-default button, for A, B, X and Y in the layout the others of the four are on; Guide and a stick's press keep the
-game's own icon in the texts. With X and Y both on paddles, A at the bottom and B on the right count as Xbox / PC,
-though Swap Face has them there too. When none of the four has an icon, it is the layout Auto gives a controller with
-the prompts shown.
+where the first is empty or a button with no icon (Guide, except with the Switch prompts, or a stick's press with the
+Steam Deck's). With no icon for either, Guide and a stick's press keep the game's own icon in the texts; elsewhere, and
+for a control on no button, the control's default button shows, for A, B, X and Y in the layout the others of the four
+are on. With neither X nor Y on a button with an icon, A at the bottom and B on the right count as Xbox / PC, though
+Swap Face has them there too. When none of the four has an icon, it is the layout Auto gives a controller with the
+prompts shown. The back paddles show as R4, L4, R5 and L5 (the supported console's Pro Controller's GR and GL as R4 and L4).
 A row whose key or chord another binding uses says so in its help. A control's **Toggle** makes a Switch button
 stay held from one press to the next (off by default), and Sprint run from a press until you stop or the next press
 instead of while held (on by default), when the Controls tab's Sprint setting is On. The five note rows (the

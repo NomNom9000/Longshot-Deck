@@ -1,7 +1,7 @@
 //! A face's icon for each pad input as pictures: the glyph (the game's own for the Switch face, else Kenney's),
 //! drawn large and fitted in a square, its silhouette and its holes (the letter in a button).
 
-use super::faces::{self, PADS, SWITCH_ICON};
+use super::faces::{self, PADDLE, PADDLE_ICON, PADS, SWITCH_ICON};
 use crate::font::outline::Outline;
 use crate::raster::{Filter, Image};
 use build_core::{Error, Result};
@@ -24,8 +24,9 @@ pub struct Masks {
 
 impl Icons {
     /// The icons of `face`: the game's font's for `switch` (`game`: the unwrapped font), else the face's Kenney font
-    /// (`kenney`). For `keyboard`, `game` is the generated prompt font, indexed by virtual key.
-    pub fn new(face: &str, game: &[u8], kenney: Option<&[u8]>) -> Result<Icons> {
+    /// (`kenney`), then the paddles', the same on both, from `paddles` ([`faces::PADDLE_FONT`]). For `keyboard`, `game`
+    /// is the generated prompt font, indexed by virtual key.
+    pub fn new(face: &str, game: &[u8], kenney: Option<&[u8]>, paddles: Option<&[u8]>) -> Result<Icons> {
         fn parse<'b>(b: &'b [u8], what: &str) -> Result<ttf_parser::Face<'b>> {
             let f = ttf_parser::Face::parse(b, 0)
                 .map_err(|e| Error::format(what, format!("not a font this reads ({e})")))?;
@@ -35,13 +36,25 @@ impl Icons {
             }
             Ok(f)
         }
+        // (the paddles' in the units of the face's own font)
+        let paddles = |upem: f64| -> Result<Vec<Option<Outline>>> {
+            let bytes = paddles.ok_or_else(|| Error::format(faces::PADDLE_FONT, "Kenney's font is missing"))?;
+            let f = parse(bytes, faces::PADDLE_FONT)?;
+            let scale = upem / f64::from(f.units_per_em());
+            Ok(PADDLE_ICON
+                .iter()
+                .map(|name| f.glyph_index_by_name(name).map(|g| Outline::of(&f, g).transformed(scale, 0.0, 0.0)))
+                .collect())
+        };
         if face == "switch" {
             let f = parse(game, "the game's icon font")?;
+            let upem = f64::from(f.units_per_em());
             let outlines = SWITCH_ICON
                 .iter()
                 .map(|&c| char::from_u32(c).and_then(|c| f.glyph_index(c)).map(|g| Outline::of(&f, g)))
+                .chain(paddles(upem)?)
                 .collect();
-            return Ok(Icons { outlines, upem: f64::from(f.units_per_em()) });
+            return Ok(Icons { outlines, upem });
         }
         if face == "keyboard" {
             let f = parse(game, "the generated prompt font")?;
@@ -70,15 +83,17 @@ impl Icons {
                 }
             }
         }
-        let outlines = PADS
+        let upem = f64::from(f.units_per_em());
+        let outlines = PADS[..PADDLE]
             .iter()
             .map(|pad| {
                 let name = spec.icon(pad)?;
                 let g = f.glyph_index_by_name(&name).filter(|g| mapped.contains(&g.0))?;
                 Some(kenney_prompt_outline(&f, g, &name, face == "ps5"))
             })
+            .chain(paddles(upem)?)
             .collect();
-        Ok(Icons { outlines, upem: f64::from(f.units_per_em()) })
+        Ok(Icons { outlines, upem })
     }
 
     /// Whether the face has an icon for pad input `pad` (a number of [`PADS`]).
@@ -167,11 +182,32 @@ mod tests {
     use ttf_parser::OutlineBuilder;
 
     #[test]
+    fn each_paddle_has_the_outline_of_its_own_glyph() {
+        let bytes = include_bytes!("../../../../../third_party/kenney_input/kenney_input_xbox_series.otf");
+        let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
+        let font = ttf_parser::Face::parse(deck, 0).unwrap();
+        for face in ["switch", "xbox"] {
+            let icons = Icons::new(face, bytes, Some(bytes), Some(deck)).unwrap();
+            let scale = icons.upem / f64::from(font.units_per_em());
+            for (paddle, glyph) in [
+                ("rpaddle1", "steamdeck_button_r4"),
+                ("lpaddle1", "steamdeck_button_l4"),
+                ("rpaddle2", "steamdeck_button_r5"),
+                ("lpaddle2", "steamdeck_button_l5"),
+            ] {
+                let own = Outline::of(&font, font.glyph_index_by_name(glyph).unwrap()).transformed(scale, 0.0, 0.0);
+                assert_eq!(icons.outlines[faces::pad(paddle)], Some(own), "{face}: {paddle}");
+            }
+        }
+    }
+
+    #[test]
     fn ps5_marks_grow_inside_the_existing_button_silhouette() {
         let bytes = include_bytes!("../../../../../third_party/kenney_input/kenney_input_playstation_series.otf");
+        let deck = include_bytes!("../../../../../third_party/kenney_input/kenney_input_steam_deck.otf");
         let font = ttf_parser::Face::parse(bytes, 0).unwrap();
-        let baseline = Icons::new("ps4", &[], Some(bytes)).unwrap();
-        let enlarged = Icons::new("ps5", &[], Some(bytes)).unwrap();
+        let baseline = Icons::new("ps4", &[], Some(bytes), Some(deck)).unwrap();
+        let enlarged = Icons::new("ps5", &[], Some(bytes), Some(deck)).unwrap();
         for pad in ["south", "east", "west", "north"] {
             let index = PADS.iter().position(|p| *p == pad).unwrap();
             let name = faces::face("ps5").unwrap().icon(pad).unwrap();

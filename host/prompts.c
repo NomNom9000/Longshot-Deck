@@ -118,14 +118,28 @@ int hos_pad_device(void) {
 }
 
 static uint8_t *read_all(const char *path, const char *magic, long *n);
-/* whether a textures.bin (t, tn bytes: texture_runs) has the N64's A; 0 with no file (NULL): a build with the font alone
-   may be one from before the A, whose texts would show the low D's Switch button, not what plays it */
-static int bin_has_n64_a(const uint8_t *t, long tn) {
+/* the build's font (prompts/External.bfotf), decrypted behind its 8-byte header (*key: the XOR key); NULL none */
+static uint8_t *font_read(const char *dir, long *n, uint32_t *key) {
+    char path[MAX_PATH];
+    snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
+    uint8_t *b = read_all(path, NULL, n);
+    if (!b || *n < 16 || *n % 4) {
+        free(b);
+        return NULL;
+    }
+    *key = rd32le(b) ^ MAGIC;
+    for (long i = 8; i < *n; i += 4) wr32le(b + i, rd32le(b + i) ^ *key);
+    return b;
+}
+/* whether a textures.bin (t, tn bytes: texture_runs) has a picture for a pad input every build has not had (the N64's A); 0
+   with no file (NULL): a build with the font alone may be one from before it, whose texts would show the control's default
+   button, not what plays it */
+static int bin_has(const uint8_t *t, long tn, int input) {
     if (!t) return 0;
     const uint32_t count = rd32le(t + 4);
     size_t at = 8;
     for (uint32_t e = 0; e < count && at + 8 <= (size_t)tn; e++) {
-        if (t[at + 1] == HOS_PAD_N64_A) return 1;
+        if (t[at + 1] == input) return 1;
         const uint32_t nr = rd32le(t + at + 4);
         at += 8;
         for (uint32_t r = 0; r < nr && at + 8 <= (size_t)tn; r++) {
@@ -154,8 +168,25 @@ static int bin_has_legacy_n64(const uint8_t *t, long tn) {
     }
     return 0;
 }
-static int n64_a_built;   /* (hos_prompts_n64_a, set by choose_face) */
+static int n64_a_built;   /* (hos_prompts_n64_a, set by find_built) */
 int hos_prompts_n64_a(void) { return n64_a_built; }
+static int paddles_built;   /* (hos_prompts_paddles, set by find_built) */
+int hos_prompts_paddles(void) { return paddles_built; }
+/* (the N64's A by the Switch face's textures.bin, the smallest: every pad face has the same notes' pictures. The paddles by
+   the font, which the texts are drawn with: a build whose textures were not made, the game's being none it knows, has their
+   icons too) */
+static void find_built(const char *dir) {
+    char path[MAX_PATH];
+    long n = 0;
+    uint32_t key;
+    snprintf(path, sizeof path, "%sprompts/%s/textures.bin", dir, faces[HOS_PROMPT_SWITCH]);
+    uint8_t *t = read_all(path, "HPTX", &n);
+    n64_a_built = bin_has(t, n, HOS_PAD_N64_A);
+    free(t);
+    uint8_t *font = font_read(dir, &n, &key);
+    paddles_built = font && game_prompts_font_paddles(font + 8, (size_t)n - 8);
+    free(font);
+}
 
 /* HOS_PROMPT_* (faces[]) */
 static int choose_face(const char *dir) {
@@ -166,14 +197,9 @@ static int choose_face(const char *dir) {
     game_prompts_keyboard_built(keyboard_built);   /* (the texts' sticks: game_core::prompts) */
     snprintf(path, sizeof path, "%sprompts/keyboard/textures.bin", dir);
     keyboard_textures = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-    /* (the Switch face's, the smallest: every pad face has the same notes' pictures) */
-    snprintf(path, sizeof path, "%sprompts/%s/textures.bin", dir, faces[HOS_PROMPT_SWITCH]);
-    long tn = 0;
-    uint8_t *t = read_all(path, "HPTX", &tn);
-    n64_a_built = bin_has_n64_a(t, tn);
+    find_built(dir);
     if (!n64_a_built)
         hos_log("prompts: this build has no N64 A for the staff (made before it, or without the notes' textures): N64 ocarina button prompts show the notes as bound");
-    free(t);
     choice = HOS_SETTING_START(button_prompts, 0);   /* (the start's: the game's settings, host/game_settings.h) */
     if (choice >= 1 && choice <= HOS_PROMPT_N) return choice - 1;
     /* Auto: the first controller SDL opens (it scans every second: up to 1.5 s for one, at the game's start) */
@@ -497,9 +523,9 @@ static void drawn_on(int face, const uint8_t *t, long tn, int kind, const int *b
    L R A Y X, the Ocarina note rows' order in BINDS) its row's input where it has one in the column the face shows, as
    host/nn_hid.c oc_notes plays it: the row's pad input on a pad face (a way of the right stick among them: a disc,
    build-assets textures.rs WAYS), its key on the keyboard face's own textures. A pad input the face's textures (t, tn bytes)
-   have no picture for (a paddle, the Guide button, a stick press on the Steam Deck, none) shows the note's default button, as
-   the texts do for a paddle and none (game-core prompts.rs pad_code; for the others they have the game's own icon): the
-   game's picture of the note would name a Switch button, another one on this pad */
+   have no picture for (the Guide button, a stick press on the Steam Deck, a paddle in a build from before their icons, none)
+   shows the note's default button, as the texts do for such a paddle and none (game-core prompts.rs pad_code; for the others
+   they have the game's own icon): the game's picture of the note would name a Switch button, another one on this pad */
 static const int *note_binds(int face, const int *tb, const int *bind, const uint8_t *t, long tn, int notes[HOS_SW_N]) {
     static const int note_sw[5] = {HOS_SW_L, HOS_SW_R, HOS_SW_A, HOS_SW_Y, HOS_SW_X};
     memcpy(notes, tb, HOS_SW_N * sizeof *notes);
@@ -911,16 +937,11 @@ static int live_layouts(const char *dir, int face, const int *bind) {
 /* the font with the face's icons on these controls (prompts/External.bfotf, its cmap bound by the game side's
    game_prompts_font_bind), decrypted behind its header (key: the XOR key); bound: how many buttons. NULL none */
 static uint8_t *font_bound(const char *dir, int face, const int *bind, long *n, uint32_t *key, int *bound) {
-    char path[MAX_PATH];
-    snprintf(path, sizeof path, "%sprompts/External.bfotf", dir);
-    uint8_t *b = read_all(path, NULL, n);
-    if (!b || *n < 16 || *n % 4) {
-        hos_log("prompts: no %s: the game's own icons", path);
-        free(b);
+    uint8_t *b = font_read(dir, n, key);
+    if (!b) {
+        hos_log("prompts: no %sprompts/External.bfotf: the game's own icons", dir);
         return NULL;
     }
-    *key = rd32le(b) ^ MAGIC;
-    for (long i = 8; i < *n; i += 4) wr32le(b + i, rd32le(b + i) ^ *key);
     *bound = game_prompts_font_bind(b + 8, (size_t)*n - 8, face, bind);
     return b;
 }
@@ -1189,7 +1210,8 @@ static int startup_guide_files(const char *locale, char paths[3][MAX_PATH]) {
    (hint: a face's hint.bin, hn bytes: each pad input's (keyboard: key's) icon's extra width), for these controls: each
    note's icon the input on its Switch button, or with rows (the texts showing them, hint_rows) its Ocarina note row's in
    the column the face shows (a way of the right stick, the N64's A: a disc, as wide as the game's icons, past hint.bin's
-   inputs), and for a pad input the texts have no icon for (a paddle, none) the button's default, as they show */
+   inputs), and for a pad input the texts have no icon for (none; one past hint.bin's, a paddle in a build from before their
+   icons) the button's default, as they show (a keyboard's hint.bin has every key) */
 static void hint_shift(const uint8_t *hint, long hn, int face, const int *bind, int rows, float shift[6]) {
     /* the hint's notes, in its order (Switch L R Y X A: the low D, F, B, the high D, A) */
     static const int notes[5] = {HOS_SW_L, HOS_SW_R, HOS_SW_Y, HOS_SW_X, HOS_SW_A};
@@ -1204,7 +1226,7 @@ static void hint_shift(const uint8_t *hint, long hn, int face, const int *bind, 
         int p = keys ? bind[HOS_SW_N + notes[i]] : bind[notes[i]];   /* (keyboard: by key) */
         const int row = rows ? note_row_input(keys, bind, row_of[i]) : -1;
         if (row >= 0) p = row;
-        if (!keys && (p < 0 || (p >= HOS_PAD_ART_N && p < HOS_PAD_RS_UP))) p = default_pad(face, bind, notes[i]);
+        if (p < 0 || ((uint32_t)p >= npads && p < HOS_PAD_RS_UP)) p = default_pad(face, bind, notes[i]);
         extra[i] = 0;
         if (p >= 0 && (uint32_t)p < npads && panes_at <= (size_t)hn) memcpy(&extra[i], hint + 8 + 4 * p, 4);
     }
