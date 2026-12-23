@@ -107,6 +107,24 @@ TEST_CASE("a mark on any page of a move's places is a write, one beside them is 
         CHECK(w.sources() == Watches::kMost);
     }
 }
+TEST_CASE("the captured ranges on the moves' pages") {
+    std::vector<tex_move::Range> out;
+    const std::vector<tex_move::Range> all = {{0x1000, 0x5800}, {0x5800, 0x9000}, {0x20000, 0x30000}};
+    tex_move::on_pages_of(all, {{0x5900, 0x5a00}, {0x2010, 0x2020}, {0x2ff0, 0x3001}, {0x10000, 0x20001}, {0x40000, 0x41000}}, out);
+    CHECK(out == std::vector<tex_move::Range>{{0x2000, 0x4000}, {0x5000, 0x5800}, {0x5800, 0x6000}, {0x20000, 0x21000}});
+    tex_move::on_pages_of(all, {{0, 0x100000}}, out);
+    CHECK(out == all);
+    tex_move::on_pages_of(all, {}, out);
+    CHECK(out.empty());
+    tex_move::on_pages_of({}, {{0, 0x100000}}, out);
+    CHECK(out.empty());
+    Watches w;
+    w.copying(kHeap + 0x100, 0x1000);
+    w.open(kHeap + 0x100, kWork, 0x1000);
+    std::vector<tex_move::Range> places;
+    w.places(places);
+    CHECK(places == std::vector<tex_move::Range>{{kHeap, kHeap + 0x2000}, {kHeap, kHeap + 0x2000}, {kWork, kWork + 0x1000}});
+}
 TEST_CASE("the image goes along only when it is what the storage held") {
     Found good;
     good.image = good.uploaded = true;

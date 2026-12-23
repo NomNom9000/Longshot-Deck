@@ -6,6 +6,7 @@
 // has to be right with it. Not modelled: the GPU's writes, real threads (steps are whole; other threads' come between them).
 #include "check.h"
 #include "gpu/vk/tex_move.h"
+#include "source_text.h"
 
 #include "std_all.h"
 
@@ -164,10 +165,16 @@ std::deque<Capture> captures;
 std::mutex submit_order_mu;
 std::atomic<uint64_t> q_values{0};
 void enqueue(Job&& j) { jobs.push_back(std::move(j)); }
-Capture scan() {
+Capture scan(bool moves = false) {
     std::vector<std::pair<uint64_t, uint64_t>> r;
     if (captured_heap) r.push_back({kHeap, kHeap + kHeapCells * kCell});
     if (captured_work) r.push_back({kWork, kWork + kWorkCells * kCell});
+    if (moves) {
+        std::vector<tex_move::Range> places, on_moves;
+        memory_moves_places(places);
+        tex_move::on_pages_of(r, places, on_moves);
+        r = on_moves;
+    }
     uint32_t* pages = nullptr;
     const int64_t n = capture_scan(r, &pages, 1);
     Capture c;
@@ -183,6 +190,10 @@ Capture scan() {
 std::function<void()> after_scan;   // (another thread's step just after a capture took the marks)
 void memory_capture_submit() {
     captures.push_back(scan());
+    if (after_scan) std::exchange(after_scan, nullptr)();
+}
+void memory_capture_moves() {
+    captures.push_back(scan(true));
     if (after_scan) std::exchange(after_scan, nullptr)();
 }
 uint64_t memory_check_capture_seq() { return 0; }
@@ -346,6 +357,40 @@ TEST_CASE("a write to the texture right after it got its new place is shown") {
         CHECK(right.back());
         CHECK(move_watches.moves() == 0);
     }
+}
+TEST_CASE("the line's capture leaves every other page to the next submit's") {
+    for (const bool nothing_captured : {false, true}) {
+        reset(true);
+        Game g;
+        Obj* o = g.load(kHeap, 6);
+        g.submit(), replay_all();
+        const uint64_t other = kHeap + 32 * kCell;   // (the page of a GPU result the game writes too, say)
+        g.write(other);
+        g.copy(kWork, o->t.gpu, 6 * kCell);
+        if (nothing_captured) captured_heap = captured_work = false;
+        storage_moves_of();
+        REQUIRE(captures.size() == 1);   // (one a line, with no page as well: the replay takes them in turn)
+        CHECK(std::count(captures.back().pages.begin(), captures.back().pages.end(), (uint32_t)(other >> 12)) == 0);
+        CHECK(captures.back().pages.empty() == nothing_captured);
+        CHECK(marks.count((uint32_t)(other >> 12)) == 1);
+        captured_heap = captured_work = true;
+        g.publish(*o, kWork, true, nothing);
+        g.submit();
+        CHECK(std::count(captures.back().pages.begin(), captures.back().pages.end(), (uint32_t)(other >> 12)) == 1);
+        replay_all();
+        CHECK(right.back());
+        CHECK(st_moves[0] == 1);
+    }
+}
+TEST_CASE("the line's capture is not counted as one of the game's writes") {   // (cpu_signal_uncaptured asks that count)
+    const std::string memory = read_repo_file("gpu/vk/vk_memory.cpp");
+    const std::string make = src_block(memory, "std::unique_ptr<Capture> capture_make(bool moves) {");
+    CHECK(src_has(make, "(moves ? moves_begun : captures_begun).fetch_add(1, std::memory_order_release) + 1;"));
+    CHECK(src_has(make, "if (moves) {\n        static thread_local std::vector<tex_move::Range> places;\n        memory_moves_places(places);\n"
+                        "        tex_move::on_pages_of(mirrored, places, on_moves);\n    }\n"));   // (scan() above does the same)
+    CHECK(src_has(make, "capture_scan(moves ? on_moves : mirrored, &pages, begun);"));
+    CHECK(src_has(src_block(memory, "void memory_capture_moves() {"), "capture_queue(capture_make(true));"));
+    CHECK(src_has(src_block(memory, "void memory_capture_submit() {"), "capture_queue(capture_make());"));
 }
 TEST_CASE("a write before the copy that is still uncollected is shown") {
     reset(true);

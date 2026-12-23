@@ -21,6 +21,24 @@ namespace tex_move {
 constexpr uint64_t kWindow = 1ull << 40;   // (guest storage, as opposed to a virtual pool's)
 constexpr unsigned kPageShift = 12;
 
+using Range = std::pair<uint64_t, uint64_t>;   // ([first, second) of guest memory)
+/// The parts of all (sorted, none over another) on a page of only, into out
+inline void on_pages_of(const std::vector<Range>& all, std::vector<Range> only, std::vector<Range>& out) {
+    out.clear();
+    for (Range& r : only) r = {r.first >> kPageShift << kPageShift, (r.second + (1ull << kPageShift) - 1) >> kPageShift << kPageShift};
+    std::sort(only.begin(), only.end());
+    size_t n = 0;
+    for (const Range& r : only)
+        if (n && r.first <= only[n - 1].second) only[n - 1].second = std::max(only[n - 1].second, r.second);
+        else only[n++] = r;
+    only.resize(n);
+    size_t i = 0;
+    for (const Range& a : all) {
+        while (i < n && only[i].second <= a.first) i++;
+        for (size_t k = i; k < n && only[k].first < a.second; k++) out.push_back({std::max(a.first, only[k].first), std::min(a.second, only[k].second)});
+    }
+}
+
 /// The places of the moves the replay has not come to yet: whether any page of one was found marked, at the old place since just
 /// before the game's copy, at the new one since the game gave it to its texture. The caller's lock (vk_memory.cpp collect_mu)
 /// covers the taking of the marks with it
@@ -78,6 +96,12 @@ public:
                 return w;
             }
         return {};
+    }
+    /// Every place looked at, added to out
+    void places(std::vector<Range>& out) const {
+        const auto add = [&out](const Pages& p) { out.push_back({p.first << kPageShift, (p.last + 1) << kPageShift}); };
+        for (const Source& s : sources_) add(s.where);
+        for (const Move& m : moves_) add(m.from), add(m.to);
     }
     size_t moves() const { return moves_.size(); }
     size_t sources() const { return sources_.size(); }

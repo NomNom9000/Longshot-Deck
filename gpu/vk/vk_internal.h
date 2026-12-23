@@ -653,6 +653,7 @@ void memory_collect_written();
 /// RX_VK_CAPTURE (on with the mirrors; =0 off): at a submit, on the submitting thread, the pages the CPU wrote since the
 /// last one, and a copy of them as they are then; the replay stamps them and fills the mirrors from that copy
 void memory_capture_submit();
+void memory_capture_moves();   // (RX_VK_TEX_MOVES: the same for the pages of the textures the game moved alone)
 /// (longshot, RX_VK_TEX_MOVES: tex_move.h) A texture the game moves: before its copy, as it gets its new address, at the replay's turn
 void memory_move_copying(uint64_t from, uint64_t to, uint64_t size);
 void memory_moves_take();

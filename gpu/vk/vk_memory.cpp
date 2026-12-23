@@ -1571,6 +1571,12 @@ void memory_move_copying(uint64_t from, uint64_t to, uint64_t size) {
     if (moves_copied.size() >= tex_move::Watches::kMost) moves_copied.erase(moves_copied.begin());
     moves_copied.push_back({to, to + size});
 }
+/// ... the places the line is about, for its capture (memory_capture_moves): where the round copied to, and every place watched
+void memory_moves_places(std::vector<tex_move::Range>& out) {
+    std::lock_guard lk(collect_mu);
+    out.assign(moves_copied.begin(), moves_copied.end());
+    move_watches.places(out);
+}
 /// ... once every copy of the round is done, after the capture made for the line: the marks of the pages it copied to that no
 /// capture takes (the captures leave out memory no texture was uploaded from lately, and one that keeps its image is not). They
 /// are stamped by whichever comes first in the replay, the line or the collection of a submission before it, which would have found
@@ -3460,14 +3466,11 @@ void memory_capture_buffers_log() {
          ahead_b / 1048576.0, (long long)taken, (long long)gone, gone_b / 1048576.0, small, small_b / 1048576.0, large,
          large_b / 1048576.0, cap_ready_on() ? "on" : "off", (unsigned long long)(cap_arena_bytes_wanted() >> 20));
 }
-std::unique_ptr<Capture> capture_make();
+std::unique_ptr<Capture> capture_make(bool moves = false);
 void shadow_free(Pool& p);
 void shadow_forget(Pool& p, uint64_t at, uint64_t len);   // (the write-back's diff, below: a range its shadow no longer knows)
-void memory_capture_submit() {
-#ifdef TRACY_ENABLE
-    HT_SCOPE("memory_capture_submit");
-#endif
-    std::unique_ptr<Capture> c = capture_make();
+namespace {
+void capture_queue(std::unique_ptr<Capture> c) {
     // (RX_VK_MEM_CHECK: numbered as it is queued; the callers queue their captures and their jobs under one lock)
     if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;
     if (!c) return;
@@ -3477,6 +3480,22 @@ void memory_capture_submit() {
         captures.push_back(std::move(c));
     }
     scanned_queued(made);
+}
+}
+void memory_capture_submit() {
+#ifdef TRACY_ENABLE
+    HT_SCOPE("memory_capture_submit");
+#endif
+    capture_queue(capture_make());
+}
+/// (RX_VK_TEX_MOVES) The line's capture: the marks on the pages of the moves alone, every other left to the next submit's. Taken here
+/// too, the few pages late at nearly every capture (the GPU writes them back each frame) were in two captures with no recording
+/// between them: the first one's fix was not recorded yet, and the second waited for the GPU, ~3 ms twice a round on the render thread
+void memory_capture_moves() {
+#ifdef TRACY_ENABLE
+    HT_SCOPE("memory_capture_moves");
+#endif
+    capture_queue(capture_make(true));
 }
 namespace {
 /// (capture_make, the game's thread) The pages the CPU wrote in the captured ranges since they were last taken, their
@@ -3523,13 +3542,16 @@ bool u8_baseline_holds_writebacks(uint64_t page, uint64_t done, uint64_t reached
 }
 /// (the pages the CPU wrote since the last capture, copied now: a submit's capture, or memory_capture_now's)
 uint64_t memory_captures_begun() { return captures_begun.load(std::memory_order_acquire); }
-std::unique_ptr<Capture> capture_make() {
+/// moves: only the places of the moves (memory_capture_moves). It says nothing of the game's other writes, so memory_captures_begun does
+/// not count it, and its key in scanned_unqueued is one no counted capture has
+std::unique_ptr<Capture> capture_make(bool moves) {
 #ifdef TRACY_ENABLE
     HT_SCOPE("capture_make");
 #endif
     if (!capture_on()) return nullptr;
     // (before the written pages are collected: memory_captures_begun)
-    const uint64_t begun = captures_begun.fetch_add(1, std::memory_order_release) + 1;
+    static std::atomic<uint64_t> moves_begun{1ull << 63};
+    const uint64_t begun = (moves ? moves_begun : captures_begun).fetch_add(1, std::memory_order_release) + 1;
     const auto t0 = std::chrono::steady_clock::now();
     std::unique_ptr<Capture> c;
     {
@@ -3582,7 +3604,13 @@ std::unique_ptr<Capture> capture_make() {
     const auto t_lock = std::chrono::steady_clock::now();
     uint32_t* pages = nullptr;
     c->begun = begun;
-    const int64_t n = capture_scan(mirrored, &pages, begun);
+    static thread_local std::vector<std::pair<uint64_t, uint64_t>> on_moves;
+    if (moves) {
+        static thread_local std::vector<tex_move::Range> places;
+        memory_moves_places(places);
+        tex_move::on_pages_of(mirrored, places, on_moves);
+    }
+    const int64_t n = capture_scan(moves ? on_moves : mirrored, &pages, begun);
     if (n > 0) early_check_cpu_pages(pages, n, false, 0);   // (RX_VK_LOG_EARLY_CHECK: the CPU's writes)
     const auto t_scan = std::chrono::steady_clock::now();
     // (longshot) A page the CPU wrote that a submission still on the GPU writes back: the copy waits for that write-back.

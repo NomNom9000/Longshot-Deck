@@ -541,7 +541,7 @@ replace = [[" && !tex.retry_frame;", ";"]]
 [tm_memory]
 source = "gpu/vk/vk_memory.cpp"
 parts = [{block = "void memory_collect_written() {"}, {block = "uint64_t memory_generation() {"},
-         {block = "void memory_move_copying("}, {block = "void memory_moves_take("},
+         {block = "void memory_move_copying("}, {block = "void memory_moves_places("}, {block = "void memory_moves_take("},
          {block = "void memory_moves_stamp("}, {block = "uint64_t memory_move_open("},
          {block = "tex_move::Watches::Written memory_move_close("}, {block = "int64_t capture_scan("}]
 
@@ -616,4 +616,7 @@ name = "the work area is asked for ever after the first move"
 replace = [["    tex_work_any.store(!tex_in_work.empty(), std::memory_order_release);", "    "]]
 [[tm_replay.mutant]]
 name = "the marks of the game's copies are not taken first"
-replace = [["    memory_capture_submit();\n", ""]]
+replace = [["    memory_capture_moves();\n", "    captures.push_back({});\n"]]
+[[tm_replay.mutant]]
+name = "the line takes every mark, as a submit does"
+replace = [["    memory_capture_moves();\n", "    memory_capture_submit();\n"]]

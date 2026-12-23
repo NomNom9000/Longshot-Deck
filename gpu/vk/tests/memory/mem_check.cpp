@@ -349,7 +349,7 @@ TEST_CASE("RX_VK_MEM_CHECK's hooks: where the rules could break, each behind the
     CHECK(src_has(memory, "static const bool on = env_on(\"RX_VK_MEM_CHECK\");"));
     struct Rule { const std::string* text; const char* fn; std::vector<const char*> has; };
     const Rule rules[] = {
-        {&memory, "void memory_capture_submit() {", {"if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;"}},
+        {&memory, "void capture_queue(std::unique_ptr<Capture> c) {", {"if (mem_check_on()) mem_check_made_seq = c ? (c->check_seq = mem_checker().capture_made()) : 0;"}},
         {&memory, "bool memory_take_capture(uint64_t value, uint64_t completed) {", {"if (mem_check_on()) mem_check_take(c.get(), value);"}},
         {&memory, "void mem_check_take(const Capture* c, uint64_t value) {", {"mem_check_recording_open()", "mem_checker().take_pages(", "c->late_done, c->late_reached);"}},
         {&memory, "bool memory_capture_now(uint64_t value, uint64_t completed) {", {"if (c && mem_check_on()) {", "mem_check_take(c.get(), value);"}},

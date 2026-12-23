@@ -69,7 +69,7 @@ TEST_CASE("the collection, capture_make and take_capture walk with RangeWalk, no
     const std::string src = read_repo_file("gpu/vk/vk_memory.cpp");
     const std::string collect = src_block(src, "void memory_collect_written(");
     CHECK(src_has(collect, "RangeWalk in_capture{capture_ranges_merged()}"));
-    const std::string make = src_block(src, "std::unique_ptr<Capture> capture_make() {");
+    const std::string make = src_block(src, "std::unique_ptr<Capture> capture_make(bool moves) {");
     src_has_all(make, {"RangeWalk in_texr{texr}", "in_texr.in("});
     const std::string take = src_block(src, "bool take_capture(");
     CHECK(src_count(take, "in_tex.in(") == 3);

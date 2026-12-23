@@ -77,7 +77,7 @@ TEST_CASE("every write in place noted; RX_VK_LOG_EARLY_CHECK's reads and pages")
   const std::string collect = src_block(memory, "void memory_collect_written() {");
   before(collect, "early_check_collect_begin()", "host->collect_written(&pages)");
   CHECK(src_has(collect, "if (ec_gen) early_check_cpu_pages(pages, n, true, ec_gen);"));
-  CHECK(src_has(src_block(memory, "std::unique_ptr<Capture> capture_make() {"), "if (n > 0) early_check_cpu_pages(pages, n, false, 0);"));
+  CHECK(src_has(src_block(memory, "std::unique_ptr<Capture> capture_make(bool moves) {"), "if (n > 0) early_check_cpu_pages(pages, n, false, 0);"));
   const std::string thread = src_block(replay, "void early_check_thread() {");
   before(thread, "host->gpu_read(e->gpu, snap.data(), e->size)", "e->gen_2 = ec_full_begun.load();");
   CHECK(src_has(thread, "e->cpu2 |= e->cpu1;"));

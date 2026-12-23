@@ -12217,7 +12217,7 @@ void storage_moves_of() {
     Job j{JOB_MOVES_LINE};
     std::lock_guard lk(submit_order_mu);
     const auto t0 = std::chrono::steady_clock::now();
-    memory_capture_submit();
+    memory_capture_moves();
     const auto t1 = std::chrono::steady_clock::now();
     j.cap_seq = memory_check_capture_seq();   // (RX_VK_MEM_CHECK)
     memory_moves_take();   // (those no capture takes)
