@@ -654,10 +654,12 @@ With `--output json` these are stable: keys are only ever added. `null` is a val
   load here; `code` the loader's reason (`api`, `longshot`, `game-build`, `feature`), `why` the sentence to show
   (`1.3.0 needs Longshot >= 4.2.0; this is 4.1.0`). `beta`: the player asked for the mod's betas (`beta <id> on`).
 - `search`: `{"mods": [{"id", "name", "summary", "description", "source_code", "tags", "categories", "icon", "source", "from_repo", "latest": {"version",
-  "api", "sha256", "size", "prerelease"}, "held", "beta", "installed", "clash", "risk", "unsafe", "replaces_game_files", "fits", "licence"}], "total", ...}`, the
+  "api", "sha256", "size", "prerelease"}, "held", "beta", "installed", "clash", "risk", "unsafe", "replaces_game_files", "fits", "licence"}], "total", "page", "revision"}`, the
   tier, fit and licence those of `latest`, the release an install takes (the newest that loads here; `null` when
   none does), else of `held`. `icon` is the index's picture, else, for an installed mod, its own
-  (below).
+  (below). `revision` names what the page was read from: the sources and their listings, the player's beta
+  preferences, and the Longshot, nightly, API and game build it is judged for. It changes when one of those does, so a
+  caller reading page by page can tell that two pages are of different lists.
 - **A mod's own listing** ([`icon`, `images`, `longDescription`](manifest.md#the-mods-listing)) is given as absolute
   paths of files on the PC, so a launcher shows it offline: `"icon"` (a path or `null`), `"images"` (a list of paths,
   the first the cover; `[]` for none) and `"long_description"` (the Markdown file's path or `null`). A file the mod

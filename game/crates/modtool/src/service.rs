@@ -244,15 +244,37 @@ fn source_json(s: &Source, mods: usize) -> Value {
 
 fn sources_list(env: &Env<'_, '_>) -> Result<Value, OpError> {
     let place = env.place();
+    // (the list and the listings under one lock: every count is of one list; a read that can't take it -- a read-only
+    // cache -- goes on without it, as it did before)
+    let _lock = place.lock_for_read()?;
     let list = place.read()?;
     Ok(Value::Array(list.sources.iter().map(|s| source_json(s, place.listing(s).mods.len())).collect()))
 }
 
 /// Fetches one source again: its listing replaced; a failure kept in its `error` (the listing before it stays).
 /// A note when an `.lsmod`'s content changed.
+///
+/// The download runs with no lock held. What it found is written under the sources' lock, into `sources.json` as it
+/// is then: a source added, removed or moved meanwhile is kept, only this source's entry is changed, and one removed
+/// meanwhile is not written back (its listing neither).
+///
+/// Each refresh takes a number as it starts, and so does an add ([`source_add`]); its listing keeps it: of two of them
+/// on a source the one that started later is the one published, whichever finishes first.
 pub(crate) fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<String>, OpError> {
     let place = env.place();
-    let before = place.listing(s);
+    // (the entry, its listing and this refresh's number as they are now, together: `s` may have been read long ago,
+    // before the downloads of the sources ahead of it)
+    let (before, number) = {
+        let lock = place.lock()?;
+        let Some(now) = place.read()?.sources.into_iter().find(|x| x.spec() == s.spec()) else {
+            // (removed meanwhile: there is nothing to refresh)
+            return Ok(None);
+        };
+        *s = now;
+        let before = place.listing(s);
+        let number = lock.number(before.refresh)?;
+        (before, number)
+    };
     let origin = sources::origin(&s.url, s.path.as_deref())?;
     // (a default repo's key is the built-in one, whatever the file says)
     let key = sources::built_in_key(&s.url, s.path.as_deref()).or_else(|| s.key.clone());
@@ -266,29 +288,71 @@ pub(crate) fn refresh_one(s: &mut Source, env: &Env<'_, '_>) -> Result<Option<St
         )),
         other => other,
     };
+    if matches!(&found, Err(e) if e.code == "cancelled") {
+        return found.map(|_| None);
+    }
+    let _lock = place.lock()?;
+    // (cancelled while it waited for the lock: nothing is published)
+    env.check()?;
+    let mut list = place.read()?;
+    let Some(i) = list.sources.iter().position(|x| x.spec() == s.spec()) else {
+        // (removed while it was downloaded: nothing of it is written back)
+        return Ok(None);
+    };
+    let now_key = sources::built_in_key(&list.sources[i].url, list.sources[i].path.as_deref())
+        .or_else(|| list.sources[i].key.clone());
+    if list.sources[i].follow_branch != s.follow_branch || now_key != key {
+        // (its key or follow_branch changed while it was downloaded -- switched, or removed and added again: what was
+        // fetched is not of the source as it is now, so nothing is written and the next refresh fetches it again)
+        return Ok(None);
+    }
+    // (another refresh of it was published while this one downloaded -- a second builder's, or the running game's
+    // channel's. Started before this one, what it fetched is the older, and this one's is written over it; started
+    // after it, or by a program that gives no number, its is the newer, and stays. A failure has nothing to publish:
+    // it is dropped for either. Another's failure wrote an error alone, which this success is written over: kept, it
+    // stays in the entry with a time, and `fetch_new` never tries it again)
+    let now = place.listing(&list.sources[i]);
+    let at = &list.sources[i];
+    let changed = now != before
+        || at.fetched != s.fetched
+        || at.name != s.name
+        || at.kind != s.kind
+        || (found.is_err() && at.error != s.error);
+    let over_older = found.is_ok() && before.refresh < now.refresh && now.refresh < number;
+    if changed && !over_older {
+        return Ok(None);
+    }
     match found {
-        Ok(found) => {
+        Ok(mut found) => {
+            found.listing.refresh = number;
             let note = match (&before.content, &found.listing.content) {
                 (Some(a), Some(b)) if a != b => Some(format!("{}: its content changed (a new release)", s.spec())),
                 _ => None,
             };
+            let was = list.sources[i].clone();
+            let fetched = Some(sources::now_after(was.fetched.as_deref()));
+            let at = Source { name: found.name, fetched, error: None, ..was.clone() };
             // (a listing that can't be written is this source's failure, as a fetch's: kept in its error, and a search
             // that fetched it in passing goes on with the others)
-            if let Err(e) = place.write_listing(s, &found.listing) {
+            if let Err(e) = place.stage_listing(&at, &found.listing) {
                 s.error = Some(format!("{}: {}", e.code, e.text));
+                list.sources[i] = Source { error: s.error.clone(), ..was };
+                place.write(&list)?;
                 return Ok(None);
             }
-            s.name = found.name;
-            s.fetched = Some(sources::now());
-            s.error = None;
+            list.sources[i] = at.clone();
+            place.publish(&list, &at)?;
+            *s = at;
             Ok(note)
         }
-        Err(e) if e.code == "cancelled" => Err(e),
         Err(e) => {
-            s.error = Some(format!("{}: {}", e.code, e.text));
+            list.sources[i].error = Some(format!("{}: {}", e.code, e.text));
+            place.write(&list)?;
             // (one with no listing gets the one it showed (empty), and is not fetched again at every command; never
-            // over one another builder wrote meanwhile)
-            place.write_listing_if_none(s, &before);
+            // over one another builder wrote meanwhile. After its error: stopped between the two, it is fetched again,
+            // never left empty with nothing to say why)
+            place.write_listing_if_none(&list.sources[i], &before);
+            s.error = list.sources[i].error.clone();
             Ok(None)
         }
     }
@@ -302,7 +366,6 @@ pub(crate) fn refresh_all(env: &Env<'_, '_>) -> Result<Vec<String>, OpError> {
         env.check()?;
         notes.extend(refresh_one(s, env)?);
     }
-    place.write(&list)?;
     Ok(notes)
 }
 
@@ -317,11 +380,17 @@ pub(crate) fn fetch_new(env: &Env<'_, '_>) -> Result<(), OpError> {
     if !list.sources.iter().any(new) {
         return Ok(());
     }
+    // (a cache whose lock can't be taken -- a read-only one, a filesystem without locks -- keeps nothing of a fetch: they
+    // stay not fetched, and the read this is for goes on with the others)
+    match place.lock() {
+        Err(e) if e.code == "failed" => return Ok(()),
+        taken => drop(taken?),
+    }
     for s in list.sources.iter_mut().filter(|s| new(s)) {
         env.check()?;
         refresh_one(s, env)?;
     }
-    place.write(&list)
+    Ok(())
 }
 
 fn sources_op(a: &SourcesArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
@@ -351,10 +420,12 @@ fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
         return Err(OpError::new("bad_args", "accept_key is not an Ed25519 public key in base64"));
     }
     let place = env.place();
-    let mut list = place.read()?;
-    let at = list.sources.iter().position(|s| s.url == url && s.path == path);
-    if at.is_none() && list.sources.len() >= sources::SOURCES_MAX {
-        return Err(OpError::new("failed", format!("{} sources at most", sources::SOURCES_MAX)));
+    // (the list before the download, for a quick refusal; read again under the lock before it is changed)
+    {
+        let list = place.read()?;
+        if !list.sources.iter().any(|s| s.url == url && s.path == path) && list.sources.len() >= sources::SOURCES_MAX {
+            return Err(OpError::new("failed", format!("{} sources at most", sources::SOURCES_MAX)));
+        }
     }
     // (the key it is checked with: a default repo's, built in; the one the player accepts now; or, adding, the
     // index's own, shown for the player to accept)
@@ -366,7 +437,18 @@ fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
     }
     let key = built_in.or_else(|| a.accept_key.clone());
     let follow = a.follow_branch;
-    let found = env.with_fetcher(&format!("fetching {}", a.url), |f| f.fetch(&origin, key.as_deref(), follow, None))?;
+    // (an add takes its number as it starts, as a refresh does, with the key and `follow_branch` the source has then. A
+    // call that only says what the source is takes no lock)
+    let (started, was) = if a.yes {
+        let lock = place.lock()?;
+        let at = place.read()?.sources.into_iter().find(|s| s.url == url && s.path == path);
+        let number = lock.number(at.as_ref().map_or(0, |s| place.listing(s).refresh))?;
+        (number, at.map(|s| (s.key, s.follow_branch)))
+    } else {
+        (0, None)
+    };
+    let mut found =
+        env.with_fetcher(&format!("fetching {}", a.url), |f| f.fetch(&origin, key.as_deref(), follow, None))?;
     let mods: Vec<&str> = found.listing.mods.iter().map(|m| m.id.as_str()).collect();
     let mut source = Source {
         url,
@@ -385,27 +467,62 @@ fn source_add(a: &SourceAdd, env: &Env<'_, '_>) -> Result<Value, OpError> {
     if !a.yes {
         return Ok(out);
     }
-    if let Some(i) = at {
+    // (cancelled while the source was read: nothing of it is kept)
+    env.check()?;
+    // (the list read again under the lock: one changed meanwhile -- added, removed, moved -- is kept)
+    let lock = place.lock()?;
+    // (cancelled while it waited for the lock: nothing is added)
+    env.check()?;
+    let mut list = place.read()?;
+    if !list.sources.iter().any(|s| s.url == source.url && s.path == source.path)
+        && list.sources.len() >= sources::SOURCES_MAX
+    {
+        return Err(OpError::new("failed", format!("{} sources at most", sources::SOURCES_MAX)));
+    }
+    let mut number = started;
+    if let Some(i) = list.sources.iter().position(|s| s.url == source.url && s.path == source.path) {
         let old = &list.sources[i];
         if old.kind == Kind::Repo && old.key == found.key && a.follow_branch == old.follow_branch {
             return Err(OpError::new("failed", format!("{} is a source already", source.spec())));
         }
-        // (the same source again: a new key accepted, or follow the branch switched)
-        source.name.clone_from(&found.name);
+        let now = place.listing(old);
+        if old.key != source.key || old.follow_branch != source.follow_branch {
+            if was != Some((old.key.clone(), old.follow_branch)) {
+                // (another add accepted a key or switched the branch while this one downloaded: that stays, and the
+                // player is asked again)
+                let text = format!("{}: its key or follow_branch was changed meanwhile: try again", source.spec());
+                return Err(OpError::new("busy", text));
+            }
+            // (a new key accepted, or follow the branch switched: above every refresh going on)
+            number = lock.number(now.refresh)?;
+        } else if now.refresh > started {
+            // (the source as it was, and what started after this add is published already: that stays)
+            out["kind"] = old.kind.name().into();
+            out["name"] = old.name.clone().into();
+            out["from_repo"] = Value::Bool(old.kind == Kind::Repo);
+            out["mods"] = now.mods.into_iter().map(|m| m.id).collect();
+            out["added"] = Value::Bool(true);
+            return Ok(out);
+        }
+        source.fetched = Some(sources::now_after(old.fetched.as_deref()));
         list.sources[i] = source.clone();
     } else {
         list.sources.push(source.clone());
     }
-    // (cancelled while the source was read: nothing of it is kept)
-    env.check()?;
-    place.write_listing(&source, &found.listing)?;
-    place.write(&list)?;
+    found.listing.refresh = number;
+    place.stage_listing(&source, &found.listing)?;
+    place.publish(&list, &source)?;
     out["added"] = Value::Bool(true);
     Ok(out)
 }
 
 fn source_remove(a: &SourceUrl, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let place = env.place();
+    // (the listing's folder is removed under the same lock: a source added again meanwhile is never left without its
+    // listing)
+    let _lock = place.lock()?;
+    // (cancelled while it waited for the lock: nothing is removed)
+    env.check()?;
     let mut list = place.read()?;
     let s = configured(&list.sources, &a.url)
         .map_err(|_| OpError::new("not_found", format!("{}: no such source", a.url)))?;
@@ -418,20 +535,26 @@ fn source_remove(a: &SourceUrl, env: &Env<'_, '_>) -> Result<Value, OpError> {
 
 fn source_order(a: &SourceOrder, env: &Env<'_, '_>) -> Result<Value, OpError> {
     let place = env.place();
-    let mut list = place.read()?;
-    let mut ordered = Vec::with_capacity(list.sources.len());
-    for u in &a.urls {
-        let s = configured(&list.sources, u).map_err(|_| OpError::new("bad_args", format!("{u}: no such source")))?;
-        if ordered.iter().any(|o: &Source| o.spec() == s.spec()) {
-            return Err(OpError::new("bad_args", format!("{u} twice")));
+    {
+        let _lock = place.lock()?;
+        // (cancelled while it waited for the lock: no order is written)
+        env.check()?;
+        let mut list = place.read()?;
+        let mut ordered = Vec::with_capacity(list.sources.len());
+        for u in &a.urls {
+            let s =
+                configured(&list.sources, u).map_err(|_| OpError::new("bad_args", format!("{u}: no such source")))?;
+            if ordered.iter().any(|o: &Source| o.spec() == s.spec()) {
+                return Err(OpError::new("bad_args", format!("{u} twice")));
+            }
+            ordered.push(s.clone());
         }
-        ordered.push(s.clone());
+        if ordered.len() != list.sources.len() {
+            return Err(OpError::new("bad_args", "name every source once"));
+        }
+        list.sources = ordered;
+        place.write(&list)?;
     }
-    if ordered.len() != list.sources.len() {
-        return Err(OpError::new("bad_args", "name every source once"));
-    }
-    list.sources = ordered;
-    place.write(&list)?;
     sources_list(env)
 }
 
@@ -514,7 +637,6 @@ fn source_refresh(a: &RefreshArgs, env: &Env<'_, '_>) -> Result<Value, OpError> 
         env.check()?;
         notes.extend(refresh_one(s, env)?);
     }
-    place.write(&list)?;
     let mut out = sources_list(env)?;
     if let (Some(u), Value::Array(all)) = (&spec, &mut out) {
         all.retain(|s| s["url"].as_str() == Some(u.as_str()));
@@ -522,14 +644,39 @@ fn source_refresh(a: &RefreshArgs, env: &Env<'_, '_>) -> Result<Value, OpError> 
     Ok(out)
 }
 
+/// What a search's results depend on besides the sources: the player's beta preferences and what loads here. They
+/// name the revision too, so a caller paging can tell when one of them changed between two pages.
+fn revision_extra(betas: &compat::Betas, here: &compat::Here) -> Vec<u8> {
+    // (every field by name: one added to `Here` does not build until it is here too)
+    let compat::Here { longshot, nightly, api, game_build, features } = here;
+    let mut text = serde_json::to_vec(betas).unwrap_or_default();
+    text.extend_from_slice(format!("\n{longshot}\n{nightly:?}\n{}.{}\n", api.0, api.1).as_bytes());
+    text.extend_from_slice(game_build.as_deref().unwrap_or("").as_bytes());
+    text.push(b'\n');
+    for f in features {
+        text.extend_from_slice(f.as_bytes());
+        text.push(b'\n');
+    }
+    text
+}
+
 fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
     fetch_new(env)?;
     let place = env.place();
-    let list = place.read()?;
-    let only = a.source.as_deref().map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;
     let (here, betas) = (compat::Here::of(env.cx), compat::Betas::read(&place));
+    let extra = revision_extra(&betas, &here);
+    // (the list and every listing read under the sources' lock: a page is of one list, and the revision names it, so a
+    // caller reading page by page can tell when a refresh changed the list between two of them; a read that can't take
+    // the lock -- a read-only cache -- goes on without it)
+    let (list, offered, revision) = {
+        let _lock = place.lock_for_read()?;
+        let list = place.read()?;
+        let (offered, revision) = sources::offered_with_revision(&place, &list.sources, &extra);
+        (list, offered, revision)
+    };
+    let only = a.source.as_deref().map(|s| configured(&list.sources, s).map(Source::spec)).transpose()?;
     // (the text first, then one pick for each mod it matched, kept for the filters and the page)
-    let mut hits: Vec<Hit> = sources::offered(&place, &list.sources)
+    let mut hits: Vec<Hit> = offered
         .into_iter()
         .filter(|o| only.as_deref().is_none_or(|u| o.source.spec() == u))
         .filter(|o| a.tags.iter().all(|t| o.m.tags.iter().any(|x| x.eq_ignore_ascii_case(t))))
@@ -597,7 +744,7 @@ fn search(a: &SearchArgs, env: &Env<'_, '_>) -> Result<Value, OpError> {
             })
         })
         .collect();
-    Ok(json!({"total": total, "page": a.page, "mods": page}))
+    Ok(json!({"total": total, "page": a.page, "revision": revision, "mods": page}))
 }
 
 /// A mod `search` matched: its relevance, its offer, and its pick (picked once, for the filters and the page).

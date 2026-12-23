@@ -2,18 +2,22 @@
 //! git mod's tags and branch, `.lsmod` sources, installs checked by their content hash, updates, removes, a clash
 //! between two sources, and the game's forged requests.
 
+use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use serde_json::{Value, json};
 
 use super::{Env, perform};
-use crate::net::{FakeNet, FakeRepo};
+use crate::download::Downloaded;
+use crate::net::{FakeNet, FakeRepo, Net, NetError, Remote, Watch};
 use crate::ops::{
     Caller, DetailsArgs, GcArgs, InstalledArgs, Op, OpError, PathArgs, Pick, PinArgs, RemoveArgs, Replace, SearchArgs,
-    SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
+    Sort, SourceAdd, SourceOrder, SourceUrl, SourcesArgs,
 };
 use crate::profile::{Pin, Profile};
 use crate::repo::tests::{keys, sign};
+use crate::sources::{Kind, Listing, Place, Source};
 use crate::testing::{FakeBuilder, Scratch};
 
 /// A zip of `files`, stored: a made-up `.lsmod`.
@@ -95,10 +99,80 @@ fn hud(inst: &Value) -> &Value {
     inst["mods"].as_array().and_then(|m| m.iter().find(|e| e["id"] == "a/hud")).unwrap_or(&Value::Null)
 }
 
+/// A hook run once inside a fetch: what another process does to the sources meanwhile.
+type Hook = Rc<RefCell<Option<Box<dyn FnOnce()>>>>;
+
+/// The fake network with a hook run once, before its next fetch: what another command (a second builder, the running
+/// game's channel) does to the sources while this one downloads. The tests' deterministic stand-in for two processes
+/// changing the same files at once: no threads and no sleeps.
+struct HookedNet {
+    inner: Rc<FakeNet>,
+    hook: Hook,
+}
+
+impl HookedNet {
+    fn run(&self) {
+        if let Some(hook) = self.hook.borrow_mut().take() {
+            hook();
+        }
+    }
+}
+
+impl Net for HookedNet {
+    fn get(&self, url: &str, cap: u64, watch: &Watch<'_>) -> Result<Vec<u8>, NetError> {
+        self.run();
+        self.inner.get(url, cap, watch)
+    }
+
+    fn download(&self, url: &str, cap: u64, dir: &Path, watch: &Watch<'_>) -> Result<Downloaded, NetError> {
+        self.run();
+        self.inner.download(url, cap, dir, watch)
+    }
+
+    fn git_remote(&self, url: &str) -> Result<Remote, NetError> {
+        self.run();
+        self.inner.git_remote(url)
+    }
+
+    fn git_fetch(&self, url: &str, rev: &str, into: &Path, watch: &Watch<'_>) -> Result<String, NetError> {
+        self.run();
+        self.inner.git_fetch(url, rev, into, watch)
+    }
+}
+
+/// A source as the list holds it, for a path (`dir_of`) or as another process would add it.
+fn source_at(url: &str, name: &str) -> Source {
+    Source {
+        url: url.into(),
+        path: None,
+        kind: Kind::Repo,
+        name: name.into(),
+        key: None,
+        follow_branch: false,
+        fetched: None,
+        error: None,
+    }
+}
+
+/// A cancel flag that turns true while the sources' lock is held: a caller cancelling an op once it has the lock (or
+/// while it waits for it), the moment the check after the wait is the only one that can see it.
+fn cancelled_under_lock(cache: std::path::PathBuf) -> impl Fn() -> bool {
+    move || {
+        let path = Place::new(&cache).root.join(crate::sources::LOCK);
+        let Ok(file) = std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path)
+        else {
+            return false;
+        };
+        // (the probe's own hold, if it gets one, ends with the file at the end of this call)
+        file.try_lock().is_err()
+    }
+}
+
 /// A test's world: the builder (its cache), a profile and the fake network.
 struct World {
     b: FakeBuilder,
     net: Rc<FakeNet>,
+    hook: Hook,
     _profiles: Scratch,
 }
 
@@ -109,11 +183,20 @@ impl World {
         let dir = profiles.path().join("profiles").join("one");
         std::fs::create_dir_all(&dir).unwrap();
         b.profile_dir = Some(dir);
-        Self { b, net: Rc::new(FakeNet::default()), _profiles: profiles }
+        Self { b, net: Rc::new(FakeNet::default()), hook: Rc::default(), _profiles: profiles }
+    }
+
+    /// Runs `f` inside the next fetch this world's ops make.
+    fn hook(&self, f: impl FnOnce() + 'static) {
+        *self.hook.borrow_mut() = Some(Box::new(f));
+    }
+
+    fn net_for_op(&self) -> Rc<dyn Net> {
+        Rc::new(HookedNet { inner: self.net.clone(), hook: self.hook.clone() })
     }
 
     fn op(&self, caller: Caller, op: Op) -> Result<Value, OpError> {
-        let net: Rc<dyn crate::net::Net> = self.net.clone();
+        let net = self.net_for_op();
         self.b.with(|cx| {
             let env = Env { cx, net, id: 7, events: &|_| {}, cancelled: &|| false };
             perform(caller, op, &env)
@@ -122,7 +205,7 @@ impl World {
 
     /// [`Self::op`] with the caller's cancel flag `cancelled` (asked as the op goes: a test's look at its middle).
     fn op_watched(&self, op: Op, cancelled: &dyn Fn() -> bool) -> Result<Value, OpError> {
-        let net: Rc<dyn crate::net::Net> = self.net.clone();
+        let net = self.net_for_op();
         self.b.with(|cx| {
             let env = Env { cx, net, id: 7, events: &|_| {}, cancelled };
             perform(Caller::Cli, op, &env)
@@ -137,6 +220,26 @@ impl World {
 
     fn cli(&self, op: Op) -> Value {
         self.op(Caller::Cli, op).unwrap_or_else(|e| panic!("{}: {}", e.code, e.text))
+    }
+
+    /// [`Self::cli`] on the cache folder `cache`: a second program's command on another world's sources.
+    fn cli_on(&self, cache: &Path, op: Op) -> Value {
+        let net = self.net_for_op();
+        self.b.with(|cx| {
+            let cx = crate::cx::BuilderCx {
+                profile_dir: cx.profile_dir.clone(),
+                game_input: None,
+                version_dir: cx.version_dir.clone(),
+                builds_dir: cx.builds_dir.clone(),
+                release: cx.release.clone(),
+                cache_dir: cache.to_path_buf(),
+                output: cx.output,
+                play: cx.play,
+                confirm: cx.confirm,
+            };
+            let env = Env { cx: &cx, net, id: 8, events: &|_| {}, cancelled: &|| false };
+            perform(Caller::Cli, op, &env).unwrap_or_else(|e| panic!("{}: {}", e.code, e.text))
+        })
     }
 
     fn add(&self, url: &str) -> Value {
@@ -1198,6 +1301,888 @@ fn tags_and_categories_across_the_sources_and_one_source_refreshed() {
     assert!(fetched.iter().all(|u| u.starts_with("https://two.example/")), "{fetched:?}");
     let all = w.cli(Op::SourceRefresh(crate::ops::RefreshArgs::default()));
     assert_eq!(all.as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_source_added_or_removed_while_another_refreshes_is_kept() {
+    let w = World::new("refresh-race");
+    let (a, b, c) = (
+        "https://a.example/longshot-repo.json",
+        "https://b.example/longshot-repo.json",
+        "https://c.example/longshot-repo.json",
+    );
+    let listing =
+        |id: &str| json!([{"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}]);
+    w.serve_repo(a, 1, &listing("a/one"));
+    w.serve_repo(b, 2, &listing("b/two"));
+    w.serve_repo(c, 3, &listing("c/three"));
+    for u in [a, b] {
+        w.add(u);
+    }
+    let cache = w.b.cache.path().to_path_buf();
+    let b_dir = Place::new(&cache).dir_of(&source_at(b, "Repo"));
+    let gone = b_dir.clone();
+    // (another command -- a second builder, or the game's channel -- adds c and removes b while a is downloaded)
+    w.hook(move || {
+        let place = Place::new(&cache);
+        let mut list = place.read().unwrap();
+        list.sources.retain(|s| s.url != b);
+        list.sources.push(source_at(c, "Repo"));
+        place.write(&list).unwrap();
+        let _ = std::fs::remove_dir_all(&gone);
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    let urls: Vec<&str> = list.as_array().unwrap().iter().filter_map(|s| s["url"].as_str()).collect();
+    assert_eq!(urls, [a, c], "the added source is kept and the removed one stays removed: {list}");
+    assert!(!b_dir.exists(), "the removed source's listing is not written back");
+    assert!(list[0]["error"].is_null() && list[0]["fetched"].is_string(), "a was refreshed: {list}");
+}
+
+#[test]
+fn a_key_or_follow_branch_changed_while_a_source_refreshes_leaves_the_listing_alone() {
+    type Change = fn(&mut Source);
+    let cases: [(&str, Change); 2] =
+        [("key", |s| s.key = Some("changed".into())), ("follow_branch", |s| s.follow_branch = true)];
+    for (what, change) in cases {
+        let w = World::new(&format!("refresh-changed-{what}"));
+        let url = "https://a.example/longshot-repo.json";
+        let listing = |ids: &[&str]| {
+            Value::Array(
+                ids.iter()
+                    .map(|id| {
+                        json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]})
+                    })
+                    .collect(),
+            )
+        };
+        w.serve_repo(url, 1, &listing(&["a/one"]));
+        w.add(url);
+        let cache = w.b.cache.path().to_path_buf();
+        // (another command -- a second builder, or the game's channel -- changes it while it is downloaded)
+        w.hook(move || {
+            let place = Place::new(&cache);
+            let mut list = place.read().unwrap();
+            change(&mut list.sources[0]);
+            place.write(&list).unwrap();
+        });
+        // (it answers another list now: not written, since it was fetched under the old key or follow_branch)
+        w.serve_repo(url, 1, &listing(&["a/one", "a/two"]));
+        w.cli(Op::Sources(SourcesArgs { refresh: true }));
+        let list = w.cli(Op::Sources(SourcesArgs::default()));
+        assert_eq!(list[0]["mods"], 1, "{what}: the stale listing is not written: {list}");
+        if what == "key" {
+            assert_eq!(list[0]["key"], "changed", "{list}");
+        } else {
+            assert_eq!(list[0]["follow_branch"], true, "{list}");
+        }
+    }
+}
+
+#[test]
+fn search_names_the_list_it_read_so_two_pages_can_be_told_apart() {
+    let w = World::new("search-revision");
+    let url = "https://site.example/longshot-repo.json";
+    let mods = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| {
+                    json!({"id": id, "name": id,
+                           "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]})
+                })
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &mods(&["a/one", "a/two"]));
+    w.add(url);
+    let page =
+        |n: u32| w.cli(Op::Search(SearchArgs { sort: Sort::Name, per_page: 1, page: n, ..SearchArgs::default() }));
+    let first = page(0);
+    assert_eq!(first["mods"][0]["id"], "a/one");
+    // (the source refreshed between the pages: the second page is read from another list)
+    w.serve_repo(url, 1, &mods(&["a/one", "a/three"]));
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let second = page(1);
+    assert_eq!(second["mods"][0]["id"], "a/three", "a/two is gone and a/three is in: {second}");
+    assert_ne!(second["revision"], first["revision"], "the caller can tell the two pages are of different lists");
+    // (the same list names the same revision, and a changed follow_branch is another list)
+    assert_eq!(page(1)["revision"], second["revision"], "the same state, the same revision");
+    {
+        let place = Place::new(w.b.cache.path());
+        let mut list = place.read().unwrap();
+        list.sources[0].follow_branch = true;
+        place.write(&list).unwrap();
+    }
+    let switched = page(1);
+    assert_eq!(switched["mods"][0]["id"], "a/three");
+    assert_ne!(switched["revision"], second["revision"], "follow_branch is part of the revision");
+}
+
+#[test]
+fn the_same_list_fetched_again_is_the_same_search_revision() {
+    let w = World::new("search-revision-again");
+    let url = "https://site.example/longshot-repo.json";
+    w.serve_repo(url, 1, &json!([{"id": "a/one", "releases": []}]));
+    w.add(url);
+    let revision = || w.cli(Op::Search(SearchArgs::default()))["revision"].clone();
+    let first = revision();
+    // (another refresh, another number, the same list: a caller reading page by page goes on)
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    assert_eq!(revision(), first, "the refresh that fetched a listing is no part of the revision");
+}
+
+#[test]
+fn search_names_the_beta_preferences_it_read() {
+    let w = World::new("search-revision-betas");
+    let url = "https://site.example/longshot-repo.json";
+    let mods = json!([{"id": "a/one", "name": "One",
+                       "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod"),
+                                    {"version": "1.1.0", "prerelease": true, "api": API.0, "api_minor": API.1,
+                                     "sha256": "2".repeat(64), "size": 10, "files": [{"url": "https://cdn.example/y.lsmod"}]}]}]);
+    w.serve_repo(url, 1, &mods);
+    w.add(url);
+    let revision = || w.cli(Op::Search(SearchArgs::default()))["revision"].clone();
+    let first = revision();
+    // (a beta asked between two pages changes which release they can show: the revision says the list changed)
+    w.cli(Op::Beta(crate::ops::BetaArgs { id: "a/one".into(), on: true }));
+    let second = revision();
+    assert_ne!(second, first, "the beta preference is part of the revision");
+    w.cli(Op::Beta(crate::ops::BetaArgs { id: "a/one".into(), on: false }));
+    assert_eq!(revision(), first, "and dropping it names the first list again");
+}
+
+#[test]
+fn search_names_the_nightly_it_judged_the_list_for() {
+    let mut w = World::new("search-revision-nightly");
+    let url = "https://site.example/longshot-repo.json";
+    let mut needs = release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod");
+    needs["min_nightly"] = json!(1748);
+    w.serve_repo(url, 1, &json!([{"id": "a/one", "name": "One", "releases": [needs]}]));
+    w.b.release = Some("nightly-1747-8283a504".into());
+    w.add(url);
+    let search = |w: &World| w.cli(Op::Search(SearchArgs::default()));
+    let before = search(&w);
+    assert_eq!(before["mods"][0]["latest"], Value::Null, "held on the older nightly: {before}");
+    // (Longshot updated between two pages: another release loads, so the revision says the list changed)
+    w.b.release = Some("nightly-1748-0e5fdd4a".into());
+    let after = search(&w);
+    assert_eq!(after["mods"][0]["latest"]["version"], "1.0.0", "offered on the newer one: {after}");
+    assert_ne!(after["revision"], before["revision"], "the nightly is part of the revision");
+}
+
+#[test]
+fn an_older_refresh_does_not_write_over_a_newer_listing() {
+    let w = World::new("refresh-older");
+    let url = "https://a.example/longshot-repo.json";
+    let listing = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &listing(&["a/one"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    let place = Place::new(&cache);
+    let newer = "2100-01-01T00:00:00Z";
+    // (another command -- a second builder, or the running game's channel -- refreshed it while this one downloads:
+    // its listing and time are newer than what this one fetched)
+    w.hook(move || {
+        let place = Place::new(&cache);
+        let mut list = place.read().unwrap();
+        let i = list.sources.iter().position(|x| x.url == url).unwrap();
+        list.sources[i].fetched = Some(newer.into());
+        place.write(&list).unwrap();
+        place.write_listing(&list.sources[i], &Listing::default()).unwrap();
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let now = place.read().unwrap();
+    let entry = now.sources.iter().find(|x| x.url == url).unwrap();
+    assert_eq!(entry.fetched.as_deref(), Some(newer), "the newer refresh's time stays: {entry:?}");
+    assert!(place.listing(entry).mods.is_empty(), "the newer listing stays, not this one's");
+}
+
+#[test]
+fn a_refresh_that_succeeds_publishes_over_a_failed_one_of_its_source() {
+    let w = World::new("refresh-over-failed");
+    let url = "https://a.example/longshot-repo.json";
+    let listing = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &listing(&["a/one"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (another command -- a second builder, or the running game's channel -- refreshed it while this one downloads,
+    // and its fetch failed: it keeps the listing it had and says why in `error`, with no new time)
+    let hook_cache = cache.clone();
+    w.hook(move || {
+        let place = Place::new(&hook_cache);
+        let mut list = place.read().unwrap();
+        let i = list.sources.iter().position(|x| x.url == url).unwrap();
+        list.sources[i].error = Some("failed: its index did not answer".into());
+        place.write(&list).unwrap();
+    });
+    // (what this one downloads has another mod: a success, which the failure is not newer than)
+    w.serve_repo(url, 1, &listing(&["a/one", "a/two"]));
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let place = Place::new(&cache);
+    let entry = place.read().unwrap().sources.into_iter().find(|x| x.url == url).unwrap();
+    assert!(entry.error.is_none(), "the successful refresh clears the failed one's error: {entry:?}");
+    assert_eq!(place.listing(&entry).mods.len(), 2, "and writes its listing: {entry:?}");
+}
+
+#[test]
+fn a_refresh_does_not_write_over_a_listing_another_wrote_meanwhile() {
+    let w = World::new("refresh-listing-race");
+    let url = "https://a.example/longshot-repo.json";
+    let listing = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &listing(&["a/one"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (another command wrote its listing while this one downloads, with the entry's time and error as they were: the
+    // listing alone says it is newer)
+    let hook_cache = cache.clone();
+    w.hook(move || {
+        let place = Place::new(&hook_cache);
+        let mut list = place.read().unwrap();
+        let s = list.sources.iter_mut().find(|x| x.url == url).unwrap();
+        place.write_listing(s, &Listing::default()).unwrap();
+    });
+    w.serve_repo(url, 1, &listing(&["a/one", "a/two"]));
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let place = Place::new(&cache);
+    let entry = place.read().unwrap().sources.into_iter().find(|x| x.url == url).unwrap();
+    assert!(place.listing(&entry).mods.is_empty(), "the listing written meanwhile stays: {entry:?}");
+}
+
+/// A repo's mods, each `ids` with one release.
+fn mods_named(ids: &[&str]) -> Value {
+    ids.iter()
+        .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+        .collect()
+}
+
+#[test]
+fn a_refresh_started_later_is_published_over_one_started_earlier_that_finished_first() {
+    let w = World::new("refresh-started-later");
+    let url = "https://a.example/longshot-repo.json";
+    w.serve_repo(url, 1, &mods_named(&["a/one", "a/withdrawn"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (a second program's refresh starts, and is held in its download, which has the withdrawn mod still)
+    let (started, wait_started) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel();
+    let earlier = std::thread::spawn({
+        let cache = cache.clone();
+        move || {
+            let w = World::new("refresh-started-earlier");
+            w.serve_repo(url, 1, &mods_named(&["a/one", "a/withdrawn", "a/other"]));
+            w.hook(move || {
+                started.send(()).unwrap();
+                wait_go.recv().unwrap();
+            });
+            w.cli_on(&cache, Op::Sources(SourcesArgs { refresh: true }));
+        }
+    });
+    wait_started.recv().unwrap();
+    // (this one starts after it and downloads the list without the mod; the earlier one is published meanwhile)
+    w.serve_repo(url, 1, &mods_named(&["a/one"]));
+    w.hook(move || {
+        go.send(()).unwrap();
+        earlier.join().unwrap();
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let place = Place::new(&cache);
+    let entry = place.read().unwrap().sources.into_iter().find(|s| s.url == url).unwrap();
+    let ids: Vec<String> = place.listing(&entry).mods.into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["a/one"], "the refresh started last has the newest list: the withdrawn mod is gone");
+}
+
+#[test]
+fn a_source_another_refreshed_before_its_turn_in_a_refresh_of_all_is_refreshed() {
+    let w = World::new("refresh-all-turn");
+    let (a, b) = ("https://a.example/longshot-repo.json", "https://b.example/longshot-repo.json");
+    w.serve_repo(a, 1, &mods_named(&["a/one"]));
+    w.serve_repo(b, 2, &mods_named(&["b/one"]));
+    w.add(a);
+    w.add(b);
+    let cache = w.b.cache.path().to_path_buf();
+    // (fetched last a while ago: the times below are of other seconds)
+    let place = Place::new(&cache);
+    let mut list = place.read().unwrap();
+    list.sources[1].fetched = Some("2026-01-01T00:00:00Z".into());
+    place.write(&list).unwrap();
+    // (while a is downloaded another program refreshes b: b's own download, after it, is the newer one)
+    w.hook({
+        let cache = cache.clone();
+        move || {
+            let other = World::new("refresh-all-turn-other");
+            other.serve_repo(b, 2, &mods_named(&["b/one", "b/withdrawn"]));
+            other.cli_on(&cache, Op::SourceRefresh(crate::ops::RefreshArgs { url: Some(b.into()) }));
+        }
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let entry = place.read().unwrap().sources.into_iter().find(|s| s.url == b).unwrap();
+    let ids: Vec<String> = place.listing(&entry).mods.into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["b/one"], "b as it was downloaded last");
+}
+
+#[test]
+fn a_failed_refresh_leaves_no_error_over_a_good_one_of_the_same_second() {
+    let w = World::new("refresh-failed-same-second");
+    let url = "https://a.example/longshot-repo.json";
+    w.serve_repo(url, 1, &mods_named(&["a/one"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (another program's refresh is published while this one downloads, in the second the source was fetched in
+    // before: its time, whole seconds, and its list are what they were. This one's download then fails)
+    w.serve_repo(url, 9, &json!([]));
+    w.hook({
+        let cache = cache.clone();
+        move || {
+            let place = Place::new(&cache);
+            let before = place.read().unwrap().sources[0].fetched.clone();
+            let other = World::new("refresh-failed-same-second-other");
+            other.serve_repo(url, 1, &mods_named(&["a/one"]));
+            other.cli_on(&cache, Op::Sources(SourcesArgs { refresh: true }));
+            let mut list = place.read().unwrap();
+            list.sources[0].fetched = before;
+            place.write(&list).unwrap();
+        }
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let entry = Place::new(&cache).read().unwrap().sources.remove(0);
+    assert_eq!(entry.error, None, "the refresh published meanwhile succeeded: {entry:?}");
+}
+
+#[test]
+fn a_refresh_is_not_published_over_its_source_removed_and_added_again() {
+    let w = World::new("refresh-readded");
+    let url = "https://a.example/longshot-repo.json";
+    w.serve_repo(url, 1, &mods_named(&["a/one"]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (while this one downloads the older list, the source is removed and added again with the key it had, in the
+    // second it was added in before: its entry and its listing are what they were)
+    w.serve_repo(url, 1, &mods_named(&["a/one", "a/withdrawn"]));
+    w.hook({
+        let cache = cache.clone();
+        move || {
+            let place = Place::new(&cache);
+            let before = place.read().unwrap().sources[0].fetched.clone();
+            let other = World::new("refresh-readded-other");
+            other.serve_repo(url, 1, &mods_named(&["a/one"]));
+            other.cli_on(&cache, Op::SourceRemove(SourceUrl { url: url.into() }));
+            other.cli_on(&cache, Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() }));
+            let mut list = place.read().unwrap();
+            list.sources[0].fetched = before;
+            place.write(&list).unwrap();
+        }
+    });
+    w.cli(Op::Sources(SourcesArgs { refresh: true }));
+    let place = Place::new(&cache);
+    let entry = place.read().unwrap().sources.remove(0);
+    let ids: Vec<String> = place.listing(&entry).mods.into_iter().map(|m| m.id).collect();
+    assert_eq!(ids, ["a/one"], "the listing it was added again with stays");
+}
+
+#[test]
+fn a_cancel_while_a_refresh_waits_for_the_lock_writes_nothing() {
+    let w = World::new("refresh-cancel-locked");
+    let url = "https://a.example/longshot-repo.json";
+    let listing = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &listing(&["a/one"]));
+    w.add(url);
+    // (what it downloads now has another mod: written unless the cancel after the lock is seen)
+    w.serve_repo(url, 1, &listing(&["a/one", "a/two"]));
+    let cache = w.b.cache.path().to_path_buf();
+    let cancelled = cancelled_under_lock(cache.clone());
+    let r = w.op_watched(Op::Sources(SourcesArgs { refresh: true }), &cancelled);
+    assert_eq!(r.unwrap_err().code, "cancelled");
+    let place = Place::new(&cache);
+    let entry = place.read().unwrap().sources.into_iter().find(|s| s.url == url).unwrap();
+    assert_eq!(place.listing(&entry).mods.len(), 1, "nothing of the cancelled refresh is written");
+}
+
+#[test]
+fn a_cancel_while_adding_waits_for_the_lock_adds_nothing() {
+    let w = World::new("add-cancel-locked");
+    let url = "https://a.example/longshot-repo.json";
+    w.serve_repo(url, 1, &json!([{"id": "a/one", "releases": []}]));
+    let cache = w.b.cache.path().to_path_buf();
+    let cancelled = cancelled_under_lock(cache.clone());
+    let r = w.op_watched(Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() }), &cancelled);
+    assert_eq!(r.unwrap_err().code, "cancelled");
+    assert!(Place::new(&cache).read().unwrap().sources.iter().all(|s| s.url != url), "the cancelled add is not kept");
+}
+
+#[test]
+fn a_cancel_while_removing_or_reordering_waits_for_the_lock_changes_nothing() {
+    let w = World::new("sources-change-cancel-locked");
+    let (a, b) = ("https://a.example/longshot-repo.json", "https://b.example/longshot-repo.json");
+    w.serve_repo(a, 1, &json!([]));
+    w.serve_repo(b, 2, &json!([]));
+    w.add(a);
+    w.add(b);
+    let urls = |w: &World| -> Vec<String> {
+        w.cli(Op::Sources(SourcesArgs::default()))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| s["url"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let cache = w.b.cache.path().to_path_buf();
+    let r = w.op_watched(Op::SourceRemove(SourceUrl { url: a.into() }), &cancelled_under_lock(cache.clone()));
+    assert_eq!(r.unwrap_err().code, "cancelled");
+    assert_eq!(urls(&w), [a, b], "the cancelled removal is not kept");
+    let r = w.op_watched(Op::SourceOrder(SourceOrder { urls: vec![b.into(), a.into()] }), &cancelled_under_lock(cache));
+    assert_eq!(r.unwrap_err().code, "cancelled");
+    assert_eq!(urls(&w), [a, b], "the cancelled order is not kept");
+}
+
+#[test]
+fn a_refresh_whose_list_cannot_be_written_keeps_its_listing() {
+    let w = World::new("refresh-half-written");
+    let url = "https://a.example/longshot-repo.json";
+    let listing = |ids: &[&str]| {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"id": id, "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}))
+                .collect(),
+        )
+    };
+    w.serve_repo(url, 1, &listing(&["a/one"]));
+    w.add(url);
+    let place = Place::new(w.b.cache.path());
+    let s = place.read().unwrap().sources.into_iter().find(|s| s.url == url).unwrap();
+    let before = place.listing(&s);
+    // (another mod is downloaded, then the list cannot be written: the listing downloaded is not published)
+    w.serve_repo(url, 1, &listing(&["a/one", "a/two"]));
+    crate::sources::fail_next_write();
+    let e = w.op(Caller::Cli, Op::Sources(SourcesArgs { refresh: true })).unwrap_err();
+    assert_eq!(e.code, "failed");
+    assert_eq!(place.listing(&s), before, "the listing and its metadata still agree");
+    let left: Vec<_> = std::fs::read_dir(place.dir_of(&s)).unwrap().flatten().map(|e| e.file_name()).collect();
+    assert_eq!(left, [std::ffi::OsString::from("listing-2.json")], "the listing that was not published is removed");
+}
+
+#[test]
+fn an_add_whose_list_cannot_be_written_leaves_no_listing() {
+    let w = World::new("add-half-written");
+    let url = "https://a.example/longshot-repo.json";
+    let mods = json!([{"id": "a/one", "releases": [release("1.0.0", &"1".repeat(64), "https://cdn.example/x.lsmod")]}]);
+    w.serve_repo(url, 1, &mods);
+    crate::sources::fail_next_write();
+    let e =
+        w.op(Caller::Cli, Op::SourceAdd(SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() })).unwrap_err();
+    assert_eq!(e.code, "failed");
+    let place = Place::new(w.b.cache.path());
+    assert!(!place.has_listing(&source_at(url, "Repo")), "no listing is left for a source not in the list");
+    let left = std::fs::read_dir(place.dir_of(&source_at(url, "Repo"))).into_iter().flatten().count();
+    assert_eq!(left, 0, "the listing that was not published is removed");
+}
+
+/// Runs `op` in a new `world` with the program stopped before its first change to the sources' folder, then in another
+/// before its second, and so on until it makes them all, and gives `check` each world as the next program finds it.
+fn stopped_at_each_change(world: impl Fn() -> World, op: impl Fn() -> Op, check: impl Fn(&World, &str)) {
+    for n in 0.. {
+        let w = world();
+        crate::sources::stop_after(Some(n));
+        let r = w.op(Caller::Cli, op());
+        let stopped = crate::sources::stop_after(None);
+        check(&w, &format!("stopped after {n} changes"));
+        if !stopped {
+            assert!(n > 0 && r.is_ok(), "it changes the folder, and is done once it is not stopped: {n} {r:?}");
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_refresh_stopped_at_any_change_has_its_listing_and_its_time_agree() {
+    let (url, before) = ("https://a.example/longshot-repo.json", "2026-01-01T00:00:00Z");
+    let world = || {
+        let w = World::new("refresh-stopped");
+        w.serve_repo(url, 1, &mods_named(&["a/one"]));
+        w.add(url);
+        let place = Place::new(w.b.cache.path());
+        let mut list = place.read().unwrap();
+        list.sources[0].fetched = Some(before.into());
+        list.sources[0].error = Some("network: from before".into());
+        place.write(&list).unwrap();
+        w.serve_repo(url, 1, &mods_named(&["a/one", "a/two"]));
+        w
+    };
+    stopped_at_each_change(
+        world,
+        || Op::Sources(SourcesArgs { refresh: true }),
+        |w, at| {
+            let place = Place::new(w.b.cache.path());
+            let s = place.read().unwrap().sources.remove(0);
+            let is_before = (s.fetched.as_deref() == Some(before), s.error.is_some(), place.listing(&s).mods.len());
+            assert!(matches!(is_before, (true, true, 1) | (false, false, 2)), "{at}: {is_before:?} {s:?}");
+        },
+    );
+}
+
+#[test]
+fn an_accepted_key_stopped_at_any_change_has_the_listing_of_its_key() {
+    let url = "https://a.example/longshot-repo.json";
+    let (one, two) = (keys(1).1, keys(2).1);
+    let world = || {
+        let w = World::new("accept-stopped");
+        w.serve_repo(url, 1, &mods_named(&["a/one"]));
+        w.add(url);
+        w.serve_repo(url, 2, &mods_named(&["a/one", "a/two"]));
+        w
+    };
+    stopped_at_each_change(
+        world,
+        || {
+            let accept_key = Some(keys(2).1);
+            Op::SourceAdd(SourceAdd { url: url.into(), accept_key, yes: true, ..SourceAdd::default() })
+        },
+        |w, at| {
+            let place = Place::new(w.b.cache.path());
+            let s = place.read().unwrap().sources.remove(0);
+            let mods = place.listing(&s).mods.len();
+            assert_eq!(mods, if s.key.as_ref() == Some(&one) { 1 } else { 2 }, "{at}: {s:?}");
+            assert!(s.key.as_ref() == Some(&one) || s.key.as_ref() == Some(&two), "{at}: {s:?}");
+        },
+    );
+}
+
+#[test]
+fn a_failed_refresh_stopped_at_any_change_says_so_or_is_tried_again() {
+    let url = "https://a.example/longshot-repo.json";
+    let world = || {
+        let w = World::new("refresh-failed-stopped");
+        w.serve_repo(url, 1, &mods_named(&["a/one"]));
+        w.add(url);
+        // (its listing not there, as from before this builder's format; it does not answer with a repo now)
+        let place = Place::new(w.b.cache.path());
+        std::fs::remove_file(place.dir_of(&place.read().unwrap().sources[0]).join("listing-2.json")).unwrap();
+        w.net.serve(url, "not a repo");
+        w
+    };
+    stopped_at_each_change(
+        world,
+        || Op::Sources(SourcesArgs::default()),
+        |w, at| {
+            let place = Place::new(w.b.cache.path());
+            let s = place.read().unwrap().sources.remove(0);
+            assert!(s.error.is_some() || !place.has_listing(&s), "{at}: an empty listing that says nothing: {s:?}");
+        },
+    );
+}
+
+/// A single mod added, a release of it out since, and `again` (which reads it) stopped at each change, the clock held
+/// at the second it was added in: its entry and its listing are always of one fetch.
+fn fetched_again_in_the_same_second(name: &str, again: impl Fn(String) -> Op) {
+    let url = "https://forge.example/o/timer";
+    crate::sources::hold_clock(Some(1_795_000_000));
+    let added = crate::sources::rfc3339(1_795_000_000);
+    let world = || {
+        let w = World::new(name);
+        w.serve_git_mod(url, "a/timer", &["1.0.0"]);
+        w.add(url);
+        w.serve_git_mod(url, "a/timer", &["1.0.0", "2.0.0"]);
+        w
+    };
+    stopped_at_each_change(
+        world,
+        || again(url.to_owned()),
+        |w, at| {
+            let place = Place::new(w.b.cache.path());
+            let s = place.read().unwrap().sources.remove(0);
+            let releases: usize = place.listing(&s).mods.iter().map(|m| m.releases.len()).sum();
+            let got = (s.fetched.as_deref() == Some(added.as_str()), releases);
+            assert!(matches!(got, (true, 1) | (false, 2)), "{at}: {got:?} {s:?}");
+        },
+    );
+    crate::sources::hold_clock(None);
+}
+
+#[test]
+fn a_refresh_of_the_same_second_stopped_at_any_change_has_its_listing_and_its_time_agree() {
+    fetched_again_in_the_same_second("refresh-same-second", |_| Op::Sources(SourcesArgs { refresh: true }));
+}
+
+#[test]
+fn an_add_again_of_the_same_second_stopped_at_any_change_has_its_listing_and_its_time_agree() {
+    fetched_again_in_the_same_second("add-same-second", |url| {
+        Op::SourceAdd(SourceAdd { url, yes: true, ..SourceAdd::default() })
+    });
+}
+
+#[test]
+fn a_default_repo_is_there_after_a_stop_at_any_change_unless_the_player_removed_it() {
+    let (one, two) = ("https://one.example/index.git", "https://two.example/index.git");
+    let default = |url| crate::repo::DefaultRepo {
+        url,
+        name: "Default",
+        key: Box::leak(keys(4).1.into_boxed_str()),
+        former: &[],
+    };
+    let urls = |w: &World| -> Vec<String> {
+        Place::new(w.b.cache.path()).read().unwrap().sources.into_iter().map(|s| s.url).collect()
+    };
+    // (a folder with nothing in it, its first read; and one from a version that had the first repo alone)
+    for upgraded in [false, true] {
+        let world = || {
+            let w = World::new("defaults-stopped");
+            if upgraded {
+                crate::sources::set_test_defaults(vec![default(one)]);
+                w.cli(Op::Sources(SourcesArgs::default()));
+            }
+            crate::sources::set_test_defaults(vec![default(one), default(two)]);
+            w
+        };
+        stopped_at_each_change(
+            world,
+            || Op::Sources(SourcesArgs::default()),
+            |w, at| assert_eq!(urls(w), [one, two], "{at}, upgraded: {upgraded}"),
+        );
+        // (the first command removes one of the two: only that one is ever gone, and once it is, it stays so)
+        stopped_at_each_change(
+            world,
+            || Op::SourceRemove(SourceUrl { url: one.into() }),
+            |w, at| {
+                let left = urls(w);
+                assert!(left == [one, two] || left == [two], "{at}, upgraded: {upgraded}: {left:?}");
+            },
+        );
+        let w = world();
+        w.cli(Op::SourceRemove(SourceUrl { url: one.into() }));
+        w.cli(Op::Sources(SourcesArgs::default()));
+        assert_eq!(urls(&w), [two], "the removed one stays removed, upgraded: {upgraded}");
+    }
+}
+
+/// The entry of the source at `url` and its listing, as the next program reads them.
+fn entry_and_listing(cache: &Path, url: &str) -> (Source, Listing) {
+    let place = Place::new(cache);
+    let s = place.read().unwrap().sources.into_iter().find(|s| s.url == url).unwrap();
+    let listing = place.listing(&s);
+    (s, listing)
+}
+
+/// The versions the source at `url` offers.
+fn versions_at(cache: &Path, url: &str) -> Vec<String> {
+    entry_and_listing(cache, url).1.mods.into_iter().flat_map(|m| m.releases).map(|r| r.version).collect()
+}
+
+#[test]
+fn an_add_does_not_write_over_the_listing_of_a_refresh_started_after_it() {
+    let w = World::new("add-older");
+    let url = "https://forge.example/o/timer";
+    w.serve_git_mod(url, "a/timer", &["1.0.0"]);
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (the source is added again, and while that downloads the mod is renamed and released, and a second program
+    // refreshes)
+    w.hook({
+        let cache = cache.clone();
+        move || {
+            let other = World::new("add-older-other");
+            other.serve_git_mod(url, "a/renamed", &["1.0.0", "2.0.0"]);
+            other.cli_on(&cache, Op::Sources(SourcesArgs { refresh: true }));
+        }
+    });
+    let added = w.add(url);
+    assert_eq!(versions_at(&cache, url), ["2.0.0", "1.0.0"], "the refresh started last has the newest releases");
+    // (and the add says what the source now is)
+    assert_eq!(
+        (&added["added"], &added["name"], &added["mods"]),
+        (&json!(true), &json!("a/renamed"), &json!(["a/renamed"]))
+    );
+}
+
+#[test]
+fn a_refresh_started_while_a_source_is_added_again_is_published_after_the_add() {
+    let w = World::new("add-during");
+    let url = "https://forge.example/o/timer";
+    w.serve_git_mod(url, "a/timer", &["1.0.0"]);
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (the source is added again; while that downloads a second program's refresh starts, and it is held in its own
+    // download until the add is done)
+    let (started, wait_started) = std::sync::mpsc::channel();
+    let (go, wait_go) = std::sync::mpsc::channel();
+    let refresh = Rc::new(RefCell::new(None));
+    w.hook({
+        let (cache, refresh) = (cache.clone(), refresh.clone());
+        move || {
+            *refresh.borrow_mut() = Some(std::thread::spawn(move || {
+                let other = World::new("add-during-other");
+                other.serve_git_mod(url, "a/timer", &["1.0.0", "2.0.0"]);
+                other.hook(move || {
+                    started.send(()).unwrap();
+                    wait_go.recv().unwrap();
+                });
+                other.cli_on(&cache, Op::Sources(SourcesArgs { refresh: true }));
+            }));
+            wait_started.recv().unwrap();
+        }
+    });
+    w.add(url);
+    go.send(()).unwrap();
+    refresh.take().unwrap().join().unwrap();
+    assert_eq!(versions_at(&cache, url), ["2.0.0", "1.0.0"], "the refresh started last is published");
+}
+
+#[test]
+fn an_add_that_switches_follow_branch_is_published_over_a_refresh_started_after_it() {
+    let w = World::new("add-follow");
+    let url = "https://forge.example/o/timer";
+    w.serve_git_mod(url, "a/timer", &["1.0.0"]);
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (the branch has a commit past the tag, and the source is added again to follow it; while that downloads a second
+    // program refreshes the source as it still is)
+    let head = mod_files("a/timer", "1.1.0", "wip");
+    w.net.edit_git(url, |r| {
+        r.commit(&borrowed(&head));
+    });
+    let theirs = Rc::new(std::cell::Cell::new(0));
+    w.hook({
+        let (cache, theirs) = (cache.clone(), theirs.clone());
+        move || {
+            let other = World::new("add-follow-other");
+            other.serve_git_mod(url, "a/timer", &["1.0.0"]);
+            other.cli_on(&cache, Op::Sources(SourcesArgs { refresh: true }));
+            theirs.set(entry_and_listing(&cache, url).1.refresh);
+        }
+    });
+    w.cli(Op::SourceAdd(SourceAdd { url: url.into(), follow_branch: true, yes: true, ..SourceAdd::default() }));
+    let (s, listing) = entry_and_listing(&cache, url);
+    assert!(s.follow_branch, "the switch is kept: {s:?}");
+    assert_eq!(versions_at(&cache, url).len(), 2, "with the branch's commit");
+    // (numbered above the refresh too, so none that was going on is taken for a newer one)
+    assert!(listing.refresh > theirs.get(), "{} above {}", listing.refresh, theirs.get());
+}
+
+#[test]
+fn an_add_does_not_undo_a_key_accepted_while_it_downloaded() {
+    let w = World::new("add-key-race");
+    let url = "https://a.example/longshot-repo.json";
+    let accept = |key: &str| {
+        Op::SourceAdd(SourceAdd { url: url.into(), accept_key: Some(key.into()), yes: true, ..SourceAdd::default() })
+    };
+    w.serve_repo(url, 1, &json!([]));
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (a second key is accepted, and while that downloads a second program accepts a third)
+    let second = w.serve_repo(url, 2, &json!([]));
+    let theirs = Rc::new(RefCell::new(None));
+    w.hook({
+        let (cache, theirs) = (cache.clone(), theirs.clone());
+        move || {
+            let other = World::new("add-key-race-other");
+            let sha = "a".repeat(64);
+            let mods = json!([{"id": "a/hud", "releases": [release("1.0.0", &sha, "https://cdn.example/1.lsmod")]}]);
+            let third = other.serve_repo(url, 3, &mods);
+            other.cli_on(&cache, accept(&third));
+            *theirs.borrow_mut() = Some((third, entry_and_listing(&cache, url)));
+        }
+    });
+    let e = w.op(Caller::Cli, accept(&second)).unwrap_err();
+    assert_eq!(e.code, "busy", "{}", e.text);
+    let (third, published) = theirs.take().unwrap();
+    assert_eq!(published.0.key, Some(third));
+    assert_eq!(entry_and_listing(&cache, url), published, "the key accepted meanwhile stays, with its listing");
+    // (asked again, now that nothing else changes it: accepted)
+    w.cli(accept(&second));
+    assert_eq!(entry_and_listing(&cache, url).0.key, Some(second));
+}
+
+#[test]
+fn an_add_does_not_undo_follow_branch_switched_while_it_downloaded() {
+    let w = World::new("add-follow-race");
+    let url = "https://forge.example/o/timer";
+    w.serve_git_mod(url, "a/timer", &["1.0.0"]);
+    w.add(url);
+    let cache = w.b.cache.path().to_path_buf();
+    // (the source is added again as it is, and while that downloads a second program switches it to its branch)
+    w.hook({
+        let cache = cache.clone();
+        move || {
+            let other = World::new("add-follow-race-other");
+            other.serve_git_mod(url, "a/timer", &["1.0.0"]);
+            let follow = SourceAdd { url: url.into(), follow_branch: true, yes: true, ..SourceAdd::default() };
+            other.cli_on(&cache, Op::SourceAdd(follow));
+        }
+    });
+    let again = SourceAdd { url: url.into(), yes: true, ..SourceAdd::default() };
+    let e = w.op(Caller::Cli, Op::SourceAdd(again)).unwrap_err();
+    assert_eq!(e.code, "busy", "{}", e.text);
+    assert!(entry_and_listing(&cache, url).0.follow_branch, "the switch made meanwhile stays");
+}
+
+#[test]
+fn reads_go_on_without_a_source_never_fetched_when_the_lock_cannot_be_taken() {
+    let w = World::new("read-no-lock");
+    let url = "https://a.example/longshot-repo.json";
+    let sha = "a".repeat(64);
+    w.serve_repo(
+        url,
+        1,
+        &json!([{"id": "a/hud", "releases": [release("1.0.0", &sha, "https://cdn.example/1.lsmod")]}]),
+    );
+    w.add(url);
+    // (a default repo never fetched, and a lock file that cannot be opened: a folder in its place)
+    let (sk, pk) = keys(4);
+    let key: &'static str = Box::leak(pk.clone().into_boxed_str());
+    w.net.serve_git(MOVED_TO, default_index(&sk, &pk, &[]));
+    crate::sources::set_test_defaults(vec![crate::repo::DefaultRepo {
+        url: MOVED_TO,
+        name: "Default",
+        key,
+        former: &[],
+    }]);
+    let lock = Place::new(w.b.cache.path()).root.join(crate::sources::LOCK);
+    std::fs::remove_file(&lock).unwrap();
+    std::fs::create_dir(&lock).unwrap();
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert_eq!((&list[0]["mods"], &list[1]["fetched"]), (&json!(1), &Value::Null), "{list}");
+    assert_eq!(w.cli(Op::Search(SearchArgs::default()))["mods"][0]["id"], "a/hud");
+    w.cli(Op::Details(DetailsArgs { id: "a/hud".into(), source: None }));
+    // (a change still fails)
+    let e = w.op(Caller::Cli, Op::Sources(SourcesArgs { refresh: true })).unwrap_err();
+    assert_eq!(e.code, "failed", "{}", e.text);
+    // (the lock there again: fetched)
+    std::fs::remove_dir(&lock).unwrap();
+    let list = w.cli(Op::Sources(SourcesArgs::default()));
+    assert!(list[1]["fetched"].is_string(), "{list}");
+}
+
+#[test]
+fn a_source_only_looked_at_takes_no_lock() {
+    let w = World::new("add-looked-at");
+    let url = "https://a.example/longshot-repo.json";
+    w.serve_repo(url, 1, &json!([]));
+    let r = w.cli(Op::SourceAdd(SourceAdd { url: url.into(), ..SourceAdd::default() }));
+    assert_eq!(r["added"], false);
+    let lock = Place::new(w.b.cache.path()).root.join(crate::sources::LOCK);
+    assert!(!lock.exists(), "no lock is made or taken: a read-only cache can still be asked what a source is");
 }
 
 #[test]

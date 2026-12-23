@@ -21,10 +21,15 @@
 //! - `<cache>/mods/sources/<16 hex of the source's SHA-256>/listing-2.json`: what the source offered at its last
 //!   fetch (its mods as a repo index lists them, [`Listing`]); a single git mod's releases by commit are kept there
 //!   too, so a refresh fetches only new tags. A source without one (its cache from before releases said what they
-//!   need, `listing.json`, is not read) is fetched again.
+//!   need, `listing.json`, is not read) is fetched again. Beside it, while a new one is published,
+//!   `listing-2.<16 hex>.json` ([`Place::publish`]).
 //!
 //! - `<cache>/mods/defaults.json`: `{"v": 1, "added": [URL...]}`, the default repos ([`repo::DEFAULT_REPOS`]) added
 //!   already.
+//!
+//! - `<cache>/mods/sources.lock`: the lock [`Place::lock`] holds while a program reads and changes `sources.json` or a
+//!   listing, so a change from another command (or the running game's) is never written over. Its text is the last
+//!   refresh's number ([`SourcesLock::number`]), which orders two refreshes of a source.
 //!
 //! A default repo is added once, at the end of the list, the first time the sources are read without it and it was
 //! never added before: its key is the built-in one (never asked for), and its listing is fetched the first time the
@@ -64,6 +69,10 @@ use crate::repo::{self, FileRef, GitPin, Release, RepoMod};
 pub const TAGS_MAX: usize = 32;
 /// The most sources a player may add.
 pub const SOURCES_MAX: usize = 200;
+/// The lock's file beside `sources.json`: a change to the sources or a listing holds it while it reads and writes.
+pub const LOCK: &str = "sources.lock";
+/// How long a change waits for another to finish writing before it is refused as busy.
+pub const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What a source is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +180,9 @@ pub struct SourcesFile {
 
 /// The listing's file ([`Listing`]).
 const LISTING: &str = "listing-2.json";
+/// What the name of a listing not published yet starts and ends with ([`Place::staged`]).
+const STAGED: &str = "listing-2.";
+const JSON: &str = ".json";
 
 /// What a source offered at its last fetch.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,6 +195,15 @@ pub struct Listing {
     /// An `.lsmod` source's content hash at its last fetch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub content: Option<String>,
+    /// The number of the refresh or add that fetched it ([`SourcesLock::number`]): of two, the greater started later.
+    /// 0 in a listing by a builder that gives none.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub refresh: u64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // (serde's signature)
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }
 
 /// Where a source's bytes come from, by its URL.
@@ -412,7 +433,7 @@ impl Fetcher<'_> {
             kind: Kind::Mod,
             name: head_mod.name.clone(),
             key: None,
-            listing: Listing { mods: vec![head_mod.offer(releases)], commits, content: None },
+            listing: Listing { mods: vec![head_mod.offer(releases)], commits, ..Listing::default() },
         })
     }
 }
@@ -762,26 +783,34 @@ impl Place {
         self.root.join("defaults.json")
     }
 
-    /// The sources, in the player's order (none when the file is not there yet), with each default repo never added
-    /// before at the end, not fetched yet.
-    pub fn read(&self) -> Result<SourcesFile, OpError> {
-        let mut f = match std::fs::read(self.file()) {
+    /// `sources.json` as it is, read and checked (none when it is not there yet): no moves, no defaults.
+    fn read_file(&self) -> Result<SourcesFile, OpError> {
+        match std::fs::read(self.file()) {
             Ok(b) => {
                 let f: SourcesFile = serde_json::from_slice(&b)
                     .map_err(|e| OpError::new("failed", format!("{}: {e}", self.file().display())))?;
                 if f.v != 1 {
                     return Err(OpError::new("failed", format!("{}: format {}, not 1", self.file().display(), f.v)));
                 }
-                f
+                Ok(f)
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => SourcesFile { v: 1, sources: Vec::new() },
-            Err(e) => return Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
-        };
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(SourcesFile { v: 1, sources: Vec::new() }),
+            Err(e) => Err(OpError::new("failed", format!("{}: {e}", self.file().display()))),
+        }
+    }
+
+    /// The sources, in the player's order (none when the file is not there yet), with each default repo never added
+    /// before at the end, not fetched yet.
+    pub fn read(&self) -> Result<SourcesFile, OpError> {
+        // (before the list, as a write records one after it: a read with no lock beside a first write finds it in one
+        // of the two)
+        let added = self.defaults_added()?;
+        let mut f = self.read_file()?;
         // (a default repo at a former URL: moved, fetched again there; the same source twice after, kept once, first)
         for s in &mut f.sources {
             let now = moved(&s.url, s.path.as_deref());
             if now != s.url {
-                let old = self.dir_of(s);
+                let old = self.listing_file(s);
                 s.url = now;
                 s.fetched = None;
                 s.error = None;
@@ -792,7 +821,6 @@ impl Place {
         }
         let mut seen = std::collections::BTreeSet::new();
         f.sources.retain(|s| seen.insert((s.url.clone(), s.path.clone())));
-        let added = self.defaults_added()?;
         for d in defaults() {
             if added.iter().any(|u| u == d.url) || f.sources.iter().any(|s| s.url == d.url && s.path.is_none()) {
                 continue;
@@ -811,14 +839,27 @@ impl Place {
         Ok(f)
     }
 
-    /// A moved source's listing copied to its new folder, when that has none yet: whole (written to a temporary name,
-    /// then linked in), so an interrupted copy leaves none there and the next read copies again, and a listing another
-    /// builder wrote there meanwhile is never replaced. Nothing else of the folder is carried.
+    /// A moved source's listing, the file `from`, copied to its new folder, when that has none yet: whole (written to
+    /// a temporary name, then linked in), so an interrupted copy leaves none there and the next read copies again, and
+    /// a listing another builder wrote there meanwhile is never replaced. Nothing else of the folder is carried.
     fn carry_listing(&self, from: &Path, to: &Path) {
-        if to.join(LISTING).exists() {
+        // (under the lock, taken now when the caller holds none: a change -- a removal, say -- never runs between
+        // the check and the copy, so a folder it removed is not made again. A read that cannot take it leaves the
+        // listing where it is: `listing` reads a moved source's at its former URL until a read that can copies it)
+        let Ok(Some(_lock)) = self.lock_for_read_within(std::time::Duration::ZERO) else { return };
+        // (the list read again under the lock: a source removed while this read was going on is not given its folder
+        // back; a list that cannot be read carries nothing)
+        let listed = self.read_file().is_ok_and(|f| {
+            f.sources.iter().any(|s| {
+                let mut at = s.clone();
+                at.url = moved(&at.url, at.path.as_deref());
+                self.dir_of(&at) == to
+            })
+        });
+        if !listed || to.join(LISTING).exists() {
             return;
         }
-        let Ok(listing) = std::fs::read(from.join(LISTING)) else { return };
+        let Ok(listing) = std::fs::read(from) else { return };
         put_new(to, &listing);
     }
 
@@ -856,37 +897,64 @@ impl Place {
     }
 
     /// The sources written whole, and every default repo remembered as added (by its URL now): [`Self::read`] added
-    /// the ones it lacked, so a default the player removes after stays removed.
+    /// the ones it lacked, so one that `f` does not have was removed, and stays removed.
+    ///
+    /// The write of `sources.json` is the change: when this fails, it is as it was. A default repo is recorded after
+    /// it when `f` has it, and before it only when `f` does not. So a program stopped between the two never leaves
+    /// one recorded that is not in the list, which reads as removed, unless the player did remove it.
     pub fn write(&self, f: &SourcesFile) -> Result<(), OpError> {
+        // (a test's stand-in for a full disk, or a write refused after a listing was written)
+        #[cfg(test)]
+        if WRITE_FAILS.with(std::cell::Cell::take) {
+            return Err(OpError::new("failed", "the write failed (a test's)"));
+        }
         let mut text = serde_json::to_vec_pretty(f).map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
-        build_base::fsx::write_atomic(&self.file(), &text).map_err(|e| OpError::new("failed", e.to_string()))?;
         // (as recorded, a former URL kept: a builder from before the move, run again, still finds the repo added, and
         // a removed one stays removed for it too)
         // (and every default repo by its URL now as well, written out, not only through a former one)
         let recorded = self.defaults_recorded()?;
-        let mut added = recorded.clone();
-        for d in defaults() {
-            if !added.iter().any(|u| u == d.url) {
-                added.push(d.url.to_owned());
+        let new = defaults().into_iter().map(|d| d.url.to_owned()).filter(|u| !recorded.contains(u));
+        let (listed, removed): (Vec<_>, Vec<_>) =
+            new.partition(|u| f.sources.iter().any(|s| s.url == *u && s.path.is_none()));
+        if !removed.is_empty() {
+            self.record_defaults(&[&recorded[..], &removed].concat())?;
+        }
+        if let Err(e) = put(&self.file(), &text) {
+            if !removed.is_empty() {
+                // (put back as it was: a default the list does not have is added again by the next read)
+                let _ = self.record_defaults(&recorded);
             }
+            return Err(e);
         }
-        if added == recorded {
-            return Ok(());
+        if !listed.is_empty() {
+            // (the change is made, whether or not this is: one in the list is not added again, and the next write
+            // records it)
+            let _ = self.record_defaults(&[recorded, removed, listed].concat());
         }
-        let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added })
+        Ok(())
+    }
+
+    /// `defaults.json` written, `added` its URLs.
+    fn record_defaults(&self, added: &[String]) -> Result<(), OpError> {
+        #[cfg(test)]
+        if DEFAULTS_WRITE_FAILS.with(std::cell::Cell::take) {
+            return Err(OpError::new("failed", "the defaults write failed (a test's)"));
+        }
+        let mut text = serde_json::to_vec_pretty(&DefaultsFile { v: 1, added: added.to_vec() })
             .map_err(|e| OpError::new("failed", e.to_string()))?;
         text.push(b'\n');
-        build_base::fsx::write_atomic(&self.defaults_file(), &text).map_err(|e| OpError::new("failed", e.to_string()))
+        put(&self.defaults_file(), &text)
     }
 
     /// A source's last listing (an empty one when it has none).
     #[must_use]
     pub fn listing(&self, s: &Source) -> Listing {
-        let read = |dir: PathBuf| -> Option<Listing> {
-            std::fs::read(dir.join(LISTING)).ok().and_then(|b| serde_json::from_slice(&b).ok())
+        let read = |file: PathBuf| -> Option<Listing> {
+            std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok())
         };
-        let mut l = read(self.dir_of(s))
+        let of = |s: &Source| read(self.staged(s)).or_else(|| read(self.dir_of(s).join(LISTING)));
+        let mut l = of(s)
             .or_else(|| {
                 // (a default repo that moved, its listing not carried to its new folder yet (a drive without hard links):
                 // the one last verified at a former URL, until its new address answers)
@@ -894,7 +962,12 @@ impl Place {
                     return None;
                 }
                 let d = defaults().into_iter().find(|d| d.url == s.url)?;
-                d.former.iter().find_map(|former| read(self.dir_of(&Source { url: (*former).to_owned(), ..s.clone() })))
+                // (by its entry there while the list has it: one published and not renamed yet is named by that)
+                let listed = self.read_file().map(|f| f.sources).unwrap_or_default();
+                d.former.iter().find_map(|former| {
+                    let at = listed.iter().find(|x| x.url == *former && x.path.is_none()).cloned();
+                    of(&at.unwrap_or_else(|| Source { url: (*former).to_owned(), ..s.clone() }))
+                })
             })
             .unwrap_or_default();
         // (a single git mod's listing fetched before a tag named as another version than its mod.toml was left out:
@@ -912,14 +985,255 @@ impl Place {
     /// Whether the source has a listing of its own (one fetched by this builder's format).
     #[must_use]
     pub fn has_listing(&self, s: &Source) -> bool {
-        self.dir_of(s).join(LISTING).is_file()
+        self.listing_file(s).is_file()
     }
 
-    /// A source's listing written.
+    /// The file a source's listing is in: the one published with its entry as it is, else `listing-2.json`.
+    fn listing_file(&self, s: &Source) -> PathBuf {
+        let staged = self.staged(s);
+        if staged.is_file() { staged } else { self.dir_of(s).join(LISTING) }
+    }
+
+    /// Where a listing waits for its source's entry: a name made of what the entry says of a fetch (its key,
+    /// `follow_branch`, name and time), so it is read with that entry only, never with the one before it.
+    fn staged(&self, s: &Source) -> PathBuf {
+        let of = serde_json::to_vec(&(&s.key, s.follow_branch, &s.name, &s.fetched)).unwrap_or_default();
+        self.dir_of(s).join(format!("{STAGED}{}{JSON}", &mods_stamp::hex(&mods_stamp::sha256(&of))[..16]))
+    }
+
+    /// A listing written for `s`, its source's entry to be, whose time is not the one it has now ([`now_after`]):
+    /// nothing reads it until [`Self::publish`] writes the entry.
+    pub fn stage_listing(&self, s: &Source, l: &Listing) -> Result<(), OpError> {
+        let settled = self.dir_of(s).join(LISTING);
+        if settled.is_dir() {
+            return Err(OpError::new("failed", format!("{}: a folder is in its place", settled.display())));
+        }
+        put(&self.staged(s), &serde_json::to_vec(l).map_err(|e| OpError::new("failed", e.to_string()))?)
+    }
+
+    /// The sources written with `s`, one of them, its listing written before ([`Self::stage_listing`]). The write of
+    /// `sources.json` publishes both: a program stopped before it leaves the entry and the listing there were, one
+    /// stopped after it the new ones. Only then is the listing given its own name, `listing-2.json`, over the one
+    /// before (read by the staged name until it can be), and any that was never published deleted.
+    pub fn publish(&self, f: &SourcesFile, s: &Source) -> Result<(), OpError> {
+        let staged = self.staged(s);
+        if let Err(e) = self.write(f) {
+            if !gone() {
+                let _ = std::fs::remove_file(staged);
+            }
+            return Err(e);
+        }
+        let dir = self.dir_of(s);
+        if !gone() {
+            let _ = build_base::fsx::rename(&staged, &dir.join(LISTING));
+        }
+        for left in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = left.file_name();
+            let is_staged = name.to_str().is_some_and(|n| n != LISTING && n.starts_with(STAGED) && n.ends_with(JSON));
+            if is_staged && left.path() != staged && !gone() {
+                let _ = std::fs::remove_file(left.path());
+            }
+        }
+        Ok(())
+    }
+
+    /// A source's `listing-2.json` written, as by a builder that publishes nothing with it.
+    #[cfg(test)]
     pub fn write_listing(&self, s: &Source, l: &Listing) -> Result<(), OpError> {
-        let text = serde_json::to_vec(l).map_err(|e| OpError::new("failed", e.to_string()))?;
-        build_base::fsx::write_atomic(&self.dir_of(s).join(LISTING), &text)
-            .map_err(|e| OpError::new("failed", e.to_string()))
+        put(&self.dir_of(s).join(LISTING), &serde_json::to_vec(l).unwrap())
+    }
+
+    /// The lock between processes for a change to `sources.json` or a listing: take it, read the list again, change
+    /// it, write it, drop it. Never held across a download. Waits up to [`LOCK_WAIT`] for another change, then
+    /// `busy`.
+    ///
+    /// It is an operating-system advisory lock on the lock file (`std::fs::File::try_lock`), as the profile's edit
+    /// lock is: freed when the guard is dropped or the process ends however it ends, so a crashed change never keeps
+    /// the next one out. Windows and Linux both have it; on Windows a second handle of the same file sees it held.
+    pub fn lock(&self) -> Result<SourcesLock, OpError> {
+        self.lock_within(LOCK_WAIT)
+    }
+
+    /// [`Self::lock`], waiting at most `wait` for another change.
+    fn lock_within(&self, wait: std::time::Duration) -> Result<SourcesLock, OpError> {
+        use std::fs::{OpenOptions, TryLockError};
+        use std::time::{Duration, Instant};
+
+        std::fs::create_dir_all(&self.root)
+            .map_err(|e| OpError::new("failed", format!("{}: {e}", self.root.display())))?;
+        let path = self.root.join(LOCK);
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(&path)
+            .map_err(|e| OpError::new("failed", format!("{}: {e}", path.display())))?;
+        let deadline = Instant::now() + wait;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(SourcesLock { file }),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(OpError::new(
+                        "busy",
+                        format!("{}: another change to the sources is going on", path.display()),
+                    ));
+                }
+                Err(TryLockError::Error(e)) => {
+                    return Err(OpError::new("failed", format!("{}: {e}", path.display())));
+                }
+            }
+        }
+    }
+
+    /// [`Self::lock`] for a read-only op (a list, a search): a shared lock when it can be taken (many reads at once,
+    /// kept out only by a change), and `None` when the lock file can't be made or opened or the system does not lock
+    /// files (a read-only cache, a filesystem without locks), so the read goes on as it did before the lock existed.
+    /// Another change going on is still waited for, then refused as `busy`; a change still fails whenever the lock
+    /// does.
+    pub fn lock_for_read(&self) -> Result<Option<SourcesLock>, OpError> {
+        self.lock_for_read_within(LOCK_WAIT)
+    }
+
+    /// [`Self::lock_for_read`], waiting at most `wait` for another change.
+    fn lock_for_read_within(&self, wait: std::time::Duration) -> Result<Option<SourcesLock>, OpError> {
+        use std::fs::{OpenOptions, TryLockError};
+        use std::time::{Duration, Instant};
+
+        let path = self.root.join(LOCK);
+        // (a folder not there yet is made, as a change's lock makes it; one that can't be -- a read-only cache -- is
+        // no reason to fail a read)
+        let _ = std::fs::create_dir_all(&self.root);
+        let Ok(file) = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(&path) else {
+            // (no lock file to make or open: the read goes on without it)
+            return Ok(None);
+        };
+        let deadline = Instant::now() + wait;
+        loop {
+            // (shared: many reads at once, each of them kept out by a change's exclusive lock)
+            match file.try_lock_shared() {
+                Ok(()) => return Ok(Some(SourcesLock { file })),
+                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(TryLockError::WouldBlock) => {
+                    return Err(OpError::new(
+                        "busy",
+                        format!("{}: another change to the sources is going on", path.display()),
+                    ));
+                }
+                // (a system that can't lock it: the read goes on without it)
+                Err(TryLockError::Error(_)) => return Ok(None),
+            }
+        }
+    }
+}
+
+/// A file of the sources' folder written whole.
+fn put(path: &Path, bytes: &[u8]) -> Result<(), OpError> {
+    if gone() {
+        return Err(OpError::new("failed", "the program was stopped (a test's)"));
+    }
+    build_base::fsx::write_atomic(path, bytes).map_err(|e| OpError::new("failed", e.to_string()))
+}
+
+/// Whether a test stopped the program here ([`stop_after`]). Asked before each change to the sources' folder.
+fn gone() -> bool {
+    #[cfg(test)]
+    return STOP.with(|s| match s.get() {
+        Some((0, _)) => {
+            s.set(Some((0, true)));
+            true
+        }
+        Some((n, kept)) => {
+            s.set(Some((n - 1, kept)));
+            false
+        }
+        None => false,
+    });
+    #[cfg(not(test))]
+    false
+}
+
+/// From now on this test thread's changes to the sources' folder stop after `changes` more, as when the program is
+/// killed there: none after it is made, a clean-up neither. `None`: they go on again. Says whether the stop before
+/// this kept one from being made.
+#[cfg(test)]
+pub(crate) fn stop_after(changes: Option<usize>) -> bool {
+    STOP.with(|s| s.replace(changes.map(|n| (n, false)))).is_some_and(|(_, kept)| kept)
+}
+
+/// Holds this test thread's clock at `secs` since 1970, so what it does is all of one second. `None`: it runs again.
+#[cfg(test)]
+pub(crate) fn hold_clock(secs: Option<u64>) {
+    HELD_CLOCK.with(|c| c.set(secs));
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The changes left before the program is gone, and whether one was kept from being made since ([`stop_after`]).
+    static STOP: std::cell::Cell<Option<(usize, bool)>> = const { std::cell::Cell::new(None) };
+
+    /// The second this test thread's clock is held at ([`hold_clock`]).
+    static HELD_CLOCK: std::cell::Cell<Option<u64>> = const { std::cell::Cell::new(None) };
+
+    /// Makes the next [`Place::write`] on this test thread fail: a test's stand-in for a full disk, or a write refused
+    /// after a listing was written.
+    static WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+
+    /// Makes the next write of the defaults in [`Place::write`] on this test thread fail: a disk that takes the list
+    /// but not the defaults beside it.
+    static DEFAULTS_WRITE_FAILS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Makes the next [`Place::write`] on this test thread fail.
+#[cfg(test)]
+pub(crate) fn fail_next_write() {
+    WRITE_FAILS.with(|f| f.set(true));
+}
+
+/// Makes the next write of the defaults in [`Place::write`] on this test thread fail.
+#[cfg(test)]
+pub(crate) fn fail_next_defaults_write() {
+    DEFAULTS_WRITE_FAILS.with(|f| f.set(true));
+}
+
+/// The sources' lock, held until dropped (the operating system frees it then, or when the process ends).
+#[derive(Debug)]
+pub struct SourcesLock {
+    file: std::fs::File,
+}
+
+impl SourcesLock {
+    /// The next refresh's or add's number, under a change's lock ([`Place::lock`]): greater than every one given
+    /// before, by any program on this cache, and than `last`, the source's listing's. So of two of them the one that
+    /// started later is known whatever the clock says, and a source removed and added again goes on from there.
+    ///
+    /// The last one given is the lock file's text. One that cannot be read as a number (none given yet, or a write a
+    /// crash cut short) counts as 0: `last` alone then keeps the next above what is published.
+    pub fn number(&self, last: u64) -> Result<u64, OpError> {
+        use std::io::{Read as _, Seek as _, Write as _};
+
+        let mut file = &self.file;
+        let mut given = Vec::new();
+        if gone() {
+            return Err(OpError::new("failed", "the program was stopped (a test's)"));
+        }
+        let mut write = || {
+            file.rewind()?;
+            file.take(32).read_to_end(&mut given)?;
+            let given = std::str::from_utf8(&given).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0u64);
+            let number = given.max(last).saturating_add(1);
+            let text = format!("{number}\n");
+            file.rewind()?;
+            file.write_all(text.as_bytes())?;
+            file.set_len(text.len() as u64)?;
+            Ok(number)
+        };
+        write().map_err(|e: std::io::Error| OpError::new("failed", format!("{LOCK}: {e}")))
     }
 }
 
@@ -933,7 +1247,7 @@ fn put_new(dir: &Path, bytes: &[u8]) {
 /// [`put_new`], its link made by `link`, which must refuse a name taken.
 fn put_new_with(dir: &Path, bytes: &[u8], link: impl Fn(&Path, &Path) -> std::io::Result<()>) {
     let to = dir.join(LISTING);
-    if to.exists() || std::fs::create_dir_all(dir).is_err() {
+    if to.exists() || gone() || std::fs::create_dir_all(dir).is_err() {
         return;
     }
     let tmp = build_base::fsx::temporary(&to);
@@ -946,8 +1260,24 @@ fn put_new_with(dir: &Path, bytes: &[u8], link: impl Fn(&Path, &Path) -> std::io
 /// Now, as RFC 3339 in UTC (`2026-11-24T10:00:00Z`).
 #[must_use]
 pub fn now() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-    rfc3339(secs)
+    now_after(None)
+}
+
+/// [`now`], or a second later when that is `last`: a source fetched twice in a second has a time of its own for each.
+#[must_use]
+pub fn now_after(last: Option<&str>) -> String {
+    let secs = seconds();
+    let now = rfc3339(secs);
+    if last == Some(now.as_str()) { rfc3339(secs + 1) } else { now }
+}
+
+/// Seconds since 1970.
+fn seconds() -> u64 {
+    #[cfg(test)]
+    if let Some(held) = HELD_CLOCK.with(std::cell::Cell::get) {
+        return held;
+    }
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
 /// Seconds since 1970 as RFC 3339 in UTC.
@@ -983,9 +1313,32 @@ pub struct Offered {
 /// Every mod the sources offer, each once (the player's order decides; the clash is kept), in the sources' order.
 #[must_use]
 pub fn offered(place: &Place, sources: &[Source]) -> Vec<Offered> {
+    offers(place, sources, None)
+}
+
+/// [`offered`], and a revision of the sources and the listings read for them: each source's spec, key and
+/// `follow_branch`, and its listing, then `extra` (what else the caller's result depends on: a search's beta
+/// preferences and what loads here). It changes whenever one of them does, so a caller reading `search` page by page
+/// can tell that two pages are of different lists. One read of each listing names both.
+#[must_use]
+pub fn offered_with_revision(place: &Place, sources: &[Source], extra: &[u8]) -> (Vec<Offered>, String) {
+    let mut text = Vec::new();
+    let out = offers(place, sources, Some(&mut text));
+    text.extend_from_slice(extra);
+    (out, mods_stamp::hex(&mods_stamp::sha256(&text)))
+}
+
+/// [`offered`]'s walk: each listing read once, its part of the revision written when one is asked for.
+fn offers(place: &Place, sources: &[Source], mut revision: Option<&mut Vec<u8>>) -> Vec<Offered> {
     let mut out: Vec<Offered> = Vec::new();
     for s in sources {
-        for m in place.listing(s).mods {
+        let mut listing = place.listing(s);
+        // (which refresh fetched it is not what it offers: the same list fetched again is the same revision)
+        listing.refresh = 0;
+        if let Some(text) = revision.as_deref_mut() {
+            revision_part(text, s, &listing);
+        }
+        for m in listing.mods {
             match out.iter_mut().find(|o| o.m.id == m.id) {
                 Some(o) => o.clash.push(s.spec()),
                 None => out.push(Offered { source: s.clone(), m, clash: Vec::new() }),
@@ -993,6 +1346,21 @@ pub fn offered(place: &Place, sources: &[Source]) -> Vec<Offered> {
         }
     }
     out
+}
+
+/// One source's part of [`offered_with_revision`]'s revision: what search reads it by, and its listing.
+fn revision_part(text: &mut Vec<u8>, s: &Source, listing: &Listing) {
+    text.extend_from_slice(s.spec().as_bytes());
+    text.push(b'\n');
+    // (a default repo's key is the built-in one, whatever the file says: the key a refresh compares)
+    let key = built_in_key(&s.url, s.path.as_deref()).or_else(|| s.key.clone());
+    text.extend_from_slice(key.as_deref().unwrap_or("").as_bytes());
+    text.push(b'\n');
+    text.push(u8::from(s.follow_branch));
+    // (each listing hashed as it is read, its digest kept: a search over many sources holds 32 bytes for each, not
+    // every listing's text again)
+    text.extend_from_slice(&mods_stamp::sha256(&serde_json::to_vec(listing).unwrap_or_default()));
+    text.push(b'\n');
 }
 
 #[cfg(test)]
@@ -1045,6 +1413,334 @@ mod tests {
         assert_eq!(std::fs::read(other.join(LISTING)).unwrap(), b"theirs");
         let left: Vec<_> = std::fs::read_dir(&other).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left, [std::ffi::OsString::from(LISTING)], "no temporary file left");
+    }
+
+    #[test]
+    fn a_moved_listing_is_carried_only_while_the_sources_lock_can_be_taken() {
+        let dir = crate::testing::Scratch::new("sources-moved-lock");
+        let place = Place::new(dir.path());
+        let (old, new) = ("https://h.example/o/mods.git", "https://h.example/o/index.git");
+        const FORMER: &[&str] = &["https://h.example/o/mods.git"];
+        set_test_defaults(vec![repo::DefaultRepo { url: new, name: "Default", key: "k", former: FORMER }]);
+        let s = Source {
+            url: old.into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "Default".into(),
+            key: Some("k".into()),
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        place.write(&SourcesFile { v: 1, sources: vec![s.clone()] }).unwrap();
+        place.write_listing(&s, &Listing::default()).unwrap();
+        let moved = Source { url: new.into(), ..s.clone() };
+        assert!(!place.has_listing(&moved), "nothing at the new address yet");
+        // (another change holds the lock, as it might while it removes the source: the read carries nothing, so it
+        // never recreates the folder that change removed)
+        let held = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(place.root.join(LOCK))
+            .unwrap();
+        held.try_lock().unwrap();
+        place.read().unwrap();
+        assert!(!place.has_listing(&moved), "not carried while another holds the lock");
+        drop(held);
+        // (the lock free: carried, as before)
+        place.read().unwrap();
+        assert!(place.has_listing(&moved), "carried once the lock is free");
+    }
+
+    #[test]
+    fn a_list_is_not_written_when_the_defaults_before_it_are_not() {
+        let dir = crate::testing::Scratch::new("sources-defaults-fail");
+        let place = Place::new(dir.path());
+        set_test_defaults(vec![repo::DefaultRepo {
+            url: "https://h.example/o/index.git",
+            name: "Default",
+            key: "k",
+            former: &[],
+        }]);
+        let s = Source {
+            url: "https://h.example/o/r.git".into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "R".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        std::fs::create_dir_all(&place.root).unwrap();
+        std::fs::write(place.file(), serde_json::to_vec_pretty(&SourcesFile { v: 1, sources: vec![s] }).unwrap())
+            .unwrap();
+        let bytes = std::fs::read(place.file()).unwrap();
+        // (the defaults it would record cannot be written: the list is not written either, or the next read would add
+        // a removed one again)
+        fail_next_defaults_write();
+        let e = place.write(&SourcesFile { v: 1, sources: Vec::new() }).unwrap_err();
+        assert_eq!(e.code, "failed");
+        assert_eq!(std::fs::read(place.file()).unwrap(), bytes, "the list is not written when the defaults cannot be");
+    }
+
+    #[test]
+    fn a_list_is_written_when_the_defaults_after_it_are_not() {
+        let dir = crate::testing::Scratch::new("sources-defaults-after-fail");
+        let place = Place::new(dir.path());
+        let url = "https://h.example/o/index.git";
+        set_test_defaults(vec![repo::DefaultRepo { url, name: "Default", key: "k", former: &[] }]);
+        std::fs::create_dir_all(&place.root).unwrap();
+        let f = place.read().unwrap();
+        fail_next_defaults_write();
+        place.write(&f).expect("the change is made: the list has the repo");
+        assert_eq!(place.read_file().unwrap().sources.len(), 1);
+        assert_eq!(place.defaults_recorded().unwrap(), Vec::<String>::new(), "the write after the list failed");
+        // (the next write records it)
+        place.write(&f).unwrap();
+        assert_eq!(place.defaults_recorded().unwrap(), [url]);
+    }
+
+    #[test]
+    fn the_defaults_are_put_back_when_the_list_after_them_is_not_written() {
+        let dir = crate::testing::Scratch::new("sources-list-fail");
+        let place = Place::new(dir.path());
+        set_test_defaults(vec![repo::DefaultRepo {
+            url: "https://h.example/o/index.git",
+            name: "Default",
+            key: "k",
+            former: &[],
+        }]);
+        std::fs::create_dir_all(&place.root).unwrap();
+        // (the list's file cannot be written -- a folder where it should be -- once the defaults were)
+        std::fs::create_dir_all(place.file()).unwrap();
+        let e = place.write(&SourcesFile { v: 1, sources: Vec::new() }).unwrap_err();
+        assert_eq!(e.code, "failed");
+        assert_eq!(place.defaults_recorded().unwrap(), Vec::<String>::new(), "the defaults are put back as they were");
+    }
+
+    #[test]
+    fn a_moved_listing_is_carried_under_a_read_lock_the_caller_holds() {
+        let dir = crate::testing::Scratch::new("sources-moved-read-lock");
+        let place = Place::new(dir.path());
+        let (old, new) = ("https://h.example/o/mods.git", "https://h.example/o/index.git");
+        const FORMER: &[&str] = &["https://h.example/o/mods.git"];
+        set_test_defaults(vec![repo::DefaultRepo { url: new, name: "Default", key: "k", former: FORMER }]);
+        let s = Source {
+            url: old.into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "Default".into(),
+            key: Some("k".into()),
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        place.write(&SourcesFile { v: 1, sources: vec![s.clone()] }).unwrap();
+        place.write_listing(&s, &Listing::default()).unwrap();
+        let moved = Source { url: new.into(), ..s };
+        // (the caller holds a read lock: a read is shared, so the carry's own takes it too, and the listing comes)
+        let held = place.lock_for_read().unwrap();
+        assert!(held.is_some());
+        place.read().unwrap();
+        assert!(place.has_listing(&moved), "carried under a read lock the caller holds");
+    }
+
+    #[test]
+    fn a_moved_listing_is_not_carried_into_a_source_removed_meanwhile() {
+        let dir = crate::testing::Scratch::new("sources-moved-removed");
+        let place = Place::new(dir.path());
+        let (old, new) = ("https://h.example/o/mods.git", "https://h.example/o/index.git");
+        let at_old = Source {
+            url: old.into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "Default".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let at_new = Source { url: new.into(), ..at_old.clone() };
+        let from = place.dir_of(&at_old);
+        std::fs::create_dir_all(&from).unwrap();
+        std::fs::write(from.join(LISTING), b"{}").unwrap();
+        // (the source was removed while the read carrying its listing was going on: the list under the lock has none)
+        place.write(&SourcesFile { v: 1, sources: Vec::new() }).unwrap();
+        place.carry_listing(&from.join(LISTING), &place.dir_of(&at_new));
+        assert!(!place.has_listing(&at_new), "nothing is carried into a removed source's folder");
+    }
+
+    #[test]
+    fn a_published_listing_is_read_by_its_staged_name_until_it_has_its_own() {
+        let dir = crate::testing::Scratch::new("sources-published");
+        let place = Place::new(dir.path());
+        let s = Source {
+            url: "https://h.example/o/r.git".into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "R".into(),
+            key: None,
+            follow_branch: false,
+            fetched: Some(now()),
+            error: None,
+        };
+        let listing = |content: &str| Listing { content: Some(content.into()), ..Listing::default() };
+        let names = || {
+            let mut n: Vec<_> = std::fs::read_dir(place.dir_of(&s)).unwrap().flatten().map(|e| e.file_name()).collect();
+            n.sort();
+            n
+        };
+        place.write_listing(&s, &listing("before")).unwrap();
+        // (staged for the entry to be, one second on: not read with the entry as it is)
+        let next = Source { fetched: Some(now_after(s.fetched.as_deref())), ..s.clone() };
+        assert_ne!(next.fetched, s.fetched);
+        place.stage_listing(&next, &listing("next")).unwrap();
+        assert_eq!(place.listing(&s).content.as_deref(), Some("before"));
+        // (the entry written, the rename not done, whether the program stopped or Windows refused it: read)
+        place.write(&SourcesFile { v: 1, sources: vec![next.clone()] }).unwrap();
+        assert_eq!(place.listing(&next).content.as_deref(), Some("next"));
+        assert!(place.has_listing(&next));
+        assert_eq!(names().len(), 2);
+        // (the entry's error changed since: still its listing)
+        let failed = Source { error: Some("network: later".into()), ..next.clone() };
+        assert_eq!(place.listing(&failed).content.as_deref(), Some("next"));
+        // (the next publication leaves its own alone, under the listing's name)
+        let last = Source { fetched: Some("2026-01-01T00:00:00Z".into()), ..next };
+        place.stage_listing(&last, &listing("last")).unwrap();
+        place.publish(&SourcesFile { v: 1, sources: vec![last.clone()] }, &last).unwrap();
+        assert_eq!(place.listing(&last).content.as_deref(), Some("last"));
+        assert_eq!(names(), [std::ffi::OsString::from(LISTING)]);
+    }
+
+    #[test]
+    fn a_moved_source_s_listing_published_and_not_renamed_is_read_before_it_is_carried() {
+        let dir = crate::testing::Scratch::new("sources-moved-staged");
+        let place = Place::new(dir.path());
+        let (old, new) = ("https://h.example/o/mods.git", "https://h.example/o/index.git");
+        const FORMER: &[&str] = &["https://h.example/o/mods.git"];
+        set_test_defaults(vec![repo::DefaultRepo { url: new, name: "Default", key: "k", former: FORMER }]);
+        let s = Source {
+            url: old.into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "Default".into(),
+            key: Some("k".into()),
+            follow_branch: false,
+            fetched: Some("2026-01-01T00:00:00Z".into()),
+            error: None,
+        };
+        let listing = |content: &str| Listing { content: Some(content.into()), ..Listing::default() };
+        // (at its former URL, a listing published over another by the write of its entry, the rename not done)
+        place.write_listing(&s, &listing("before")).unwrap();
+        let next = Source { fetched: Some("2026-01-01T00:00:01Z".into()), ..s };
+        place.stage_listing(&next, &listing("next")).unwrap();
+        place.write(&SourcesFile { v: 1, sources: vec![next] }).unwrap();
+        // (a change holds the lock, so the read carries nothing to the new folder)
+        let held = place.lock().unwrap();
+        let moved = place.read().unwrap().sources.remove(0);
+        assert_eq!(moved.url, new);
+        assert!(!place.has_listing(&moved), "not carried");
+        assert_eq!(place.listing(&moved).content.as_deref(), Some("next"), "the one published last");
+        drop(held);
+        let moved = place.read().unwrap().sources.remove(0);
+        assert!(place.has_listing(&moved), "carried");
+        assert_eq!(place.listing(&moved).content.as_deref(), Some("next"));
+    }
+
+    #[test]
+    fn a_revision_names_each_listing_by_its_digest() {
+        let dir = crate::testing::Scratch::new("sources-revision-digest");
+        let place = Place::new(dir.path());
+        let s = Source {
+            url: "https://h.example/o/r.git".into(),
+            path: None,
+            kind: Kind::Repo,
+            name: "R".into(),
+            key: None,
+            follow_branch: false,
+            fetched: None,
+            error: None,
+        };
+        let revision = || offered_with_revision(&place, std::slice::from_ref(&s), b"").1;
+        place.write_listing(&s, &Listing::default()).unwrap();
+        let first = revision();
+        // (the same listing, read again, is the same revision)
+        place.write_listing(&s, &Listing::default()).unwrap();
+        assert_eq!(revision(), first, "the same listing, the same revision");
+        // (a changed listing is another revision)
+        let changed = Listing { content: Some("a new release".into()), ..Listing::default() };
+        place.write_listing(&s, &changed).unwrap();
+        let second = revision();
+        assert_ne!(second, first, "a changed listing is another revision");
+        // (hashed as the listing, not the file's text: the same listing written with another layout is the same)
+        std::fs::write(place.dir_of(&s).join(LISTING), serde_json::to_vec_pretty(&changed).unwrap()).unwrap();
+        assert_eq!(revision(), second, "a listing's layout is not part of the revision");
+    }
+
+    #[test]
+    fn one_change_to_the_sources_at_a_time_and_the_lock_is_freed() {
+        let dir = crate::testing::Scratch::new("sources-lock");
+        let place = Place::new(dir.path());
+        let held = place.lock().unwrap();
+        // (a second taker, a separate hold on the same lock file, is kept out while the first holds it)
+        let busy = place.lock_within(std::time::Duration::from_millis(30)).unwrap_err();
+        assert_eq!(busy.code, "busy", "{}", busy.text);
+        drop(held);
+        // (freed when the first is dropped: the next taker gets it, and the lock file is left in place)
+        drop(place.lock().unwrap());
+        assert!(place.root.join(LOCK).is_file());
+    }
+
+    #[test]
+    fn a_refreshs_number_is_above_every_one_before_it() {
+        let dir = crate::testing::Scratch::new("sources-number");
+        let place = Place::new(dir.path());
+        assert_eq!(place.lock().unwrap().number(0).unwrap(), 1, "the first, in a lock file just made");
+        // (kept between two locks, and above the source's own)
+        assert_eq!(place.lock().unwrap().number(0).unwrap(), 2);
+        assert_eq!(place.lock().unwrap().number(41).unwrap(), 42);
+        assert_eq!(place.lock().unwrap().number(7).unwrap(), 43);
+        // (a lock file emptied or cut short, or no number's: above the source's own still)
+        for text in ["", "4x", "not a number, and longer than one is written over"] {
+            std::fs::write(place.root.join(LOCK), text).unwrap();
+            assert_eq!(place.lock().unwrap().number(43).unwrap(), 44, "{text:?}");
+            assert_eq!(place.lock().unwrap().number(0).unwrap(), 45, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_read_takes_the_lock_when_it_can_and_goes_on_without_one_it_cannot() {
+        let dir = crate::testing::Scratch::new("sources-read-lock");
+        let place = Place::new(dir.path());
+        assert!(place.lock_for_read().unwrap().is_some(), "a lock it can take");
+        // (a lock file that can't be made -- here under a file -- is no reason to fail a read: it goes on without one)
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(Place::new(&file).lock_for_read().unwrap().is_none());
+        // (a change going on is still waited for, then refused, as a change's own wait is)
+        let held = place.lock().unwrap();
+        let busy = place.lock_for_read_within(std::time::Duration::from_millis(30)).unwrap_err();
+        assert_eq!(busy.code, "busy", "{}", busy.text);
+        drop(held);
+    }
+
+    #[test]
+    fn a_read_lock_is_shared_so_two_reads_go_at_once_and_a_change_waits() {
+        let dir = crate::testing::Scratch::new("sources-read-shared");
+        let place = Place::new(dir.path());
+        let a = place.lock_for_read().unwrap();
+        assert!(a.is_some());
+        // (two reads at once: what they take is shared)
+        let b = place.lock_for_read_within(std::time::Duration::from_millis(30));
+        assert!(matches!(b, Ok(Some(_))), "a second read shares the lock: {b:?}");
+        // (a change takes it alone: kept out while either read holds it)
+        let busy = place.lock_within(std::time::Duration::from_millis(30)).unwrap_err();
+        assert_eq!(busy.code, "busy", "{}", busy.text);
+        drop((a, b));
+        drop(place.lock().unwrap());
     }
 
     #[test]

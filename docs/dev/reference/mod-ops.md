@@ -65,12 +65,25 @@ again with `accept_key`. The repo format is in the modding spec's chapter 15.
 
 | Op | Args | Result | Game |
 |---|---|---|---|
-| `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`*, *`unsafe`* (bool: unsafe-tier mods too), *`fits`* (bool: only mods with a release that loads here; one that names no API minor, as a content-only mod's, counts) | `{total, page, mods: [Summary]}` | yes |
+| `search` | *`text`*, *`tags`* (all of them), *`sort`* (`"relevance"`, `"name"`, `"updated"`), *`page`* (from 0), *`per_page`* (≤ 100), *`source`*, *`unsafe`* (bool: unsafe-tier mods too), *`fits`* (bool: only mods with a release that loads here; one that names no API minor, as a content-only mod's, counts) | `{total, page, revision, mods: [Summary]}` | yes |
 | `tags` | *`source`* | `{tags: [{name, mods}], categories: [{name, mods}]}` | yes |
 | `details` | `id`, *`source`* | `Details` | yes |
 | `installed` | *`profile`* | `{format: 1, game, mods: [...]}`, every mod the profile's next start sees as the game's loader reads it (its manifest, state, trust, warning, build), each with its entry's `sha256`, `source`, `pinned` (the version it is pinned at, or null), `update` (the newest release of the mod's source that loads here and is newer, `{version, sha256, size, prerelease}`, or null; a pinned mod: null), `held` (a newer one that does not load, as `Summary`'s) and `beta`: `docs/modding/tools.md`, "What the game will do" | yes |
 | `check_updates` | *`refresh`* (bool) | `[{id, from, to: {version, sha256}, source}]` | yes |
 | `resolve` | `mods`: `[{id, version?}]` | `{order: [id], missing: [{id, needs, range}], conflicts: [{a, b, why}], api: [{id, wants}]}`: the load order and what keeps a set from loading (the loader's own rules) | yes |
+
+`search`'s `revision` names the list a page was read from: a hash of each source's spec, key, `follow_branch` and
+listing, and of the player's beta preferences and of what loads here (its Longshot, nightly number, API, game build and
+features). It changes when one of those does (a source added, removed, moved, re-keyed or switched, a listing refreshed,
+a beta asked or dropped, a new Longshot, nightly or game build), and is the same for the same state, so a caller reading
+page by page can tell that two pages are of different lists. Each page is read whole, under the sources' lock when it
+can be taken (a read-only cache goes on without it, and a source never fetched stays so there). A program that changes
+`sources.json` or a listing -- the Longshot Launcher included -- takes `<cache>/mods/sources.lock` first, or its change
+can be written over, and leaves that file's text as it is: the last number given to a refresh or an add, by which the
+one that started later on a source is kept. A source's listing is `<cache>/mods/sources/<id>/listing-2.json`, but a
+`listing-2.<hash>.json` beside it is the newer one while it matches the source's entry (it was published, and not
+renamed yet), so a program that changes a listing takes it into account. An older builder does not read that name: if
+the rename didn't happen, it reads the previous listing until the next refresh.
 
 `Summary`: `{id, name, summary, description, source_code, tags, categories, icon, source, from_repo, latest: {version, api, sha256, size, prerelease}, held, beta, installed,
 clash, risk, unsafe, replaces_game_files, fits, licence}`. `latest` is the release an install takes: the newest that
@@ -311,6 +324,6 @@ Mods' own network is the builder's engine on a channel of its own ([the network 
 | `key_changed` | A repo whose key changed; not used until accepted |
 | `network` | A fetch failed |
 | `cancelled` | Cancelled by `cancel` |
-| `busy` | Too many requests pending (the builder's), the profile's edit lock held, or a mod changed while an op wrote another of its id: try again |
+| `busy` | Too many requests pending (the builder's), the profile's edit lock or the sources' lock held, a source's key or `follow_branch` changed while a `source_add` of it ran, or a mod changed while an op wrote another of its id: try again |
 | `mod_tooling_missing` | The op is not built in this builder |
 | `failed` | Anything else, with its text |
