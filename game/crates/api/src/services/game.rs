@@ -1061,7 +1061,7 @@ impl PlayerApi for Services {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     // (flag reads keep no callback, make no promise and charge no heap)
     use crate::call::Unasked;
@@ -1161,7 +1161,7 @@ mod tests {
     }
 
     /// Heard of nothing: the map events' dispatch is what is looked at.
-    struct Deaf;
+    pub(in crate::services) struct Deaf;
 
     impl ScriptHost for Deaf {
         fn start(

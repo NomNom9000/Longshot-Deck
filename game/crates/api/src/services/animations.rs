@@ -50,12 +50,47 @@ pub(crate) struct Anims {
     rule_sets: Vec<RuleSet>,
     /// The names each mod has had kept (at most [`NAMES_PER_MOD`]).
     names: std::collections::BTreeMap<ModId, std::collections::BTreeSet<String>>,
+    /// The states read in each actor's slots, until the list removes it or is emptied (no longer watched).
+    seen: std::collections::HashMap<Handle, SeenStates>,
+}
+
+/// The states read in one actor's slots while its animation set was the one it has: the game found each of them, so it
+/// finds it again, whether or not a record of its graphs names it. No more of them than the set has: no slot keeps the
+/// name of a state the game did not find.
+#[derive(Default)]
+struct SeenStates {
+    /// The set they were read with, by its graphs ([`game_core::anim::graphs`]).
+    graphs: Vec<u64>,
+    names: std::collections::BTreeSet<String>,
+}
+
+impl SeenStates {
+    /// `name` read in a slot while the actor's set had `graphs`: with another set, what was read before is forgotten.
+    /// With no graph read there is no set to tell another from, so nothing is kept.
+    fn note(&mut self, name: &str, graphs: &[u64]) {
+        if self.graphs != graphs {
+            *self = Self { graphs: graphs.to_vec(), names: std::collections::BTreeSet::new() };
+        }
+        if !graphs.is_empty() && !self.names.contains(name) {
+            self.names.insert(name.to_owned());
+        }
+    }
+
+    /// Whether the state was read on the actor with the set it has now, of `graphs`.
+    fn has(&self, name: &str, graphs: &[u64]) -> bool {
+        self.graphs == graphs && self.names.contains(name)
+    }
 }
 
 impl Anims {
     /// Nothing held or ruled.
     pub(crate) fn is_empty(&self) -> bool {
         self.rates.is_empty() && self.rule_sets.is_empty()
+    }
+
+    /// The actors' list was emptied, telling of no actor removed: no handle of it comes back, so their states go.
+    pub(crate) fn list_emptied(&mut self) {
+        self.seen.clear();
     }
 }
 
@@ -117,7 +152,9 @@ impl Services {
         let main = cx.main()?;
         let Some(a) = Self::pose_actor(main, actor) else { return Ok(None) };
         let link = is_link(&a.type_name);
-        Ok(game_core::anim::slots(a.address).map(|slots| {
+        let slots = game_core::anim::slots(a.address);
+        self.anim_seen(actor, a.address, slots.as_deref().unwrap_or_default());
+        Ok(slots.map(|slots| {
             slots
                 .into_iter()
                 .map(|s| AnimationSlot {
@@ -128,6 +165,26 @@ impl Services {
                 })
                 .collect()
         }))
+    }
+
+    /// The states playing in the actor's slots remembered as its own ([`Anims::seen`]).
+    fn anim_seen(&self, actor: Handle, address: u64, slots: &[game_core::anim::SlotRead]) {
+        let mut playing = slots.iter().filter_map(|s| s.name.as_deref()).peekable();
+        if playing.peek().is_none() {
+            return;
+        }
+        let graphs = game_core::anim::graphs(address);
+        let mut s = self.actors.borrow_mut();
+        let seen = s.anims.seen.entry(actor).or_default();
+        for name in playing {
+            seen.note(name, &graphs);
+        }
+    }
+
+    /// Whether the state was read on the actor, with the set it has now.
+    fn anim_was_seen(&self, actor: Handle, address: u64, name: &str) -> bool {
+        let s = self.actors.borrow();
+        s.anims.seen.get(&actor).is_some_and(|seen| seen.has(name, &game_core::anim::graphs(address)))
     }
 
     pub(crate) fn anim_face_names(&self, cx: &mut CallCx<'_>, actor: Handle) -> ApiResult<Option<Vec<String>>> {
@@ -161,8 +218,12 @@ impl Services {
         let Some(a) = self.anim_actor(cx, actor)? else { return Ok(false) };
         Self::slot_there(a.address, slot)?;
         let main = cx.main()?;
+        // (the list misses the states no record names, the `Wait` of some characters: one the game played on this actor
+        // is taken too, playing now or read by `animation` before)
+        self.anim_seen(actor, a.address, &game_core::anim::slots(a.address).unwrap_or_default());
         if let Some(names) = game_core::anim::names(a.address)
             && !names.iter().any(|n| n == name)
+            && !self.anim_was_seen(actor, a.address, name)
         {
             return Err(ApiError::argument(format!(
                 "the actor's animation set has no state named {name:?} (it has {} of them: `faceNames` lists the face's)",
@@ -481,8 +542,9 @@ impl Services {
         Ok(self.live_end(self.anim_rules_drop(main, cx.mod_id)))
     }
 
-    /// The list removed the actor: every speed held on it ends.
+    /// The list removed the actor: every speed held on it ends, and its states are forgotten.
     pub(crate) fn anims_actor_gone(&self, main: &MainThread, actor: Handle) {
+        self.actors.borrow_mut().anims.seen.remove(&actor);
         let gone: Vec<(LiveKey, u64, u32)> = {
             let mut s = self.actors.borrow_mut();
             let mut gone = Vec::new();
@@ -567,5 +629,79 @@ impl Services {
                 .subscriptions(crate::bindings::EventId::ActorsAnimated as u16)
                 .iter()
                 .any(|(id, _)| self.holds_p(id, Permission::ActorsRead))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::services::game::tests::Deaf;
+
+    const SET: [u64; 2] = [0x100, 0x200];
+
+    /// A state counts for the set it was read with: another set forgets it, even the first one come back.
+    #[test]
+    fn the_states_read_are_forgotten_with_the_set() {
+        let mut seen = SeenStates::default();
+        seen.note("Wait", &SET[..1]);
+        seen.note("Talk", &SET[..1]);
+        assert!(seen.has("Wait", &SET[..1]) && seen.has("Talk", &SET[..1]));
+        assert!(!seen.has("Wait", &SET) && !seen.has("Wait", &SET[1..]), "not read with this set");
+        seen.note("Talk", &SET);
+        assert!(seen.has("Talk", &SET) && !seen.has("Wait", &SET), "read again with the new set, or not");
+        seen.note("Talk", &SET[..1]);
+        assert!(!seen.has("Wait", &SET[..1]), "the set it had, but another in between");
+    }
+
+    /// With no graph read there is no set: a state read then counts for none.
+    #[test]
+    fn a_state_read_with_no_graph_counts_for_no_set() {
+        let mut seen = SeenStates::default();
+        seen.note("Wait", &[]);
+        assert!(!seen.has("Wait", &SET) && !seen.has("Wait", &[]));
+    }
+
+    /// The list removed an actor: its states go, another's stay.
+    #[test]
+    fn the_states_read_go_with_their_actor() {
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let (gone, stays) = (Handle { ty: 0, id: 7, generation: 1 }, Handle { ty: 0, id: 8, generation: 1 });
+        for h in [gone, stays] {
+            s.actors.get_mut().anims.seen.entry(h).or_default().note("Wait", &SET);
+        }
+        s.anims_actor_gone(&main, gone);
+        let seen = &s.actors.get_mut().anims.seen;
+        assert!(!seen.contains_key(&gone) && seen[&stays].has("Wait", &SET));
+    }
+
+    /// The last mod that reads the actors stops: the list is emptied, with no actor told removed, and the states read on
+    /// its actors go with it.
+    #[test]
+    fn the_states_read_go_when_the_actors_are_no_longer_watched() {
+        host_sys::fake::reset();
+        game_core::locations::fake::reset();
+        // (the list is watched only where the actors' update was found, a function of the game's)
+        host_sys::fake::add_function(0x8400_0000, |_| host_sys::call::CallResult::default());
+        game_core::locations::fake::set(game_core::locations::Location::actors_update, 0x8400_0000);
+        let main = MainThread::for_tests();
+        let mut s = Services::for_tests(std::sync::Arc::new(crate::disk::MemDisk::new()));
+        let id = ModId::new("local/reader");
+        let m = crate::manifest::parse(
+            br#"{"id":"local/reader","name":"R","version":"1.0.0","permissions":["actors.read"]}"#,
+            crate::manifest::Reader::Player,
+        )
+        .unwrap();
+        let grants = crate::perms::Grants::from_names(["actors.read"]);
+        s.mod_starting(&main, &id, &std::sync::Arc::new(m), &grants, false);
+        s.actors_step(&main, &mut Deaf);
+        assert!(game_core::actors::watching(), "a mod reads the actors");
+        s.actors.get_mut().anims.seen.entry(Handle { ty: 0, id: 7, generation: 1 }).or_default().note("Wait", &SET);
+        s.actors_step(&main, &mut Deaf);
+        assert_eq!(s.actors.get_mut().anims.seen.len(), 1, "kept while the list is watched");
+        s.mod_stopped(&main, &id);
+        s.actors_step(&main, &mut Deaf);
+        assert!(!game_core::actors::watching());
+        assert!(s.actors.get_mut().anims.seen.is_empty(), "forgotten with the list");
     }
 }

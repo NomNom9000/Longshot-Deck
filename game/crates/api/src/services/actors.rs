@@ -783,6 +783,9 @@ impl Services {
         let watch = read && f.contains(game_core::actors::Features::LIST);
         if watch != game_core::actors::watching() {
             game_core::actors::watch(main, watch);
+            if !watch {
+                self.actors.get_mut().anims.list_emptied();
+            }
         }
         // (the subscriptions looked at only while a running mod may read: a frame with none makes no list)
         let damage_listened = self.perms.borrow().running_bits() & Permission::ActorsRead.bit() != 0

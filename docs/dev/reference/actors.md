@@ -514,7 +514,12 @@ with the code index, a write-watch and a function-hit trace, then run:
   plays on that slot: no state says which layer it is for, so `faceNames` is the states whose names begin `Face`, the
   game's data's own convention, and `expression` plays one on the face slot. The registry's controllers' graphs together
   are the actor's set. A name the lookup does not find does nothing through the registry; on the direct path it empties the
-  slot's state and name before the play fails, so the API checks a name against the list first.
+  slot's state and name before the play fails, so the API checks a name against the list first. The list misses the
+  states no record names (seen in the game: the `Wait` of a villager of Kakariko, `Npc_Hylia_012_Child`), so a state the
+  game itself played on the actor passes the check too: one playing now, or one read by `animation` before (by any
+  mod). The states read are kept for each actor while its set has the same graphs, and forgotten when it has others, when
+  the actor goes and when no mod reads the actors any more. With no graph readable nothing is kept, and no name is
+  refused either: the list is unknown then.
 - **The play.** One function every animation node and the NPC face code reaches (37 callers) takes the controller, a
   pointer to a pointer to the name, the slot, an interpolation type, a start offset, a cross-fade and three flags, and
   answers whether it played. The site `actors.animPlay` is an engine site at its entry (`can_return`: a non-zero answer

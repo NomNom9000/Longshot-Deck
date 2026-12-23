@@ -1092,6 +1092,12 @@ fn registry(actor: u64) -> Option<Vec<u64>> {
     Some(out)
 }
 
+/// The graphs of the actor's set, by address: another set of them is another set of states. Empty when none is read.
+#[must_use]
+pub fn graphs(actor: u64) -> Vec<u64> {
+    registry(actor).unwrap_or_default().into_iter().filter_map(|c| layout::CONTROLLER_GRAPH.read_ptr(c)).collect()
+}
+
 /// Every animation state the actor's set has, sorted and without repeats: the union of its registry's graphs. `None`
 /// when no graph could be read (another class of graph, or no controller).
 #[must_use]

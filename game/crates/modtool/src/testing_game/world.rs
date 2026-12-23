@@ -2699,6 +2699,9 @@ impl World {
 const ANIM_SLOTS: u64 = 9;
 /// The states every fake actor's graph has before a test gives it faces.
 const BASE_STATES: [&str; 3] = ["Idle", "Walk", "Roll"];
+/// A state the game plays on every fake actor though no record of its graph names it, as the `Wait` of some of the
+/// game's characters.
+const UNLISTED_STATE: &str = "Wait";
 
 /// Where the animation controllers and their texts live: a region of their own, so that no other fake address moves.
 const ANIM_BASE: u64 = 0x20_0000_0000;
@@ -2763,7 +2766,7 @@ fn central_play(actor: u64, controller: u64, holder: u64, slot: u32, blend: Opti
     let Some((holder, blend)) = game_core::anim::fake_play(controller, holder, slot, blend, 0) else { return false };
     let text = read_u64(holder);
     let name = mem_text(text);
-    let found = game_core::anim::names(actor).is_some_and(|n| n.contains(&name));
+    let found = name == UNLISTED_STATE || game_core::anim::names(actor).is_some_and(|n| n.contains(&name));
     let object = anim_slot(controller, u64::from(slot));
     if !found {
         // (the direct path: the slot's state and name cleared)

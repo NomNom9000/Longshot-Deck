@@ -49,6 +49,49 @@ export default {
     assert.equal(expression(actor("Pot"), "FaceCalm"), true, "any actor with a face slot and face states");
   },
 
+  // (some of the game's characters wait in a `Wait` no record of their graph names: play refused it, so a mod that had
+  // one play something else could not give him his own state back)
+  "a state the game played on an actor can be asked of it again, though its graph's list misses it": async (game, assert) => {
+    scene(game);
+    await game.frames(2);
+    const pot = actor("Pot");
+    const body = () => animation(pot)!.find((s) => s.slot === animSlots.body)!.name;
+    assert.throws(() => play(pot, 0, "Wait"), /no state named/, "never seen on it");
+    game.playAnimation("pot", 0, "Wait");
+    assert.equal(body(), "Wait");
+    assert.equal(play(pot, 0, "Roll"), true);
+    await game.frames(2);
+    assert.equal(body(), "Roll");
+    assert.equal(play(pot, 0, "Wait"), true, "its own state, read above");
+    await game.frames(2);
+    assert.equal(body(), "Wait");
+    assert.throws(() => play(actor("Player"), 0, "Wait"), /no state named/, "another actor's");
+    await game.frames(2);
+    assert.equal(play(pot, 0, "Roll"), true);
+    await game.frames(2);
+    game.setFaces("pot", ["FaceGlad"]);
+    assert.throws(() => play(pot, 0, "Wait"), /no state named/, "read with the animation set it had before");
+  },
+
+  "a state the game played on an actor is taken however many were read on it": async (game, assert) => {
+    const many = Array.from({ length: 70 }, (_, i) => `Many${i}`);
+    scene(game).setFaces("pot", many);
+    await game.frames(2);
+    const pot = actor("Pot");
+    const read = (names: string[]) => {
+      for (const name of names) {
+        game.playAnimation("pot", 0, name);
+        animation(pot);
+      }
+    };
+    read(many);
+    game.playAnimation("pot", 0, "Wait");
+    assert.equal(play(pot, 0, "Wait"), true, "playing now, 70 read before");
+    await game.frames(2);
+    read(many);
+    assert.equal(play(pot, 0, "Wait"), true, "read before the last 70");
+  },
+
   "a held speed beats the game's reset, and is put back when cleared": async (game, assert) => {
     scene(game);
     await game.frames(2);
