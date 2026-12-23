@@ -206,6 +206,7 @@ mod tests {
             asks: false,
             warning: String::new(),
             build: false,
+            held: false,
             dependents: Vec::new(),
             page,
             cheats_folder: String::new(),

@@ -610,7 +610,7 @@ mod tests {
         let files = game_files::patches::collect(
             &nso,
             &[("local/fps".into(), out.path().to_path_buf(), true)],
-            |_| Ok(()),
+            |_, _| Ok(()),
             &mut |l| said.push(l),
         )
         .unwrap();

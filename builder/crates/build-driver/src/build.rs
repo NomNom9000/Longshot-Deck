@@ -666,19 +666,20 @@ fn build_locked(o: &BuildOptions, p: &Places, st: &Stages, r: &Reporter) -> Resu
         });
         let rest = (|| -> Result<_> {
             let tables = p.root.join("game");
-            let mut patches = st.game.patches(&p.work.exefs, o.profile.as_deref(), &tables, r)?;
+            let hle = crate::hle::for_exefs(&p.root, &p.work.exefs, r)?;
+            let mut patches = st.game.patches(&p.work.exefs, o.profile.as_deref(), &tables, &hle, r)?;
             if patches.applied > 0 {
                 r.log(format!("the mods' ExeFS patches: {} files applied", patches.applied));
             }
             r.progress(0.5);
-            let hle = crate::hle::for_exefs(&p.root, &p.work.exefs, r)?;
             st.game.image(&p.work.exefs, &mut patches, &hle, &p.work.image, r)?;
             r.progress(1.0);
             clock.done("read");
 
             // (the mods' own hook sites: the accepted ones, placed by the lift)
-            let mod_sites =
+            let mut mod_sites =
                 crate::modsites::collect(o.profile.as_deref(), Some(&crate::play::mod_store()), &mut |l| r.log(l));
+            crate::modsites::leave_out(&mut mod_sites, &patches.modules);
 
             // ---- lift
             let mut ask = LiftAsk {
@@ -1130,8 +1131,9 @@ pub fn read_only(
     r.stage(Stage::Read, "Reading your game files");
     std::fs::create_dir_all(out).at(out)?;
     st.game.read_exefs(game, &work.exefs, &work.finish(), r)?;
-    let mut patches = st.game.patches(&work.exefs, profile, &root.join("game"), r)?;
-    st.game.image(&work.exefs, &mut patches, &crate::hle::for_exefs(root, &work.exefs, r)?, &work.image, r)?;
+    let hle = crate::hle::for_exefs(root, &work.exefs, r)?;
+    let mut patches = st.game.patches(&work.exefs, profile, &root.join("game"), &hle, r)?;
+    st.game.image(&work.exefs, &mut patches, &hle, &work.image, r)?;
     r.progress(1.0);
     Ok(())
 }

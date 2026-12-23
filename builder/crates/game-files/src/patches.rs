@@ -526,12 +526,16 @@ impl PatchFile {
     }
 }
 
-/// The patch files of `mods` in list order. The read stage refuses files that stop hook sites before the remaining
-/// files are compared and their switches planned. Every line said goes to `log`.
+/// Every byte patch files write, those the game already has there too: its offset in main, the file's index, the byte;
+/// in the files' order. Empty where only one file is read: there is nothing to compare.
+pub type Written = [(u64, usize, u8)];
+
+/// The patch files of `mods` in list order. The read stage refuses files that stop hook sites (`refuse`, with what each
+/// file writes) before the remaining files are compared and their switches planned. Every line said goes to `log`.
 pub fn collect(
     main: &Nso,
     mods: &[Mod],
-    refuse: impl FnOnce(&mut [PatchFile]) -> Result<()>,
+    refuse: impl FnOnce(&mut [PatchFile], &Written) -> Result<()>,
     log: &mut dyn FnMut(String),
 ) -> Result<Vec<PatchFile>> {
     let files: Vec<(String, PathBuf, bool, String)> = mods
@@ -539,6 +543,10 @@ pub fn collect(
         .flat_map(|(n, p, on)| patch_files(p).into_iter().map(move |f| (n.clone(), p.clone(), *on, f)))
         .collect();
     if files.is_empty() {
+        // (a mod may have a code module and no patch file)
+        if !mods.is_empty() {
+            refuse(&mut [], &[])?;
+        }
         return Ok(Vec::new());
     }
     let m = Main::new(main)?;
@@ -570,7 +578,7 @@ pub fn collect(
             switch: None,
         });
     }
-    refuse(&mut out)?;
+    refuse(&mut out, &written)?;
     let diagnostics: Vec<_> = out.iter().map(|f| f.note.clone()).collect();
     let fixed = overlaps(&m, &mut out, written, log);
     crate::switches::plan(main, &mut out, &crate::modules::mods_with_modules(mods), &fixed);
@@ -865,7 +873,7 @@ mod tests {
             }
         }
         let mut log = Vec::new();
-        let refuse = |files: &mut [PatchFile]| {
+        let refuse = |files: &mut [PatchFile], _: &Written| {
             // A stand-in for the read stage's hook-site check.
             for f in files.iter_mut().filter(|f| f.mod_name == "Guarded") {
                 f.kind = Kind::Refused;
@@ -1100,7 +1108,7 @@ mod tests {
         let mods: Vec<Mod> =
             [("b", true), ("a", false), ("c", true)].map(|(m, on)| (format!("owner/{m}"), d.join(m), on)).to_vec();
         let mut said = Vec::new();
-        let files = collect(&n, &mods, |_| Ok(()), &mut |l| said.push(l)).unwrap();
+        let files = collect(&n, &mods, |_, _| Ok(()), &mut |l| said.push(l)).unwrap();
         // (an off mod's file is read and classified too, its on false: one may be switched at the game's start)
         let got: Vec<(&str, &str, Kind, bool)> =
             files.iter().map(|f| (f.mod_name.as_str(), f.file.as_str(), f.kind, f.on)).collect();
@@ -1113,7 +1121,7 @@ mod tests {
             ]
         );
         assert_eq!(said.len(), 3, "{said:?}");
-        assert!(collect(&n, &[], |_| unreachable!(), &mut |_| unreachable!()).unwrap().is_empty());
+        assert!(collect(&n, &[], |_, _| unreachable!(), &mut |_| unreachable!()).unwrap().is_empty());
         std::fs::remove_dir_all(&d).unwrap();
     }
 

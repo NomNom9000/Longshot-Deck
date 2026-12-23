@@ -152,6 +152,19 @@ pub use code_mods::code_hash;
 pub use code_mods::is_code_file;
 pub(super) use code_mods::patch_name;
 
+/// Why the build left mod `id` out whole, when it did (its state `mod-left` in `lines`, the build's list of code
+/// modules: another mod's module needs its place) and the module is still the one it left out (`files`: the mod's code
+/// files).
+pub(super) fn left_whole(lines: &[Vec<&str>], id: &str, files: &[(String, Vec<u8>)]) -> Option<String> {
+    let line = lines.iter().find(|f| {
+        f.len() >= 5
+            && f[0] == id
+            && f[3] == "mod-left"
+            && files.iter().any(|(n, b)| n.strip_prefix("exefs/") == Some(f[1]) && format!("{:08x}", fnv32(b)) == f[2])
+    })?;
+    Some(format!("left out of the game's build: {}", line[4].trim()))
+}
+
 /// The game's [`Disk`] as the files `code_mods` reads (a link is neither file nor folder, as the disk says).
 pub(crate) struct DiskTree<'a>(pub &'a dyn Disk);
 

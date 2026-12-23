@@ -222,6 +222,9 @@ export function listStatus(r: ModsHostMod): { text: string; act: boolean } {
     return { text: t("Needs your OK"), act: true };
   if (r.build)
     return { text: t("Waits for a build"), act: false };
+  // (a mod made for the emulators, left out of the build whole: it has no page to say so)
+  if (r.held && !r.page)
+    return { text: t("Not loaded"), act: true };
   const p = r.page;
   switch (p?.status) {
     case "starting": return { text: t("Starting"), act: false };

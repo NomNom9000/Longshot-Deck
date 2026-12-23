@@ -2,8 +2,8 @@
 #pragma once
 /* Which mod's code module an address is in (exefs/subsdk<n>, built into the game), for the line the game stops with
    (hos_thread.c, a64_on_trap). The build's list of them says where each one is: exefs_modules.txt in the game folder,
-   tab-separated: mod, file, hash, "built" or "left", note, base, size (both hex), builder/crates/game-files/src/modules.rs
-   list_text. Read only as the game stops. */
+   tab-separated: mod, file, hash, "built", "left" or "mod-left", note, base, size (both hex, empty for one left out),
+   builder/crates/game-files/src/modules.rs list_text. Read only as the game stops. */
 #include "hos_paths.h"
 #include <stdint.h>
 #include <stdio.h>

@@ -378,19 +378,29 @@ The other unsafe code route is the one emulator mods already use, and it needs n
   and an `add` of the register it wrote); an address worked out any other way, such as from a table of offsets or with
   the `add` past a switch, may have no code, and the game stops when it is called ("an address with no function").
   A module may replace a function the game imports by writing its own function's address into the import slot, as on the
-  console, with two limits for functions that call `setjmp`
-  ([what runs of a module](../dev/reference/mods.md#not-part-of-the-contract)). Two mods that are on with a
-  module of one name (`subsdk9` twice): the later in the list loads, as the console loads one file of a name; the
-  earlier one's module is left out, and its mod's code patches with it, since they branch to that place. A module is **left out**, with why, when the build cannot take it:
-  it is not a module the loader reads, its layout or a relocation cannot be placed, it uses a system call the host does
-  not have,
-  or it imports a symbol nothing placed before it exports. One that makes or maps code memory at its start-up
-  (exlaunch and the like write branches into the game's code then, and translated code has none to write into) is one
-  of those. Running such a start-up at build time is deferred: the module is left out with that reason, in the build's
-  log and on the Mods tab. A replacement `main`, `sdk` or `rtld`
-  is never loaded. The mod's page in the Mods tab says for each module, on its Code modules line, "built in", "waits
-  for a build" or "left out" (`exefs_modules.txt` in the game folder). When the game stops at an address in a module,
-  the crash window and the log's `FATAL:` line name the mod.
+  console, with two limits for functions that call `setjmp` ([what runs of a
+  module](../dev/reference/mods.md#not-part-of-the-contract)). **Two mods with a module each** load together when both
+  modules run at any address (they reach the game through relocations and imports only). One linked for the console's
+  place, whose code or whose mod's patches branch by a fixed distance, runs at that place only: another module may come
+  after it by file name (`subsdk8`, then a `subsdk9` that runs anywhere) unless its code goes past its own end, into
+  `sdk`; none may come before it. Of two that both need the place, the mod lower in the list stays and the other is left
+  out whole: its module, patches, hook sites, scripts, cheats and files. A module you link for its place behind another
+  mod's loads with that mod. The build checks that its code is right there by what it reaches: a hook of yours in `main`
+  that is a `B` whose code comes back to the instruction after it, hooks and calls that go to the start of functions
+  with a symbol or an unwind entry. Where nothing shows it either way (an address just past the module that is only kept
+  may be the module's own end), the mod stays and the build warns of it (`mod_not_sure`). A mod left out gets the
+  `mod_left_out` warning, and the Mods tab names the mod that stayed. Two modules of one name (`subsdk9` twice) never
+  load together, as the console loads one file of a name: the higher mod loses its code (its modules and code patches),
+  and its files, scripts, cheats and data patches stay, so what relies on that code does not work; the same warning
+  tells the player. When the two mods' code is the very same, it loses only its copy. A module is **left out**, with
+  why, when the build cannot take it: it is not a module the loader reads, its layout or a relocation cannot be placed,
+  it uses a system call the host does not have, or it imports a symbol nothing placed before it exports. One that makes
+  or maps code memory at its start-up (exlaunch and the like write branches into the game's code then, and translated
+  code has none to write into) is one of those. Running such a start-up at build time is deferred: the module is left
+  out with that reason, in the build's log and on the Mods tab. A replacement `main`, `sdk` or `rtld` is never loaded.
+  The mod's page in the Mods tab says for each module, on its Code modules line, "built in", "waits for a build" or
+  "left out" (`exefs_modules.txt` in the game folder). When the game stops at an address in a module, the crash window
+  and the log's `FATAL:` line name the mod.
 
 The game presents them as it presents a mod's own sites: the same warning, the same acceptance by hash, the same
 "Waits for a build" and Restart to apply ([the loader's contract](../dev/reference/mods.md)). A mod that

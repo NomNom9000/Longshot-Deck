@@ -626,6 +626,7 @@ dependencies = [
 name = "build-driver"
 version = "0.1.0"
 dependencies = [
+ "a64",
  "api",
  "build-assets",
  "build-base",

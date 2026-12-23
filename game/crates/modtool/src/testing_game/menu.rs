@@ -774,7 +774,7 @@ fn status_of(name: &str) -> PageStatus {
 }
 
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
-/// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
+/// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, held?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
 /// changes?, debugKey? (its Open debug page key, last of its settings while debugPage), debugPage? (it has a debug page
 /// mounted) } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
 /// }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting?, clashes? }]`,
@@ -869,6 +869,7 @@ pub fn put(a: &J) -> Result<J, String> {
             asks: b(m, "asks").unwrap_or(false),
             warning: text(m, "warning"),
             build: b(m, "build").unwrap_or(false),
+            held: b(m, "held").unwrap_or(false),
             dependents: list(m, "dependents"),
             page,
             modules: text(m, "modules"),

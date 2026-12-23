@@ -39,6 +39,8 @@ pub fn hid_buttons(api: u32) -> u64 {
 pub(crate) struct StartInfo {
     pub(crate) mods_dir: PathBuf,
     pub(crate) mods_on: bool,
+    /// The folders of the mods that are held: nothing of theirs runs.
+    pub(crate) held: Vec<PathBuf>,
 }
 
 /// A handler on a game site a system mod put on ([`ModApi::site_handler`]).
@@ -65,15 +67,16 @@ impl Services {
         self.natives.borrow_mut().insert(id.clone(), manifest);
     }
 
-    /// The loader's start: where the mods are, and whether they are on (`false` in Safe start).
-    pub fn set_start(&self, mods_dir: &Path, mods_on: bool) {
-        *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on });
+    /// The loader's start: where the mods are, whether they are on (`false` in Safe start), and the folders of those it
+    /// holds.
+    pub fn set_start(&self, mods_dir: &Path, mods_on: bool, held: Vec<PathBuf>) {
+        *self.start.borrow_mut() = Some(StartInfo { mods_dir: mods_dir.to_path_buf(), mods_on, held });
     }
 
     /// Every `cheats/*.txt` of the mods' folders (`<mods>/<name>/cheats/`, and the emulators' layout
-    /// `<mods>/contents/<title id>/<name>/cheats/`), sorted, the folder `except` left out.
+    /// `<mods>/contents/<title id>/<name>/cheats/`), sorted, the folder `except` and the mods the loader holds left out.
     pub(crate) fn cheat_files(&self, except: &str) -> Vec<CheatFile> {
-        let Some(root) = self.start.borrow().as_ref().map(|s| s.mods_dir.clone()) else { return Vec::new() };
+        let Some(StartInfo { mods_dir: root, held, .. }) = self.start.borrow().clone() else { return Vec::new() };
         let mut out = Vec::new();
         let mut folders: Vec<(String, PathBuf)> = Vec::new();
         let dirs = |p: &Path| -> Vec<String> {
@@ -100,7 +103,10 @@ impl Services {
         }
         for (name, dir) in folders {
             // (a mod with a manifest never brings cheats: the C's rule)
-            if name == except || self.disk.kind(&dir.join(crate::manifest::file::NAME)).is_some() {
+            if name == except
+                || self.disk.kind(&dir.join(crate::manifest::file::NAME)).is_some()
+                || held.iter().any(|h| crate::loader::same_path(h, &dir))
+            {
                 continue;
             }
             let cheats = dir.join("cheats");

@@ -608,7 +608,7 @@ mod json {
 mod relocation_tests;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     pub(super) fn module(name: &str) -> Nso {
@@ -618,7 +618,7 @@ mod tests {
 
     /// A small module: MOD0, a dynamic section with a symbol table (an export `exp`, an import `imp` and a weak
     /// import `wk`), relocations of every kind the image takes, and an init array.
-    pub(super) fn synthetic() -> Vec<u8> {
+    pub(crate) fn synthetic() -> Vec<u8> {
         let mut img = vec![0u8; 0x400];
         let w32 = |img: &mut [u8], at: usize, v: u32| img[at..at + 4].copy_from_slice(&v.to_le_bytes());
         let w64 = |img: &mut [u8], at: usize, v: u64| img[at..at + 8].copy_from_slice(&v.to_le_bytes());
@@ -841,7 +841,12 @@ mod tests {
         std::fs::remove_dir_all(&d).unwrap();
     }
 
-    fn put_mod(dir: &std::path::Path, name: &str, file: &str, bytes: &[u8]) -> game_files::modules::ModuleFile {
+    pub(crate) fn put_mod(
+        dir: &std::path::Path,
+        name: &str,
+        file: &str,
+        bytes: &[u8],
+    ) -> game_files::modules::ModuleFile {
         let exefs = dir.join(name).join("exefs");
         std::fs::create_dir_all(&exefs).unwrap();
         std::fs::write(exefs.join(file), bytes).unwrap();

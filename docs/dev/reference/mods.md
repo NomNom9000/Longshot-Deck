@@ -234,9 +234,18 @@ built in when their mod is on, where the console's loader puts them: by file nam
 subsdk0..9, sdk), so a mod's `subsdk9` loads after the game's `subsdk0` and before `sdk`, which moves up
 (`builder/crates/game-files/src/modules.rs`, listed in `exefs_modules.txt` with where each one is in the image, from
 which a game that stops in a module's code [names its mod](crash-window.md#how-it-runs)). A mod's `subsdk0` loads after
-the game's, not in its place. A `BL` in a module's code whose return address no path from its target reads (a helper
-that jumps back into its caller's way out instead of returning) is built as a `B`, which runs as that `BL` does on the
-console: nothing reads the X30 it sets. Lifted as a call, the caller would run its way out twice. The helper stays an
+the game's, not in its place. Mods whose modules can't be had together (each linked for the place the other needs, or of
+one file name) are found before the patches are compared (`builder/crates/image/src/fits.rs`): the lower in the list
+stays, and any other is left out whole. Its line in `exefs_modules.txt` is then `mod-left`, for which the loader holds
+the mod back, one of the emulators' layout too (its files and cheats as well). A mod with a module of the same file name
+as one that stays loses its code only, its modules (`left`) and code patches: it loads, with its files, scripts and data
+patches. One whose code is the very same as that of the one that stays loses only its copy of it. A mod linked for its
+place behind another's module loads there. Where its code shows neither that it is right there nor that it is not, it
+loads all the same, and the build warns of it (`mod_not_sure`).
+
+A `BL` in a module's code whose return address no path from its target reads (a helper that jumps back into its caller's
+way out instead of returning) is built as a `B`, which runs as that `BL` does on the console: nothing reads the X30 it
+sets. Lifted as a call, the caller would run its way out twice. The helper stays an
 entry of the lift, which tail-calls it from the `B`. The build log says where
 (`builder/crates/game-files/src/links.rs`). A function the module only takes the address of (a hook it stores in one of
 the game's pointers) is found by that address, however far apart the code makes its two halves
@@ -258,9 +267,8 @@ stops the game, at the stub's `BR`: a slot that a mod with no function that call
 own that does, and that it did not hold at the build. The stub is the game's, so the log's `FATAL:` line names no mod
 then. Following those too would have every call of an import store X19 to X28 in every build with a mod's module.
 
-Of two mods' modules of one name the later in the list loads; the earlier one's module and its mod's code patches are
-left out, with why. One the build cannot take is left out, with why: it is not a module the loader reads, its layout or
-a relocation cannot be placed, it uses a system call the host does not have (including one that makes code memory at
+A module the build cannot take is left out, with why: it is not a module the loader reads, its layout or a relocation
+cannot be placed, it uses a system call the host does not have (including one that makes code memory at
 its start-up), or it imports a symbol nothing placed before it exports. `svcQueryMemory` reports each module's code,
 read-only data and data, so a module finds the game's `main` by walking down from its own address. A walk up meets
 `sdk`, as on the console. `HOS_QUERY_MEMORY_OLD=1` answers the whole image as one executable region, and that walk

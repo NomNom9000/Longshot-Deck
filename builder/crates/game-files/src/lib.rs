@@ -15,12 +15,14 @@
 pub mod checks;
 pub mod code_mods;
 pub mod disk;
+mod follow;
 mod le;
 pub mod links;
 pub mod modules;
 pub mod nso;
 pub mod nup;
 pub mod patches;
+pub mod refs;
 mod returns;
 pub mod romfs;
 pub mod switches;

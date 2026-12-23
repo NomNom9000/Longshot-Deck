@@ -802,7 +802,7 @@ fn waits_for_build(r: &Row) -> bool {
 }
 
 /// Whether two host paths name the same file, as the C compared them (any case and either separator on Windows).
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     if cfg!(windows) {
         // (the watch names a folder with `/` between its names, a row with `\`: watch.rs's slashes)
         let (a, b) = (a.to_string_lossy().replace('\\', "/"), b.to_string_lossy().replace('\\', "/"));
@@ -1423,7 +1423,7 @@ impl Loader {
             return false;
         }
         if !r.is_manifest() {
-            return r.start_enabled;
+            return r.start_enabled && r.held.is_none();
         }
         r.chosen.is_some() && !matches!(r.state, State::Off | State::Broken | State::NotLoaded | State::Held)
     }
@@ -1571,7 +1571,8 @@ impl Loader {
         // switched on and accepted, as the builder chooses: `game_files::code_mods::ordered`)
         let mut order: Vec<usize> = (0..self.rows.len()).collect();
         order.sort_by_key(|&i| !self.rows[i].is_manifest());
-        let mut brought: Vec<String> = Vec::new();
+        // (each with why the build left its mod out whole, when it did)
+        let mut brought: Vec<(String, Option<String>)> = Vec::new();
         // (every manifest mod's patches, on or not: an exefs_patches set one of them has is imported)
         let mut converted: Vec<String> = Vec::new();
         for i in order {
@@ -1595,9 +1596,10 @@ impl Loader {
             if !plain {
                 converted.extend(patches.clone());
             }
-            if plain && patches.as_ref().is_some_and(|h| brought.contains(h)) {
+            if plain && let Some((_, left)) = patches.as_ref().and_then(|h| brought.iter().find(|b| b.0 == *h)) {
                 log(&format!("mods: {id}: another mod brings the same code (its converted copy): built with that one"));
                 self.rows[i].copied = true;
+                self.rows[i].held.clone_from(left);
                 continue;
             }
             // (an observe-only mod's code asks nothing: its sites can only watch the game's own as events)
@@ -1611,9 +1613,11 @@ impl Loader {
             } else {
                 self.manifest(&id).map(|m| code_grants(&m, &names)).unwrap_or_default()
             };
+            // (why the build left it out whole: another mod's code needs its place)
+            let whole = exefs::left_whole(&patched, &id, &files).filter(|_| accepted);
             // (never a development mod's: the builder does not see it)
             if !plain && accepted && self.rows[i].enabled && !self.rows[i].dev {
-                brought.extend(patches);
+                brought.extend(patches.map(|h| (h, whole.clone())));
             }
             let mine: Vec<&Vec<&str>> = built.iter().filter(|f| f.len() >= 4 && f[0] == id && f[1] == hash).collect();
             let has_sites = files.iter().any(|(n, _)| n == "sites.toml");
@@ -1633,6 +1637,12 @@ impl Loader {
             r.code_hash = Some(hash);
             r.code_grants = grants;
             r.waits_build = accepted && !(sites_in && patches_in);
+            // (left out whole for another mod's code: neither its script nor its files load, of either kind)
+            if let Some(why) = whole {
+                r.held = Some(why);
+                r.fixed = true;
+                continue;
+            }
             // (a mod of the emulators' layout is not held: its RomFS files and cheats work without its code)
             if plain {
                 continue;
@@ -3021,6 +3031,11 @@ impl Loader {
         let mut list = Vec::new();
         for i in 0..self.rows.len() {
             if !self.rows[i].is_manifest() {
+                // (one of the emulators' layout is held only when the build left it out whole)
+                if let Some(h) = self.rows[i].held.clone().filter(|_| self.rows[i].enabled) {
+                    warn(&format!("mods: {}: not loaded: {h}", self.rows[i].id));
+                    self.rows[i].set(State::Held, h);
+                }
                 continue;
             }
             let id = self.rows[i].id.clone();
@@ -3377,7 +3392,8 @@ impl Loader {
     /// the native mods' frames, the switches, the mods that stopped reaped, and the tab's snapshot.
     pub fn frame(&mut self, main: &MainThread, services: &mut Services, scripts: &mut dyn ScriptHost) {
         if services.start.borrow().is_none() {
-            services.set_start(&self.cfg.mods_dir().unwrap_or_default(), !self.cfg.safe_start);
+            let held = self.rows.iter().filter(|r| r.held.is_some()).map(|r| r.path.clone()).collect();
+            services.set_start(&self.cfg.mods_dir().unwrap_or_default(), !self.cfg.safe_start, held);
         }
         self.trust_answers();
         for e in self.tab.take_edits() {
@@ -3474,17 +3490,19 @@ impl Loader {
         }
     }
 
-    /// Whether row `i` is a mod of the player's with a manifest that is on and did not load or start, as the row is
-    /// now. Not one the player has something to answer first (permissions, its code's warning, a build).
+    /// Whether row `i` is a mod of the player's that is on and did not load or start, as the row is now: one with a
+    /// manifest, or one of the emulators' layout that the build left out whole (not a converted copy's original: the copy
+    /// counts). Not one the player has something to answer first (permissions, its code's warning, a build).
     fn start_failed(&self, i: usize) -> bool {
         let r = &self.rows[i];
         !r.system
             && r.enabled
+            && !r.copied
             && !r.asks
             && !r.waits_build
             && r.exefs.as_ref().is_none_or(|e| e.waiting == 0)
             && matches!(r.state, State::Broken | State::NotLoaded | State::Held | State::Cannot | State::Failed)
-            && self.found_of(i).is_some()
+            && (self.found_of(i).is_some() || r.held.is_some())
     }
 
     /// Each mod of the start that has had its own start since the last look, noted when that failed. Only the start
@@ -4395,7 +4413,10 @@ impl Loader {
             if cheats {
                 has.push("cheats (on its page)".into());
             }
-            if let Some(e) = &r.exefs {
+            if let Some(why) = r.held.as_ref().filter(|_| r.enabled) {
+                // (its patch files' notes say the same)
+                all.push_str(&format!("Not loaded: {why}. "));
+            } else if let Some(e) = &r.exefs {
                 all.push_str(&exefs_note(e, r.enabled));
             } else if exefs && unconverted_patch_set(&r.path) {
                 // (no exefs/ of its own: the build does not read the folder; import copies the files into a mod's)

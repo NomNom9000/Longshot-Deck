@@ -130,6 +130,9 @@ pub struct TabRow {
     pub warning: String,
     /// It waits for a build: its own hook sites, or ExeFS patches of a mod that is on.
     pub build: bool,
+    /// None of it loads, for a reason its note says (the build left it out whole, its code waits): what the list says
+    /// of a mod with no page.
+    pub held: bool,
     /// The running mods that need it, by name (the confirmation before it is turned off).
     pub dependents: Vec<String>,
     /// Its page, for a manifest mod.
@@ -456,6 +459,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         asks: r.asks,
         warning,
         build: r.waits_build || exefs_waits,
+        held: r.held.is_some(),
         dependents: l.dependents(&r.id),
         page,
         modules: super::modules_note(&r.modules, r.enabled).trim_end().to_owned(),

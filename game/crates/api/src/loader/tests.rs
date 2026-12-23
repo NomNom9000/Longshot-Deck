@@ -5047,6 +5047,73 @@ fn a_mods_code_modules_are_built_in_wait_or_are_left_out_as_the_build_says() {
     );
 }
 
+/// A mod the build left out whole (another mod's code module needs its place) does not run half on: neither its script
+/// nor its files, with a manifest or without one, and its row says why.
+#[test]
+fn a_mod_left_out_of_the_build_whole_does_not_load() {
+    let disk = Arc::new(MemDisk::new());
+    let start = |disk: &Arc<MemDisk>| {
+        let mut l = Loader::new(config(disk, &[]));
+        l.scan();
+        l
+    };
+    disk.put("/p/mods/a/code/mod.toml", script_mod("a/code", "\"exefs\""));
+    disk.put("/p/mods/a/code/main.js", "");
+    let module = |id: &str| format!("module of {}", id.trim_start_matches("local/"));
+    for m in ["a/code", "emu", "other"] {
+        disk.put(format!("/p/mods/{m}/exefs/subsdk9"), module(m));
+        disk.put(format!("/p/mods/{m}/romfs/x.bin"), "x");
+    }
+    for m in ["emu", "original", "other"] {
+        disk.put(format!("/p/mods/{m}/cheats/00ff.txt"), "x");
+    }
+    // (the emulators' folder `a/code` was converted from, still there and on)
+    disk.put("/p/mods/original/exefs/subsdk9", module("a/code"));
+    disk.put("/p/mods/original/romfs/x.bin", "x");
+    let probe = start(&disk);
+    let trust: Vec<String> = ["a/code", "local/emu", "local/other"]
+        .iter()
+        .map(|id| {
+            let hash = code_hash(&[("exefs/subsdk9".to_owned(), module(id).into())]);
+            format!(r#"{{"id":"{id}","from":"{}","accepted":"{hash}"}}"#, probe.from_of(id).expect("bound to a copy"))
+        })
+        .collect();
+    disk.put("/p/trust.json", format!(r#"{{"mods":[{}]}}"#, trust.join(",")));
+    disk.put(
+        "/p/profile.json",
+        r#"{"v":1,"mods":[{"id":"a/code","on":true},{"id":"local/original","on":true},{"id":"local/emu","on":true},
+            {"id":"local/other","on":true}]}"#,
+    );
+    let line = |id: &str, state: &str, note: &str| {
+        format!("{id}\tsubsdk9\t{:08x}\t{state}\t{note}\t\t\n", fnv32(module(id).as_bytes()))
+    };
+    let why = "it needs the same place as local/other";
+    disk.put(
+        "/g/exefs_modules.txt",
+        line("a/code", "mod-left", why) + &line("local/emu", "mod-left", why) + &line("local/other", "built", ""),
+    );
+    let mut l = start(&disk);
+    let mut services = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    l.frame(&MainThread::for_tests(), &mut services, &mut Scripts::default());
+    let cheats: Vec<String> = services.cheat_files("cheats").into_iter().map(|f| f.owner).collect();
+    assert_eq!(cheats, ["other"], "the cheats of a mod left out run");
+    for id in ["a/code", "local/emu", "local/original"] {
+        let i = l.row(id).unwrap();
+        assert!(!l.loads(id), "{id}: its files and its script run without its code");
+        assert_eq!(l.rows()[i].state, State::Held, "{id}");
+        assert!(l.rows()[i].why.contains(why), "{id}: {}", l.rows()[i].why);
+        assert!(l.texts(i, None).1.contains(why), "{id}: {}", l.texts(i, None).1);
+        assert!(super::tab::row_of(&l, i, None).held, "{id}: the list's line says so");
+        assert_eq!(l.start_failed(i), id != "local/original", "{id}: the start counts a mod that did not load once");
+    }
+    assert!(l.rebuild_needed().is_empty(), "the same build again changes nothing: {:?}", l.rebuild_needed());
+    assert!(l.loads("local/other"), "the mod that stayed");
+    // (off: nothing to say)
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"local/emu","on":false},{"id":"a/code","on":false}]}"#);
+    let l = start(&disk);
+    assert!(["a/code", "local/emu"].iter().all(|id| !l.start_failed(l.row(id).unwrap())));
+}
+
 /// A scratch folder on the real disk (the builder's half of a test reads with `std::fs`).
 fn scratch(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("api-loader-{name}-{}", std::process::id()));

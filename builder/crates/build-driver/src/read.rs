@@ -99,13 +99,41 @@ impl GameFiles for ReadStage {
         read_exefs_of(game, exefs, staging, r, &[checks::SUPPORTED_BUILD])
     }
 
-    fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
+    fn patches(
+        &self,
+        exefs: &Path,
+        profile: Option<&Path>,
+        tables: &Path,
+        hle: &BTreeSet<String>,
+        r: &Reporter,
+    ) -> Result<Patches> {
         let main = nso::Nso::load(&exefs.join("main"))?;
         let mods = manifest_mods(profile, &mut |l| r.log(l))?;
-        let mut files = patches::collect(
+        // (the mods' code modules, placed where the console's loader puts them: image::build::layout)
+        let mut modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
+        let files = patches::collect(
             &main,
             &mods,
-            |files| crate::clashes::refuse(&main, &sites::Tables::new(tables), files).map(|_| ()),
+            |files, written| {
+                // (the mods whose modules can't be had together left out first: nothing of theirs takes part in what
+                // follows)
+                let mut said = image::fits::Said::default();
+                if image::fits::needed(&modules) {
+                    let game = nso::load_exefs(exefs)?;
+                    said = image::fits::keep(&game, &mut modules, files, written, hle, &mut |l| r.log(l))?;
+                    for (_, text) in &said.left {
+                        r.warn("mod_left_out", text);
+                    }
+                    for (_, text) in &said.unsure {
+                        r.warn("mod_not_sure", text);
+                    }
+                }
+                if !files.is_empty() {
+                    crate::clashes::refuse(&main, &sites::Tables::new(tables), files)?;
+                }
+                said.undo_no_code(&main, files, written);
+                Ok(())
+            },
             &mut |l| r.log(l),
         )?;
         let switched = files.iter().filter_map(|f| f.switch).collect::<BTreeSet<_>>().len();
@@ -121,10 +149,6 @@ impl GameFiles for ReadStage {
                 code.len()
             ));
         }
-        // (the mods' code modules, placed where the console's loader puts them: image::build::layout)
-        let mut modules = game_files::modules::collect(&mods, &mut |l| r.log(l));
-        // (one module of a name, the later mod's: the earlier one's code patches would branch into the other's)
-        game_files::modules::one_of_a_name(&mut modules, &mut files, &mut |l| r.log(l));
         let mut result = Patches { files, modules, ..Patches::default() };
         result.update_lists(&main);
         Ok(result)

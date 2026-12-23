@@ -596,7 +596,7 @@ impl Session {
         // (what the test gave or took of the build before the mod's start: its first has() answers by them)
         self.services.set_previews_on(self.game.borrow().previews.clone());
         self.services.set_removed_features(self.game.borrow().removed.clone());
-        self.services.set_start(&root, true);
+        self.services.set_start(&root, true, Vec::new());
         // (the system mods it depends on start first, as the game starts its own before the player's; one switched off
         // is linked still, as the build's are: its exports are known, its calls refused while it does not run)
         // (and the mods beside it the resolver chose: the stand-ins, the added mods not switched off)

@@ -55,6 +55,8 @@ libc.workspace = true
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_System_Pipes", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# (tests/driver.rs: where a mod's branches go in the built image)
+a64.workspace = true
 # (the synthetic .nup builder, for tests/driver.rs's index of a moved .nup)
 game-files = { workspace = true, features = ["testkit"] }
 # (net.rs's test: a packaged mod)

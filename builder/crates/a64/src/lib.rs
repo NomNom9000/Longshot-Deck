@@ -18,6 +18,7 @@
 mod bitmask;
 mod decode;
 mod kind;
+mod operands;
 mod pairs;
 pub mod print;
 mod simd;
@@ -25,6 +26,7 @@ mod simd;
 pub use bitmask::decode_bit_masks;
 pub use decode::decode;
 pub use kind::Kind;
+pub use operands::{Access, After};
 pub use pairs::page_adds;
 pub use simd::*;
 
@@ -583,11 +585,13 @@ impl Insn {
 
     /// Whether it may write X`x` (`x` 31: SP, where the form's register 31 is SP; a form's XZR is no write): a
     /// destination, a load's Rt (and a pair's Rt2), a store-exclusive's status, CAS's Rs, an address's writeback,
-    /// and BL's and BLR's X30.
+    /// BL's and BLR's X30, and what a hint signs, checks or strips (X30, X17). What the system does at an SVC is the
+    /// system's.
     pub fn writes(&self, x: u8) -> bool {
         let rd = |r: Reg| r.0 == x && x != 31; // (31 is XZR)
         let sp_or = |r: Reg| r.0 == x; // (31 is SP)
         let back = |a: &Addr| matches!(a, Addr::PreIndex { rn, .. } | Addr::PostIndex { rn, .. } if rn.0 == x);
+        // (no arm for "any other": an instruction that is added must say what it writes)
         match self {
             Insn::Adr { rd: d, .. } => rd(*d),
             Insn::AddSubImm { setflags, rd: d, .. } | Insn::AddSubExt { setflags, rd: d, .. } => {
@@ -619,8 +623,12 @@ impl Insn {
             | Insn::DataProc3 { rd: d, .. }
             | Insn::FpToInt { rd: d, .. }
             | Insn::SimdMovToGen { rd: d, .. } => rd(*d),
-            Insn::B { link: true, .. } | Insn::BranchReg { op: BranchRegOp::Blr, .. } => x == 30,
-            Insn::Sys { l: true, rt, .. } | Insn::Mrs { rt, .. } => rd(*rt),
+            Insn::B { link, .. } => *link && x == 30,
+            Insn::BranchReg { op, .. } => *op == BranchRegOp::Blr && x == 30,
+            // (XPACLRI and those that sign or check X30, then those of X17)
+            Insn::Hint { imm } => x == 30 && matches!(imm, 7 | 24..=31) || x == 17 && matches!(imm, 8 | 10 | 12 | 14),
+            Insn::Sys { l, rt, .. } => *l && rd(*rt),
+            Insn::Mrs { rt, .. } => rd(*rt),
             Insn::LoadStore { kind, rt, addr, .. } => {
                 back(addr) || (matches!(kind, LsKind::Load | LsKind::LoadSigned { .. }) && rd(*rt))
             }
@@ -634,12 +642,56 @@ impl Insn {
                     rd(*rs)
                 }
             }
-            Insn::Ordered { load: true, rt, .. } | Insn::Ldapr { rt, .. } | Insn::Atomic { rt, .. } => rd(*rt),
+            Insn::Ordered { load, rt, .. } => *load && rd(*rt),
+            Insn::Ldapr { rt, .. } | Insn::Atomic { rt, .. } => rd(*rt),
             Insn::Cas { pair, rs, .. } => rd(*rs) || (*pair && x != 31 && rs.0 + 1 == x),
             Insn::LdrPac { writeback, rt, rn, .. } => rd(*rt) || (*writeback && rn.0 == x),
-            Insn::FmovGen { to_general: true, gpr, .. } => rd(*gpr),
-            Insn::SimdLdSt { rn, post: Some(_), .. } => rn.0 == x,
-            _ => false,
+            Insn::FmovGen { to_general, gpr, .. } => *to_general && rd(*gpr),
+            Insn::SimdLdSt { rn, post, .. } => post.is_some() && rn.0 == x,
+            Insn::BCond { .. }
+            | Insn::Svc { .. }
+            | Insn::Hvc { .. }
+            | Insn::Smc { .. }
+            | Insn::Brk { .. }
+            | Insn::Hlt { .. }
+            | Insn::Dcps { .. }
+            | Insn::Udf { .. }
+            | Insn::Clrex { .. }
+            | Insn::Barrier { .. }
+            | Insn::Pstate { .. }
+            | Insn::Fp1 { .. }
+            | Insn::FpCvt { .. }
+            | Insn::Fp2 { .. }
+            | Insn::Fp3 { .. }
+            | Insn::FpCmp { .. }
+            | Insn::FpCondCmp { .. }
+            | Insn::FpCsel { .. }
+            | Insn::FpImm { .. }
+            | Insn::Simd3 { .. }
+            | Insn::SimdDiff { .. }
+            | Insn::Simd2 { .. }
+            | Insn::SimdAcross { .. }
+            | Insn::SimdPairwise { .. }
+            | Insn::SimdShift { .. }
+            | Insn::SimdElem { .. }
+            | Insn::SimdPermute { .. }
+            | Insn::SimdExt { .. }
+            | Insn::SimdTable { .. }
+            | Insn::SimdDupElem { .. }
+            | Insn::SimdInsElem { .. }
+            | Insn::SimdModImm { .. }
+            | Insn::Aes { .. }
+            | Insn::Sha3 { .. }
+            | Insn::Sha2 { .. }
+            | Insn::Rmif { .. }
+            | Insn::Setf { .. }
+            | Insn::CondCompare { .. }
+            | Insn::Cbz { .. }
+            | Insn::Tbz { .. }
+            | Insn::Msr { .. }
+            | Insn::IntToFp { .. }
+            | Insn::SimdDupGen { .. }
+            | Insn::SimdInsGen { .. } => false,
         }
     }
 

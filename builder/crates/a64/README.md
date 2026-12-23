@@ -8,6 +8,8 @@ file and depends on no other crate.
 
 - [`src/lib.rs`](src/lib.rs): `Insn` and its operand types (`Reg`, `Cond`, `Shift`, `Extend`, `Addr` ...); `Insn::flow`
   (a `Flow`: what the instruction does to control flow), `Insn::writes`, `Insn::adr_target`.
+- [`src/operands.rs`](src/operands.rs): `Insn::reads`, `Insn::access` (the memory an instruction accesses by a register,
+  and what it leaves in that register), `Insn::jumps_by`.
 - [`src/decode.rs`](src/decode.rs): `decode(word) -> Option<Insn>`, after the Arm ARM's top-level encoding table (C4.1)
   and each group's; [`src/decode/simd.rs`](src/decode/simd.rs) the floating-point and Advanced SIMD groups.
 - [`src/simd.rs`](src/simd.rs): the FP and SIMD operand types and operations (`VReg`, `Shape`, `Arr`, `Simd3Op` ...).
@@ -45,8 +47,11 @@ The unit tests cover the bitmask immediates, the kinds and a few decodes. `tests
 against `llvm-mc --disassemble -mcpu=cortex-a78c -M no-aliases` word for word (the register-offset loads and stores
 without `-M no-aliases`): random words in every encoding group, both must agree on whether each is an instruction and
 on its text. It uses the llvm-mc that `LLVM_MC` names, else the one on PATH; if neither is there, the check fails
-unless `LONGSHOT_NO_CLANG=1` is set. `LIFTER_WORDS=<n>` sets the words per group (40000 by default). `tests/print.rs`
-checks the register offsets' text, with and without a shift, and needs no LLVM.
+unless `LONGSHOT_NO_CLANG=1` is set. `LIFTER_WORDS=<n>` sets the words per group (40000 by default).
+`names_llvm_mcs_registers` in the same file checks `Insn::reads` and `Insn::writes` against the operands `llvm-mc
+-show-inst` lists, and `Insn::access` and `Insn::jumps_by` against its text: for every 13th value of bits 10 to 31 and
+all of the small groups, or with more than 40000 `LIFTER_WORDS` for every value (about 10 million words).
+`tests/print.rs` checks the register offsets' text, with and without a shift, and needs no LLVM.
 CI's `rust` job runs it with the rest of the workspace, with `LLVM_MC` set; `LIFTER_WORDS=1000000 cargo test -p a64 --test
 llvm_mc` runs a longer one.
 

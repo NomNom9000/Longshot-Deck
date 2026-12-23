@@ -114,7 +114,7 @@ fn the_lifted_hook_leaves_the_callers_epilogue_in_the_caller() {
     std::fs::create_dir_all(earlier.join("exefs")).unwrap();
     std::fs::write(earlier.join("exefs/earlier.pchtxt"), "@nsobid-00ff\n@enabled\n180 E8FFFF97\n").unwrap();
     let mods = [("earlier".into(), earlier, false), ("hook".into(), d.clone(), false)];
-    let files = patches::collect(&n, &mods, |_| Ok(()), &mut |_| {}).unwrap();
+    let files = patches::collect(&n, &mods, |_, _| Ok(()), &mut |_| {}).unwrap();
     let options = LiftOptions::new(&d, &d);
     let (_, original) = patches::parse_pchtxt(patch, n.image.len() as u64).unwrap();
     for (off, byte) in original {
@@ -167,7 +167,7 @@ fn two_mods_with_the_same_hook_return_in_every_switch_state() {
         std::fs::write(dir.join("exefs/hook.pchtxt"), BL_RETURN_PATCH).unwrap();
         mods.push((m.to_string(), dir, false));
     }
-    let files = patches::collect(&n, &mods, |_| Ok(()), &mut |_| {}).unwrap();
+    let files = patches::collect(&n, &mods, |_, _| Ok(()), &mut |_| {}).unwrap();
     for &(off, byte) in files.iter().flat_map(|f| &f.writes) {
         assert!(image.set_byte(BASE + off, byte));
     }
@@ -266,6 +266,490 @@ fn a_bl_whose_return_address_nothing_reads_runs_the_hooks_way_out_once() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A made-up mod of the read stage's tests: its folder's name, its module's file name, where in main its patch hooks
+/// (0: it brings no patch), whether its module's own code calls main, and the address its module is linked for.
+#[derive(Clone, Copy)]
+struct CodeMod {
+    name: &'static str,
+    file: &'static str,
+    hook: u64,
+    calls_main: bool,
+    linked: u64,
+}
+
+/// Where a console's loader puts a mod's module here, from main's start: after main and `subsdk0`, a page each.
+const LINKED: u64 = 0x2000;
+/// The stub's place in each mod's module.
+const STUB: u64 = 0x60;
+/// What a mod's data patch writes, a word of main's `.data` for each mod, which is 0 in the game.
+const DATA: u32 = 0x5a5a_5a5a;
+
+/// Where the `n`th mod's data patch writes.
+fn data(n: usize) -> u64 {
+    0x340 + 4 * n as u64
+}
+
+/// What main has at each hook.
+const HOOKED: u32 = 0x9100_0400; // add x0, x0, #1
+
+/// The B (or, `link`, the BL) at `from` to `to`.
+fn branch(from: u64, to: u64, link: bool) -> u32 {
+    let words = (to.wrapping_sub(from) as i64 / 4) as u32 & 0x03ff_ffff;
+    (if link { 0x9400_0000 } else { 0x1400_0000 }) | words
+}
+
+/// The first word of the `n`th mod's stub, which no other module has: `movz x9, #n`.
+fn mark(n: usize) -> u32 {
+    0xd280_0009 | (n as u32 + 1) << 5
+}
+
+/// A made-up mod as its folder has it: its module files and its patch files, by name.
+struct FileMod {
+    name: &'static str,
+    modules: Vec<(&'static str, Vec<u8>)>,
+    patches: Vec<(&'static str, String)>,
+}
+
+/// A patch file that writes `words` into main.
+fn pchtxt(words: &[(u64, u32)]) -> String {
+    let line = |&(at, word): &(u64, u32)| format!("{:X} {:08X}\n", 0x100 + at, word.swap_bytes());
+    format!("@nsobid-00ff\n@enabled\n{}", words.iter().map(line).collect::<String>())
+}
+
+/// The files of the `n`th mod: its patches a word of data and a B from its hook to its stub, the stub a word of its own
+/// and a B back to the instruction after the hook.
+fn files_of(n: usize, m: &CodeMod) -> FileMod {
+    let mut code = vec![
+        (0x40, 0xa9bf_7bfd), // stp x29, x30, [sp, #-16]!
+        (0x44, if m.calls_main { branch(m.linked + 0x44, 0x50, true) } else { 0xd503_201f }),
+        (0x48, 0xa8c1_7bfd), // ldp x29, x30, [sp], #16
+        (0x4c, 0xd65f_03c0), // ret
+    ];
+    let mut patches = Vec::new();
+    if m.hook != 0 {
+        code.push((STUB as usize, mark(n)));
+        code.push((STUB as usize + 4, branch(m.linked + STUB + 4, m.hook + 4, false)));
+        patches.push(("hook.pchtxt", pchtxt(&[(m.hook, branch(m.hook, m.linked + STUB, false))])));
+        patches.push(("data.pchtxt", pchtxt(&[(data(n), DATA)])));
+    }
+    FileMod { name: m.name, modules: vec![(m.file, code_module(&code))], patches }
+}
+
+/// `mods` through the builder's read stage ([`read_files`]).
+fn read_mods(d: &Path, mods: &[CodeMod]) -> (Patches, image::Image) {
+    read_files(d, &mods.iter().enumerate().map(|(n, m)| files_of(n, m)).collect::<Vec<_>>())
+}
+
+/// `mods` (the first the highest in the list) through the builder's read stage, over a made-up main, `subsdk0` and
+/// `sdk`: each accepted and on. The patches as the read stage left them, and the image.
+fn read_files(d: &Path, mods: &[FileMod]) -> (Patches, image::Image) {
+    use game_files::code_mods::code_hash;
+
+    let exefs = d.join("exefs");
+    std::fs::create_dir_all(&exefs).unwrap();
+    let mut main: Vec<(usize, u32)> = vec![(0x40, 0xd65f_03c0)]; // ret
+    for hook in (0x50..0xf0).step_by(0x10) {
+        main.extend([(hook, HOOKED), (hook + 4, 0xd65f_03c0)]);
+    }
+    let mut main = code_module(&main);
+    main[0x40..0x42].copy_from_slice(&[0x00, 0xff]); // (its build id)
+    std::fs::write(exefs.join("main"), main).unwrap();
+    for f in ["subsdk0", "sdk"] {
+        std::fs::write(exefs.join(f), code_module(&[(0x40, 0xd65f_03c0)])).unwrap();
+    }
+    let profile = d.join("profile");
+    let (mut list, mut trust) = (Vec::new(), Vec::new());
+    for m in mods {
+        let dir = profile.join("mods").join(m.name);
+        std::fs::create_dir_all(dir.join("exefs")).unwrap();
+        let patches = m.patches.iter().map(|(f, text)| (f, text.as_bytes()));
+        for (f, bytes) in m.modules.iter().map(|(f, bytes)| (f, bytes.as_slice())).chain(patches) {
+            std::fs::write(dir.join("exefs").join(f), bytes).unwrap();
+        }
+        let read = code_mods::InTree { tree: &code_mods::Fs, dir: &dir };
+        let (id, from) = (format!("local/{}", m.name), code_mods::from_content(&read));
+        let hash = code_hash(&code_mods::code_files(&read, true));
+        list.push(format!(r#"{{"id":"{id}","on":true}}"#));
+        trust.push(format!(r#"{{"id":"{id}","from":"{from}","accepted":"{hash}"}}"#));
+    }
+    std::fs::write(profile.join("profile.json"), format!(r#"{{"v":1,"mods":[{}]}}"#, list.join(","))).unwrap();
+    std::fs::write(profile.join("trust.json"), format!(r#"{{"mods":[{}]}}"#, trust.join(","))).unwrap();
+
+    let stage = build_driver::read::ReadStage;
+    let r = Reporter::to(Format::Json, Box::new(std::fs::File::create(d.join("report.jsonl")).unwrap()));
+    let mut patches = stage.patches(&exefs, Some(&profile), &d.join("tables"), &BTreeSet::new(), &r).unwrap();
+    let modules: usize = mods.iter().map(|m| m.modules.len()).sum();
+    assert_eq!(patches.modules.len(), modules, "every mod's code is read");
+    let dir = d.join("image");
+    stage.image(&exefs, &mut patches, &BTreeSet::new(), &dir, &r).unwrap();
+    (patches, image::Image::load(&dir).unwrap())
+}
+
+/// The mods of `mods` that are built in, each checked to run as it does alone: its hook in main goes to its own stub,
+/// the stub back to the instruction after the hook, and its module's call reaches main's function. The hook of one that
+/// is left out is the game's own again, and so is what its data patch wrote where the whole mod goes.
+fn built_in(mods: &[CodeMod], patches: &Patches, image: &image::Image) -> Vec<&'static str> {
+    use a64::Kind;
+
+    let at = |pc: u64| Kind::of(image.word(pc).unwrap(), pc);
+    let mut built = Vec::new();
+    for (n, m) in mods.iter().enumerate() {
+        let id = format!("local/{}", m.name);
+        let file = patches.modules.iter().find(|f| f.mod_name == id).unwrap();
+        let hook = BASE + m.hook;
+        if m.hook != 0 {
+            let (code, word) = (image.word(hook).unwrap(), image.word(BASE + data(n)).unwrap());
+            assert_eq!(code == HOOKED, !file.built, "{id}: its code patch without its module, or the other way round");
+            assert_eq!(word == DATA, !file.whole_mod, "{id}: the data patch of a mod left out, or not that of one on");
+        }
+        if !file.built {
+            continue;
+        }
+        built.push(m.name);
+        let base = file.place.unwrap().0;
+        if m.hook != 0 {
+            let Kind::B(stub) = at(hook) else { panic!("{id}: no hook in main") };
+            assert_eq!(image.word(stub), Some(mark(n)), "{id}: its hook goes to {stub:#x}, not into its own module");
+            assert_eq!(at(stub + 4), Kind::B(hook + 4), "{id}: its stub does not come back to its hook");
+        }
+        if m.calls_main {
+            assert_eq!(at(base + 0x44), Kind::Bl(BASE + 0x50), "{id}: its call does not reach the game's function");
+        }
+    }
+    built
+}
+
+/// Two mods whose modules have different names, each linked where the console puts a mod's module: both alone run, and
+/// together the image has the second one a page further on, where nothing its patch and its code branch to is.
+#[test]
+fn two_mods_linked_for_one_place_never_run_each_others_code() {
+    let first = CodeMod { name: "first", file: "subsdk8", hook: 0x60, calls_main: true, linked: LINKED };
+    let second = CodeMod { name: "second", file: "subsdk9", hook: 0x80, calls_main: true, linked: LINKED };
+    for (name, mods) in [("first", vec![first]), ("second", vec![second])] {
+        let d = scratch(&format!("module-alone-{name}"));
+        let (patches, image) = read_mods(&d, &mods);
+        assert_eq!(built_in(&mods, &patches, &image), [name], "alone");
+        std::fs::remove_dir_all(d).unwrap();
+    }
+    // (whichever is lower in the list, and whichever of the two the file names put first)
+    for mods in [[first, second], [second, first]] {
+        let d = scratch(&format!("modules-{}-last", mods[1].name));
+        let (patches, image) = read_mods(&d, &mods);
+        let built = built_in(&mods, &patches, &image);
+        assert!(built.contains(&mods[1].name), "the lower mod in the list stays: {built:?}");
+        for m in patches.modules.iter().filter(|m| !m.built) {
+            assert!(m.note.contains(&format!("local/{}", mods[1].name)), "why names the other mod: {}", m.note);
+        }
+        std::fs::remove_dir_all(d).unwrap();
+    }
+}
+
+/// A module may reach the game by its own code alone, with no patch file beside it.
+#[test]
+fn a_module_with_no_patch_never_calls_into_the_wrong_place() {
+    let mods = [
+        CodeMod { name: "a", file: "subsdk3", hook: 0, calls_main: true, linked: LINKED },
+        CodeMod { name: "b", file: "subsdk4", hook: 0, calls_main: true, linked: LINKED },
+        CodeMod { name: "c", file: "subsdk5", hook: 0x70, calls_main: false, linked: LINKED },
+    ];
+    let d = scratch("modules-no-patch");
+    let (patches, image) = read_mods(&d, &mods);
+    let built = built_in(&mods, &patches, &image);
+    assert!(built.contains(&"c"), "the lowest in the list stays: {built:?}");
+    std::fs::remove_dir_all(d).unwrap();
+    // (no patch file in any mod)
+    let d = scratch("modules-no-patch-at-all");
+    let (patches, image) = read_mods(&d, &mods[..2]);
+    assert_eq!(built_in(&mods[..2], &patches, &image), ["b"]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// The loader takes one file of a name: of two mods with one, the code of the lower in the list stays, and the rest of
+/// both.
+#[test]
+fn two_mods_with_a_module_of_one_name_keep_the_laters_code() {
+    let mods = [
+        CodeMod { name: "first", file: "subsdk9", hook: 0x60, calls_main: false, linked: LINKED },
+        CodeMod { name: "second", file: "subsdk9", hook: 0x80, calls_main: false, linked: LINKED },
+    ];
+    let d = scratch("modules-one-name");
+    let (patches, image) = read_mods(&d, &mods);
+    assert_eq!(built_in(&mods, &patches, &image), ["second"]);
+    assert!(patches.modules.iter().all(|f| !f.whole_mod), "the higher mod's files, scripts and data patches stay");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// A mod that loses its code only keeps a data patch with the game's own instruction in it where another mod's change of
+/// that instruction is refused for one of the game's hook sites: there is nothing for it to undo.
+#[test]
+fn a_data_patch_stays_where_the_code_it_would_undo_is_refused() {
+    let code = |name, hook| CodeMod { name, file: "subsdk9", hook, calls_main: false, linked: LINKED };
+    let at = 0x50;
+    let run = |site: bool| {
+        let d = scratch(&format!("modules-refused-{site}"));
+        if site {
+            // (a site hooked at the instruction the first mod changes)
+            let sites = d.join("tables").join("sites");
+            std::fs::create_dir_all(&sites).unwrap();
+            let words = format!("{:08x} {:08x}", HOOKED, 0xd65f_03c0u32);
+            let first = format!("d65f03c0 00000000 00000000 00000000 {words}");
+            let site = format!(
+                "format = 1\n[[site]]\nname = \"test.step\"\ndoc = \"d\"\nbuilds.00ff0000 = {{ fn = \"f_80000040\" }}\n\
+                 at = \"after\"\nshape = \"data\"\nthread = \"worker\"\nsignature = \"{first}\"\n\
+                 signature_offset = 0x0\noffset = 0x10\n"
+            );
+            std::fs::write(sites.join("sites.toml"), site).unwrap();
+        }
+        let mut upper = files_of(1, &code("upper", 0x60));
+        upper.patches[1].1 = pchtxt(&[(at, HOOKED), (data(1), DATA)]);
+        let changes = vec![("change.pchtxt", pchtxt(&[(at, 0xd503_201f)]))];
+        let high = FileMod { name: "high", modules: Vec::new(), patches: changes };
+        let (patches, image) = read_files(&d, &[high, upper, files_of(2, &code("lower", 0x80))]);
+        let got = (
+            patches.files[0].kind,
+            image.word(BASE + at).unwrap(),
+            image.word(BASE + data(1)).unwrap(),
+            image.word(BASE + 0x60).unwrap(),
+        );
+        std::fs::remove_dir_all(d).unwrap();
+        got
+    };
+    use game_files::patches::Kind;
+    assert_eq!(run(true), (Kind::Refused, HOOKED, DATA, HOOKED), "the change is refused: the data patch stays");
+    assert_eq!(run(false), (Kind::Code, 0xd503_201f, 0, HOOKED), "the change is in the game: it is not undone");
+}
+
+/// A mod made for its place behind another mod's module, not for the one it has alone, still loads with that mod.
+#[test]
+fn a_module_linked_for_its_place_behind_another_loads_there() {
+    let mods = [
+        CodeMod { name: "first", file: "subsdk8", hook: 0x60, calls_main: true, linked: LINKED },
+        CodeMod { name: "behind", file: "subsdk9", hook: 0x80, calls_main: true, linked: LINKED + 0x1000 },
+    ];
+    let d = scratch("modules-behind");
+    let (patches, image) = read_mods(&d, &mods);
+    assert_eq!(built_in(&mods, &patches, &image), ["first", "behind"]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// The names of `mods` with every module of theirs built in, through the read stage: with a `?` where the build says
+/// that it is not sure of one.
+fn stay(name: &str, mods: &[FileMod]) -> Vec<String> {
+    let d = scratch(name);
+    let (patches, _) = read_files(&d, mods);
+    let built = |m: &&FileMod| {
+        let id = format!("local/{}", m.name);
+        patches.modules.iter().filter(|f| f.mod_name == id).all(|f| f.built)
+    };
+    let said = std::fs::read_to_string(d.join("report.jsonl")).unwrap();
+    let doubt =
+        |m: &FileMod| said.lines().any(|l| l.contains("mod_not_sure") && l.contains(&format!("\"local/{} ", m.name)));
+    let named = |m: &FileMod| format!("{}{}", m.name, if doubt(m) { "?" } else { "" });
+    let names = mods.iter().filter(built).map(named).collect();
+    std::fs::remove_dir_all(d).unwrap();
+    names
+}
+
+/// A mod with only a module that runs at any address.
+fn anywhere(name: &'static str, file: &'static str) -> FileMod {
+    files_of(0, &CodeMod { name, file, hook: 0, calls_main: false, linked: LINKED })
+}
+
+/// A lone code mod whose hooks call functions its module does not name, at the console's place or made for one behind
+/// another mod's: there is nothing for it to be in the way of.
+#[test]
+fn a_lone_mod_with_unnamed_functions_stays() {
+    for linked in [LINKED, LINKED + 0x1000] {
+        let hook = pchtxt(&[(0x60, branch(0x60, linked + 0x60, true))]);
+        let code = code_module(&[(0x40, 0xd65f_03c0), (0x60, 0xd65f_03c0)]);
+        let lone = FileMod { name: "lone", modules: vec![("subsdk9", code)], patches: vec![("hook.pchtxt", hook)] };
+        assert_eq!(stay("module-lone", &[lone]), ["lone"]);
+    }
+}
+
+/// Behind another mod's module, with hooks that call functions its module does not name: it works, so it stays, with a
+/// word to the player: nothing but the place shows that it does.
+#[test]
+fn a_mod_linked_behind_another_with_unnamed_functions_stays() {
+    let hook = pchtxt(&[(0x80, branch(0x80, LINKED + 0x1060, true))]);
+    let code = code_module(&[(0x40, 0xd65f_03c0), (0x60, 0xd65f_03c0)]);
+    let behind = FileMod { name: "behind", modules: vec![("subsdk9", code)], patches: vec![("hook.pchtxt", hook)] };
+    let first = CodeMod { name: "first", file: "subsdk8", hook: 0x60, calls_main: true, linked: LINKED };
+    assert_eq!(stay("module-behind-unnamed", &[behind, files_of(1, &first)]), ["behind?", "first"]);
+}
+
+/// A module of two pages linked behind another of two, but built in behind one of a single page: its hook still goes
+/// into it, a page past the code it was made for.
+#[test]
+fn a_module_a_page_from_its_place_never_runs() {
+    let mods = [
+        CodeMod { name: "behind", file: "subsdk9", hook: 0x80, calls_main: true, linked: LINKED + 0x2000 },
+        CodeMod { name: "first", file: "subsdk8", hook: 0x60, calls_main: true, linked: LINKED },
+    ];
+    let d = scratch("modules-a-page-off");
+    let mut files = [files_of(0, &mods[0]), files_of(1, &mods[1])];
+    files[0].modules[0].1[0x3c..0x40].copy_from_slice(&0x1040u32.to_le_bytes()); // (its bss: a second page)
+    let (patches, image) = read_files(&d, &files);
+    assert_eq!(built_in(&mods, &patches, &image), ["first"]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// Code only a mod's patches enter, which no table of its module names, calls the game's `sdk`: behind another mod's
+/// module `sdk` is a page on.
+#[test]
+fn code_only_a_patch_enters_never_calls_into_the_wrong_place() {
+    let to_sdk = |from: u64| branch(from, 0x1040, true); // (a function of sdk's, right after the module)
+    let stub = code_module(&[
+        (0x40, 0xd65f_03c0), // ret
+        (0x60, to_sdk(0x60)),
+        (0x64, branch(LINKED + 0x64, 0x64, false)),
+    ]);
+    let hook = pchtxt(&[(0x60, branch(0x60, LINKED + 0x60, false))]);
+    let one = FileMod { name: "one", modules: vec![("subsdk8", stub)], patches: vec![("hook.pchtxt", hook)] };
+    assert_eq!(stay("module-stub", &[one, anywhere("any", "subsdk9")]), ["any"]);
+    // (in a mod's second module, entered from its first)
+    let enters = code_module(&[(0x40, branch(0x40, 0x1060, true)), (0x44, 0xd65f_03c0)]);
+    let entered = code_module(&[(0x40, 0xd65f_03c0), (0x60, to_sdk(0x60)), (0x64, 0xd65f_03c0)]);
+    let two = FileMod { name: "two", modules: vec![("subsdk7", enters), ("subsdk8", entered)], patches: Vec::new() };
+    assert_eq!(stay("module-stub-second", &[two, anywhere("any", "subsdk9")]), ["any"]);
+}
+
+/// What a mod's code shows of its place beside another's module: the mod is left out, or stays, with a word to the
+/// player or without.
+const OUT: &str = "";
+const WARNED: &str = "one?";
+const FINE: &str = "one";
+
+/// `one`, a mod of the module `words` are the code of, beside a mod whose module runs anywhere, `other`, and alone,
+/// where it always stays and the build says nothing.
+fn beside(what: &str, module: &[u8], other: &'static str) -> Vec<String> {
+    let one = || FileMod { name: "one", modules: vec![("subsdk8", module.to_vec())], patches: Vec::new() };
+    assert_eq!(stay(&format!("{what}-alone"), &[one()]), [FINE], "{what}, alone");
+    stay(&format!("{what}-beside"), &[one(), anywhere("any", other)])
+}
+
+/// The mods that stay where `one` does as `shows` says.
+fn with_any(shows: &'static str) -> Vec<&'static str> {
+    [shows, "any"].into_iter().filter(|s| !s.is_empty()).collect()
+}
+
+/// A module of the code `words` and a return. `full`: its bss ends where its last page does.
+fn ending(words: &[u32], full: bool) -> Vec<u8> {
+    let words = words.iter().chain(&[0xd65f_03c0]).enumerate().map(|(i, &w)| (0x40 + 4 * i, w));
+    let mut module = code_module(&words.collect::<Vec<_>>());
+    if full {
+        module[0x3c..0x40].copy_from_slice(&0xc80u32.to_le_bytes());
+    }
+    module
+}
+
+/// The page right after a module is the next one's: code that goes to it needs `sdk` there, and so does code that reads
+/// it, but where the module ends right before it and something of its own with no bytes may be there. The module's own
+/// end is there too, which code compares with; where nothing shows which of the two it is, the build says so.
+#[test]
+fn the_page_after_a_module_is_the_next_ones() {
+    const ADRP: u32 = 0xb000_0000; // adrp x0, the next page
+    const ADR: u32 = 0x1000_7e00; // adr x0, the same address (from 0x40)
+    const TAKE: u32 = 0x9100_0000; // add x0, x0, #0
+    const COPY: u32 = 0xaa00_03e9; // mov x9, x0
+    const READ: [u32; 2] = [0xf940_0000, 0xf940_0120]; // ldr x0, [x0]; ldr x0, [x9]
+    const GO: u32 = 0xd61f_0200; // br x16
+    const DONE: u32 = 0xd280_0000; // mov x0, #0
+    // (what it shows in a module that ends inside its last page, and in one that fills it)
+    let cases: [(&str, &[u32], [&'static str; 2]); 23] = [
+        ("called", &[branch(0x40, 0x1000, true)], [OUT; 2]),
+        // (add x16, x0, #0; then br x16, blr x16)
+        ("gone-to-by-register", &[ADRP, 0x9100_0010, GO], [OUT; 2]),
+        ("called-by-register", &[ADRP, 0x9100_0010, 0xd63f_0200], [OUT; 2]),
+        ("gone-to-by-a-copied-page", &[ADRP, COPY, 0x9100_0130, GO], [OUT; 2]), // add x16, x9, #0
+        ("read", &[ADRP, READ[0]], [OUT, WARNED]),
+        ("read-in-it", &[ADRP, 0x9100_2000, READ[0]], [OUT, WARNED]), // add x0, x0, #8
+        ("read-by-a-copy", &[ADRP, TAKE, COPY, READ[1]], [OUT, WARNED]),
+        ("read-by-adr", &[ADR, READ[0]], [OUT, WARNED]),
+        ("read-by-an-unsigned-index", &[ADRP, TAKE, 0xf862_5800], [OUT, WARNED]), // ldr x0, [x0, w2, uxtw #3]
+        // (adrp x0, this page; add x0, x0, #0xff8; ldr xzr, [x0], #8, which moves on to the page after)
+        ("read-after-a-dropped-load", &[0x9000_0000, 0x913f_e000, 0xf840_841f, READ[0]], [OUT, WARNED]),
+        ("word-not-known", &[ADRP, 0xd940_0001, DONE], [WARNED; 2]), // ldapur x1, [x0], of a later architecture
+        ("read-behind-a-test", &[ADRP, 0xb400_0041, READ[0], DONE], [WARNED; 2]), // cbz x1, +8
+        ("written-by-an-index", &[ADRP, TAKE, 0xf822_681f, DONE], [WARNED; 2]), // str xzr, [x0, x2]
+        ("end-kept", &[ADRP, TAKE, 0xf900_03e0, DONE], [WARNED; 2]), // str x0, [sp]
+        ("page-kept", &[ADRP, 0xf900_03e0, DONE], [WARNED; 2]),
+        ("end-handed-over", &[0xb000_0008, 0x9100_0108], [WARNED; 2]), // adrp x8, the next page; add x8, x8, #0
+        ("place-in-it-returned", &[ADRP, 0x9100_2000], [WARNED; 2]),
+        // (cmp x1, x0; cmp x2, x9; add x0, x0, #0xfff; ldur x0, [x0, #-8])
+        ("end", &[ADRP, TAKE, 0xeb00_003f, DONE], [FINE; 2]),
+        ("end-by-adr", &[ADR, 0xeb00_003f, DONE], [FINE; 2]),
+        ("end-by-a-copy", &[ADRP, TAKE, COPY, 0xeb09_005f, DONE], [FINE; 2]),
+        ("end-rounded-up", &[ADRP, TAKE, 0x913f_fc00, DONE], [FINE; 2]),
+        ("last-word", &[ADRP, TAKE, 0xf85f_8000], [FINE; 2]),
+        // (add x1, x0, #0; adrp x0, this page; add x0, x0, #0x40; mov x1, #0: the start, in the same register)
+        ("register-used-again", &[ADRP, 0x9100_0001, 0x9000_0000, 0x9101_0000, 0xd280_0001], [FINE; 2]),
+    ];
+    for (name, words, shows) in cases {
+        for (full, shows) in [false, true].into_iter().zip(shows) {
+            let stays = beside(&format!("module-end-{name}-{full}"), &ending(words, full), "subsdk9");
+            assert_eq!(stays, with_any(shows), "{name}, full: {full}");
+        }
+        // (the page is the mod's own second module's, right behind the first; then another's, between them)
+        let modules = || vec![("subsdk7", ending(words, false)), ("subsdk9", ending(&[], false))];
+        let two = || FileMod { name: "one", modules: modules(), patches: Vec::new() };
+        let behind = stay(&format!("module-end-two-{name}"), &[two(), anywhere("any", "subsdk6")]);
+        assert_eq!(behind, ["one", "any"], "{name}, two back to back");
+        let between = stay(&format!("module-end-between-{name}"), &[two(), anywhere("any", "subsdk8")]);
+        assert_eq!(between, with_any(shows[0]), "{name}, another between the two");
+    }
+}
+
+/// A module's start: the page before it is the one's in front. Its own first page and the rest of its last one, past
+/// where its data ends, move with it.
+#[test]
+fn the_page_before_a_module_is_another_ones() {
+    const OWN: u32 = 0x9000_0000; // adrp x0, this page
+    const FRONT: u32 = 0xf0ff_ffe0; // adrp x0, the page before
+    let cases: [(&str, &[u32], &'static str); 7] = [
+        ("called", &[branch(0x40, -0xfc0i64 as u64, true)], OUT),
+        ("last-word", &[FRONT, 0xf947_fc00], OUT), // ldr x0, [x0, #0xff8]
+        ("gone-to-by-register", &[FRONT, 0x9101_0010, 0xd61f_0200], OUT), // add x16, x0, #0x40; br x16
+        ("returned", &[FRONT, 0x9102_0000], WARNED), // add x0, x0, #0x80
+        ("own-start", &[OWN, 0x9100_0000, 0xf940_0000], FINE), // add x0, x0, #0; ldr x0, [x0]
+        ("own-start-called", &[branch(0x40, 0, true)], FINE),
+        ("own-last-page", &[OWN, 0xf947_fc00], FINE),
+    ];
+    for (name, words, shows) in cases {
+        let stays = beside(&format!("module-start-{name}"), &ending(words, false), "subsdk7");
+        assert_eq!(stays, with_any(shows), "{name}");
+    }
+}
+
+/// A mod's second patch file puts the game's own instruction back over its first one's branch: the branch is never in
+/// the game, so it needs no place. In the other order it is.
+#[test]
+fn a_branch_a_mods_later_file_takes_back_needs_no_place() {
+    let hook = || pchtxt(&[(0x80, branch(0x80, LINKED + 0x40, false))]);
+    let back = || pchtxt(&[(0x80, HOOKED)]);
+    let fixed =
+        || files_of(1, &CodeMod { name: "fixed", file: "subsdk8", hook: 0x60, calls_main: true, linked: LINKED });
+    for (name, patches, stays) in [
+        ("back", vec![("a.pchtxt", hook()), ("b.pchtxt", back())], vec!["taken", "fixed"]),
+        ("hooked", vec![("a.pchtxt", back()), ("b.pchtxt", hook())], vec!["fixed"]),
+    ] {
+        let taken = FileMod { patches, ..anywhere("taken", "subsdk9") };
+        assert_eq!(stay(&format!("module-taken-{name}"), &[taken, fixed()]), stays, "{name}");
+    }
+}
+
+/// Modules that run at any address load together, wherever the others put them.
+#[test]
+fn modules_that_run_anywhere_load_together() {
+    let any = |name, file| CodeMod { name, file, hook: 0, calls_main: false, linked: LINKED };
+    let fixed = CodeMod { name: "fixed", file: "subsdk2", hook: 0x60, calls_main: true, linked: LINKED };
+    let mods = [any("a", "subsdk7"), fixed, any("b", "subsdk8")];
+    let d = scratch("modules-anywhere");
+    let (patches, image) = read_mods(&d, &mods);
+    assert_eq!(built_in(&mods, &patches, &image), ["a", "fixed", "b"]);
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 /// The read stage, standing in: the exefs is main.npdm alone, the image the one above, the romfs nothing.
 struct FakeGame {
     romfs_done: AtomicBool,
@@ -290,7 +774,7 @@ impl GameFiles for FakeGame {
         build_base::fsx::write_if_changed(&exefs.join("main.npdm"), &npdm)?;
         Ok(GameRead { build_id: "00ff".into(), title: None })
     }
-    fn patches(&self, _: &Path, _: Option<&Path>, _: &Path, _: &Reporter) -> Result<Patches> {
+    fn patches(&self, _: &Path, _: Option<&Path>, _: &Path, _: &BTreeSet<String>, _: &Reporter) -> Result<Patches> {
         Ok(Patches::default())
     }
     fn image(&self, _: &Path, _: &mut Patches, _: &BTreeSet<String>, image: &Path, _: &Reporter) -> Result<()> {
@@ -987,7 +1471,7 @@ impl GameFiles for SwitchedGame {
         build_base::fsx::write_if_changed(&exefs.join("main"), &nso(&memory(&[])))?;
         Ok(read)
     }
-    fn patches(&self, exefs: &Path, _: Option<&Path>, _: &Path, _: &Reporter) -> Result<Patches> {
+    fn patches(&self, exefs: &Path, _: Option<&Path>, _: &Path, _: &BTreeSet<String>, _: &Reporter) -> Result<Patches> {
         let main = game_files::nso::Nso::load(&exefs.join("main"))?;
         let files = self.files();
         Ok(Patches {

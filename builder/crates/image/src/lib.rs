@@ -7,6 +7,7 @@
 //! writes, not its code.
 
 pub mod build;
+pub mod fits;
 
 use serde::Deserialize;
 use std::collections::BTreeMap;

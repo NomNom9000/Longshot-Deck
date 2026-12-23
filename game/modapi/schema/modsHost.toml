@@ -111,6 +111,8 @@ export interface ModsHostMod {
   /** Its warning says where to accept it instead (the confined game cannot keep a yes): no Accept. */
   readonly acceptElsewhere: boolean;
   readonly build: boolean;
+  /** None of it loads, for a reason `note` says (the build left it out whole, its code waits). */
+  readonly held: boolean;
   readonly dependents: readonly string[];
   readonly modules: string;
   readonly cheatsFolder: string;
@@ -260,8 +262,8 @@ name = "startupFailed"
 since = "0.1"
 permission = "mods.host"
 contexts = ["mod"]
-doc = """How many of the player's mods with a manifest, on at this start, did not load or start, or could not add its \
-content; null until every mod of the start has had its start. Taken once, then the same for the \
+doc = """How many of the player's mods, on at this start, did not load or start, or could not add its content: those with a \
+manifest, and those made for the emulators that the build left out whole; null until every mod of the start has had its start. Taken once, then the same for the \
 session: a mod switched or added later changes nothing. \
 Not counted: one that waits for the player (permissions, its code's warning, a build), and Longshot's own."""
 returns = { type = "int?", doc = "The number; null while mods are still starting." }

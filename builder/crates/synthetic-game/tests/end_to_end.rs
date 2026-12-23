@@ -202,8 +202,15 @@ impl GameFiles for SyntheticRead {
     fn read_exefs(&self, game: &GameSource, exefs: &Path, staging: &Path, r: &Reporter) -> Result<GameRead> {
         build_driver::read::read_exefs_of(game, exefs, staging, r, &[&build_id_hex()])
     }
-    fn patches(&self, exefs: &Path, profile: Option<&Path>, tables: &Path, r: &Reporter) -> Result<Patches> {
-        ReadStage.patches(exefs, profile, tables, r)
+    fn patches(
+        &self,
+        exefs: &Path,
+        profile: Option<&Path>,
+        tables: &Path,
+        hle: &BTreeSet<String>,
+        r: &Reporter,
+    ) -> Result<Patches> {
+        ReadStage.patches(exefs, profile, tables, hle, r)
     }
     fn image(&self, exefs: &Path, p: &mut Patches, hle: &BTreeSet<String>, image: &Path, r: &Reporter) -> Result<()> {
         ReadStage.image(exefs, p, hle, image, r)

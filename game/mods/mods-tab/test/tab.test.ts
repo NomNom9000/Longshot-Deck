@@ -410,6 +410,8 @@ export default {
       ["stopped", { page: { status: "stopped", canRestart: true } }, "Stopped"],
       ["failed", { page: { status: "failed", canRestart: true } }, "Failed"],
       ["notLoaded", { page: { status: "notLoaded" } }, "Not loaded"], ["cannot", { page: { status: "cannot" } }, "Cannot run"],
+      ["held", { held: true, page: null }, "Not loaded"], ["files", { page: null }, "On"],
+      ["held off", { held: true, enabled: false, page: null }, "Off"],
       ["unsafe", { page: { permissions: unsafe } }, "On"], ["on", {}, "On"],
     ] as const;
     await start(game, { mods: mods.map(([id, m]) => ({ id: `local/${id}`, name: id, ...m })) });

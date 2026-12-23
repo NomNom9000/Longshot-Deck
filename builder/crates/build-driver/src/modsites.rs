@@ -83,6 +83,15 @@ pub fn collect(profile: Option<&Path>, store: Option<&Path>, log: &mut dyn FnMut
     out
 }
 
+/// The sites of each mod the read stage left out whole (`modules`: `image::fits::keep`) left out too, with its reason.
+pub fn leave_out(found: &mut [Found], modules: &[game_files::modules::ModuleFile]) {
+    for f in found {
+        if let Some(m) = modules.iter().find(|m| m.whole_mod && m.mod_name == f.id) {
+            (f.text, f.why) = (None, m.note.clone());
+        }
+    }
+}
+
 /// The tables the lift is given: the taken mods', in order.
 pub fn taken(found: &[Found]) -> Vec<ModTable> {
     found
@@ -123,6 +132,27 @@ mod tests {
 
     fn from_of(dir: &std::path::Path) -> String {
         ::code_mods::from_content(&::code_mods::InTree { tree: &::code_mods::Fs, dir })
+    }
+
+    /// A mod left out whole for its code module brings no hook site; one whose module alone is left out keeps its own.
+    #[test]
+    fn the_sites_of_a_mod_left_out_whole_are_left_out() {
+        let found = |id: &str| Found { id: id.into(), hash: "h".into(), text: Some("t".into()), why: String::new() };
+        let module = |id: &str, whole_mod: bool| game_files::modules::ModuleFile {
+            mod_name: id.into(),
+            file: "subsdk9".into(),
+            hash: "0".into(),
+            built: false,
+            whole_mod,
+            note: "why".into(),
+            place: None,
+            path: std::path::PathBuf::new(),
+        };
+        let mut list = [found("x/a"), found("x/b"), found("x/c")];
+        leave_out(&mut list, &[module("x/a", true), module("x/b", false)]);
+        assert_eq!((list[0].text.as_deref(), list[0].why.as_str()), (None, "why"));
+        assert!(list[1..].iter().all(|f| f.text.is_some() && f.why.is_empty()));
+        assert_eq!(taken(&list).len(), 2);
     }
 
     #[test]

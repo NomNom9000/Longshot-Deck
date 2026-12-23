@@ -55,7 +55,7 @@ pub fn unlink(nso: &mut Nso) -> Vec<u64> {
     roots.extend(&nso.eh_funcs);
     roots.extend(nso.symbols.iter().filter(|s| s.defined && s.kind == 2).map(|s| s.value));
     roots.extend([DT_INIT, DT_FINI].iter().filter_map(|t| nso.dynamic.get(t)).flatten());
-    roots.extend(relocated(nso));
+    roots.extend(relocated(nso).map(|r| r.1));
     // (each with whether the walk to it stored X30 since its root: a function that calls and later returns saves its
     // return address first, as the hook whose way out the helper runs does)
     let mut todo: Vec<(u64, bool)> = roots.into_iter().map(|r| (r, false)).collect();
@@ -111,13 +111,13 @@ fn saves_link(insn: &Insn) -> bool {
     }
 }
 
-/// The addresses a relocation writes: RELATIVE's, and ABS64's, GLOB_DAT's or JUMP_SLOT's of a symbol the module
-/// defines.
-fn relocated(nso: &Nso) -> impl Iterator<Item = u64> + '_ {
+/// The addresses a relocation writes, each after the place it writes it to: RELATIVE's, and ABS64's, GLOB_DAT's or
+/// JUMP_SLOT's of a symbol the module defines.
+pub(crate) fn relocated(nso: &Nso) -> impl Iterator<Item = (u64, u64)> + '_ {
     nso.relocs.iter().filter_map(|r| match (r.kind, r.symbol.and_then(|i| nso.symbols.get(i))) {
-        (RelocKind::Relative, _) => Some(r.addend as u64),
+        (RelocKind::Relative, _) => Some((r.offset, r.addend as u64)),
         (RelocKind::Abs64 | RelocKind::GlobDat | RelocKind::JumpSlot, Some(s)) if s.defined => {
-            Some(s.value.wrapping_add_signed(r.addend))
+            Some((r.offset, s.value.wrapping_add_signed(r.addend)))
         }
         _ => None,
     })
@@ -126,7 +126,7 @@ fn relocated(nso: &Nso) -> impl Iterator<Item = u64> + '_ {
 /// The addresses the ADR or ADRP `insn` at `pc` takes, each with whether it is ADRP's page alone: ADR's, ADRP's page,
 /// and its sum with each ADD of the page's register the code reaches with it ([`a64::page_adds`]) or in the next four
 /// instructions, whatever is between (code that breaks the calling convention may still have the page after a call).
-fn adr_refs(nso: &Nso, text: &Range<u64>, pc: u64, insn: &Insn) -> Vec<(u64, bool)> {
+pub(crate) fn adr_refs(nso: &Nso, text: &Range<u64>, pc: u64, insn: &Insn) -> Vec<(u64, bool)> {
     let (Some(v), Insn::Adr { page, rd, .. }) = (insn.adr_target(pc), insn) else { return Vec::new() };
     let mut refs = vec![(v, *page)];
     if *page {
@@ -145,7 +145,7 @@ fn adr_refs(nso: &Nso, text: &Range<u64>, pc: u64, insn: &Insn) -> Vec<(u64, boo
 /// The addresses in `.text` the module takes anywhere in it (data too, which only keeps a BL): what its relocations
 /// write and its ADR and ADRP+ADD take; then the pages ADRP takes, which may be one too.
 fn taken(nso: &Nso, text: &Range<u64>) -> (HashSet<u64>, HashSet<u64>) {
-    let mut at: HashSet<u64> = relocated(nso).collect();
+    let mut at: HashSet<u64> = relocated(nso).map(|r| r.1).collect();
     let mut pages = HashSet::new();
     for pc in text.clone().step_by(4) {
         let Some(insn) = a64::decode(le32(&nso.image, pc as usize)) else { continue };

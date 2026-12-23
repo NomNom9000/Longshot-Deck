@@ -100,7 +100,8 @@ you start playing: **1 mod did not load. See why in the Mods tab.** Open Longsho
 **Cannot run**; open it to read why. This can happen to a mod that worked before, after an update of Longshot: tell the
 mod's author what it says there.
 
-The message doesn't cover [mods made for emulators](#mods-made-for-emulators), a mod whose `mod.toml` can't be read,
+Of the [mods made for emulators](#mods-made-for-emulators), the message covers only one that was left out of the game
+because its code needs the same place as another mod's. It doesn't cover a mod whose `mod.toml` can't be read,
 a mod that waits for your approval, or one that stops later while you play. If a mod seems to do nothing and there was
 no message, look at the **Mods** tab.
 
@@ -134,6 +135,14 @@ Longshot also plays the usual Switch mod layouts, as a `.zip` or a folder:
 
 Code modules that patch the game when they start (exlaunch and similar), and cheats that change the game's code. The
 mod's page in the **Mods** tab tells you when part of a mod is left out, and why.
+
+Some mods with a compiled code module (a `subsdk` file in their `exefs` folder) need the same place in the game's memory,
+so only one of them can be on at a time. Longshot keeps the one lower in your list, leaves the other out, and tells you
+which when it builds the game. To use the other one, turn the first off or move the other below it, then build again.
+If the two files have the same name, only the other mod's code is left out: the rest of it stays on and may only half
+work.
+Sometimes the build can't tell whether two of them work together. Then it keeps both and says so: if the game stops or
+misbehaves, turn one of them off and build again.
 
 ## Mods and safety
 

@@ -442,7 +442,8 @@ pub(crate) fn resolve_cmd(rest: &[OsString], cx: &BuilderCx<'_>, out: &mut Out) 
     let res = st.loader.resolved();
     let order = order_ids(&st);
     let mut off = Vec::new();
-    for r in st.loader.rows().iter().filter(|r| r.enabled && r.is_manifest()) {
+    // (a mod of the emulators' layout has no needs to resolve, but the build may have left it out whole)
+    for r in st.loader.rows().iter().filter(|r| r.enabled && (r.is_manifest() || r.held.is_some())) {
         match r.state {
             State::Broken | State::Held => off.push(json!({
                 "id": r.id, "reason": if r.state == State::Broken { "broken" } else { "held" }, "other": null,

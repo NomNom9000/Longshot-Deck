@@ -74,7 +74,7 @@ fn collect_mods(n: &Nso, patches: &[(&str, bool, Code)]) -> Vec<PatchFile> {
         }
     }
     let mut lines = Vec::new();
-    let files = collect(n, &mods, |_| Ok(()), &mut |line| lines.push(line)).unwrap();
+    let files = collect(n, &mods, |_, _| Ok(()), &mut |line| lines.push(line)).unwrap();
     for f in &files {
         for note in f.note.split("; ").filter(|s| !s.is_empty()) {
             let note = note.strip_prefix("Overlap: ").unwrap_or(note);
