@@ -258,9 +258,7 @@ impl Core {
     pub(super) fn reorder_press(&mut self, w: Key, h: &Hit, p: [f32; 2]) {
         let k = (h.serial, h.id);
         let Some(mut r) = self.reorder_of(k) else { return };
-        let mut scrollers = h.scrollers.clone();
-        scrollers.extend(self.slot_scrollers(k));
-        let scroll = scrollers.first().map(|s| (*s, self.scroll_now(*s)));
+        let scroll = h.scrollers.first().map(|s| (*s, self.scroll_now(*s)));
         r.pointer = Some(ReorderPointer { y: p[1], scroll, moved: false });
         let (list, from, place) = (r.list, r.from, r.place(r.from));
         let item = r.items.get(from).copied();

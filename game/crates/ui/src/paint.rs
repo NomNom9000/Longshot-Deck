@@ -21,6 +21,9 @@ use crate::text::{self, Editor, Fonts, TextAlign, TextStyle};
 use crate::widgets::{Key, Widgets, list_range};
 use parley::Alignment;
 
+/// The Scrolls and Lists a node scrolls in, innermost first: one list for all that scroll in the same.
+pub type Scrollers = Arc<[Key]>;
+
 /// A control the input can reach, where it was drawn.
 #[derive(Debug, Clone)]
 pub struct Hit {
@@ -38,8 +41,9 @@ pub struct Hit {
     pub visible: [f32; 4],
     /// Its props.
     pub props: Arc<NodeProps>,
-    /// The Scrolls and Lists it scrolls in, innermost first (a slot filler's: then its slot's).
-    pub scrollers: Vec<Key>,
+    /// The Scrolls and Lists it scrolls in, innermost first (a slot filler's: then those round its slot, and round the
+    /// slot that one's filler is in).
+    pub scrollers: Scrollers,
     /// Horizontal bounds in target pixels of a Slider's track or a Choice's central value.
     pub span: Option<[f32; 2]>,
     /// The direction used by keyboard and pointer stepping.
@@ -64,6 +68,14 @@ pub enum FieldPart {
 }
 
 impl Hit {
+    /// This one, a slot filler's, as its slot shows it: cut to the slot's `view`, in `scrollers`.
+    #[must_use]
+    pub fn placed(&self, view: [f32; 4], scrollers: Scrollers) -> Self {
+        let Self { serial, id, kind, rect, scale, visible, ref props, scrollers: _, span, rtl, thumb } = *self;
+        let (visible, props) = (crate::draw::intersect(visible, view), Arc::clone(props));
+        Self { serial, id, kind, rect, scale, visible, props, scrollers, span, rtl, thumb }
+    }
+
     /// Use the painted boundaries for both hover and clicks.
     pub fn choice_part(&self, x: f32) -> Option<FieldPart> {
         if self.kind != Kind::Choice || self.props.banner {
@@ -122,7 +134,7 @@ fn is_section_title(p: &NodeProps) -> bool {
 }
 
 /// A Slot as painted: its id, its box and what of it shows (pixels), the Scrolls it is in, and whether it is inert.
-pub type SlotPlace = (u32, [f32; 4], [f32; 4], Vec<Key>, bool);
+pub type SlotPlace = (u32, [f32; 4], [f32; 4], Scrollers, bool);
 
 /// What a root painted, besides its list.
 #[derive(Debug, Default)]
@@ -485,7 +497,7 @@ impl P<'_, '_> {
             scale: s,
             visible: hit,
             props: Arc::clone(props),
-            scrollers: Vec::new(),
+            scrollers: Arc::default(),
             span: None,
             thumb: None,
             rtl: false,
@@ -664,7 +676,7 @@ impl P<'_, '_> {
 
     /// A node and its children, moved and scaled as its `translate` and `scale` say (an animation's now, if it
     /// animates).
-    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key]) {
+    fn node(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &Scrollers) {
         let Some(n) = self.lay.nodes.get(i) else { return };
         // (a map's anchor or side: hidden off the map, else cut to the map (an anchor) or to the room beside it (a side,
         //  whatever it is inside), not to its parent's clip)
@@ -721,9 +733,9 @@ impl P<'_, '_> {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn body(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &[Key], look: Option<Look>) {
+    fn body(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &Scrollers, look: Option<Look>) {
         let Some(n) = self.lay.nodes.get(i).cloned() else { return };
-        let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, builtin, .. } = n;
+        let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, builtin, hidden, .. } = n;
         let value = |p: usize, own: [f32; 4]| look.map_or(own, |l| l.0[p]);
         if c.layout.display == taffy::style::Display::None {
             return;
@@ -775,7 +787,7 @@ impl P<'_, '_> {
                 self.shape(halo, fill, [radius; 4], ([0.0; 4], [0.0; 4]), clip);
             }
         }
-        if let Some(p) = &props.page {
+        if let Some(p) = props.page.as_ref().filter(|_| !hidden) {
             let scroll = if kind == Kind::Scroll { Some(key) } else { scrollers.first().copied() };
             self.out.pages.push((Arc::clone(p), scroll));
         }
@@ -857,7 +869,7 @@ impl P<'_, '_> {
             {
                 visible = crate::draw::intersect(visible, c.rect);
             }
-            for sid in scrollers {
+            for sid in scrollers.iter() {
                 if let Some(h) = self.out.hits.iter().find(|h| (h.serial, h.id) == *sid) {
                     visible = crate::draw::intersect(visible, h.visible);
                 }
@@ -870,7 +882,7 @@ impl P<'_, '_> {
                 scale: s,
                 visible,
                 props: Arc::clone(&props),
-                scrollers: scrollers.to_vec(),
+                scrollers: Arc::clone(scrollers),
                 span: None,
                 thumb: None,
                 rtl,
@@ -977,7 +989,7 @@ impl P<'_, '_> {
             }
             Kind::Slot => {
                 let mut visible = r;
-                for sk in scrollers {
+                for sk in scrollers.iter() {
                     if let Some(h) = self.out.hits.iter().find(|h| (h.serial, h.id) == *sk) {
                         visible = crate::draw::intersect(visible, h.visible);
                     }
@@ -987,7 +999,7 @@ impl P<'_, '_> {
                 {
                     visible = crate::draw::intersect(visible, c.rect);
                 }
-                self.out.slots.push((id, r, visible, scrollers.to_vec(), self.inert > 0));
+                self.out.slots.push((id, r, visible, Arc::clone(scrollers), self.inert > 0));
             }
             Kind::Icon => {
                 if let Some(ix) = props.icon {
@@ -1321,14 +1333,16 @@ impl P<'_, '_> {
         let scrolls = matches!(kind, Kind::Scroll | Kind::List);
         let mut cut = clip;
         let mut shift2 = shift;
-        let mut inner = scrollers.to_vec();
+        let within: Scrollers;
+        let mut inner = scrollers;
         if scrolls || c.clips() || kind == Kind::Window {
             cut = self.out.list.clip(clip, inside, crate::draw::inner_radii(radii, bw));
         }
         if scrolls {
             let off = self.cx.widgets.scroll.get(&key).copied().unwrap_or([0.0; 2]);
             shift2 = [shift[0] + off[0], shift[1] + off[1]];
-            inner.insert(0, key);
+            within = std::iter::once(key).chain(scrollers.iter().copied()).collect();
+            inner = &within;
             if let Some(h) = self.out.hits.iter_mut().rev().find(|h| h.id == id) {
                 h.visible = crate::draw::intersect(h.visible, inside);
             }
@@ -1389,7 +1403,7 @@ impl P<'_, '_> {
             let sides = [rect(inside[0], inside[1], at, inside[3]), rect(at, inside[1], inside[2], inside[3])];
             for (n, k) in kids.into_iter().take(2).enumerate() {
                 let side = self.out.list.clip(cut, sides[n], [0.0; 4]);
-                self.node(k, shift2, a, side, &inner);
+                self.node(k, shift2, a, side, inner);
             }
             let w = 2.0 * s;
             self.shape(
@@ -1415,7 +1429,7 @@ impl P<'_, '_> {
             kids.push(k);
         }
         for k in kids {
-            self.node(k, shift2, a, cut, &inner);
+            self.node(k, shift2, a, cut, inner);
         }
         self.inert -= u32::from(props.inert);
         // (a Scroll's or List's scrollbar, the launcher's: thin, sand at half, at its end; with the pointer only (the
@@ -2024,7 +2038,7 @@ pub fn paint_root(lay: &RootLayout, doc: &ModDoc, cx: &mut PaintCx<'_>) -> Paint
     }
     if !lay.nodes.is_empty() {
         let clip = p.map_clip;
-        p.node(0, [0.0; 2], 1.0, clip, &[]);
+        p.node(0, [0.0; 2], 1.0, clip, &Arc::default());
     }
     for (pp, at, props) in std::mem::take(&mut p.popups) {
         p.popup(pp, at, &props);

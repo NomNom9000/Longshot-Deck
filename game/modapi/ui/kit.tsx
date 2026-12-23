@@ -7,7 +7,7 @@
 // a mod restyles a control by giving its own style after the kit's (style={[mine]} is added after the kit's own).
 
 import {
-  Box, ButtonPrompt, ChoiceBase, Icon, KeybindBase, Pressable, Scroll, SliderBase, TabsBase, Text, TextInputBase,
+  Box, ButtonPrompt, ChoiceBase, Icon, KeybindBase, ModPage, Pressable, Scroll, SliderBase, TabsBase, Text, TextInputBase,
   settingSpec, settingState, styles, memo, useEffect, useFrame, useRef, useSetting, useState,
 } from "longshot/ui";
 import type { Hint, InputProps, StyleRef, UiNode } from "longshot/ui";
@@ -417,11 +417,24 @@ function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string
   const [rows, setRows] = useState(!shut);           // (its rows are there: while it is open, and while it eases shut)
   const [whole, setWhole] = useState(!shut);         // (drawn whole: they may be eased in)
   const [tall, setTall] = useState<number | null>(null);
+  // (another mod's page: its height is that mod's script's, heard here a frame or more after it is drawn. Open and at
+  //  rest (`still`), its box has none of its own, so a page the mod turns to is there whole at once)
+  const only = p.children as { type?: unknown } | null | undefined;
+  const live = typeof only === "object" && only !== null && only.type === ModPage;
+  const [still, setStill] = useState(live && !shut);
+  const rowsTall = useRef(0), boxTall = useRef(0);
   const toggle = () => {
     shutSections.set(key, !shut);
     setShut(!shut);
     if (shut)
       setRows(true);
+    else if (still && rowsTall.current > 1)
+      setTall(rowsTall.current);
+    else if (still) {
+      setStill(false);
+      setRows(false);
+      setWhole(false);
+    }
   };
   // (a row in it wanted, as a search's result: opened)
   useEffect(() => {
@@ -430,16 +443,34 @@ function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string
   }, [p.reveal]);
   // (eased by its rows' height, the chevron by its turn (the engine's transitions); shut, its rows are inert: cut away
   //  whole, and neither the focus nor the pointer takes them)
-  const height = shut || !whole ? 0 : tall ?? (opened ? null : 0);
+  // (one at rest is shut from a pixel under its rows' height: a size eases only from a size, and that it was drawn at
+  //  this one is heard)
+  const height = still ? (shut ? (tall ?? 1) - 1 : null) : shut || !whole ? 0 : tall ?? (opened ? null : 0);
   const ease = once({
     flexDirection: "column", overflow: "clip", flexShrink: 0, ...(height !== null ? { size: { height } } : {}),
     ...(tall !== null ? { transition: { size: { duration: 0.18, easing: "ease-out" } } } : {}),
   });
+  // (heard of either: the box's size and its rows' come in any order, and one that did not change does not come)
+  const arrived = () => {
+    if (live && !still && !shut && whole && rowsTall.current > 0 && Math.abs(boxTall.current - rowsTall.current) < 0.5)
+      setStill(true);
+  };
   const eased = (z: { height: number }) => {
-    if (shut && rows && z.height < 1) {
+    boxTall.current = z.height;
+    if (shut && still) {
+      if (tall !== null && Math.abs(z.height - (tall - 1)) < 0.5)
+        setStill(false);
+    } else if (shut && rows && z.height < 1) {
       setRows(false);
       setWhole(false);
     }
+    arrived();
+  };
+  const measured = (z: { height: number }) => {
+    rowsTall.current = z.height;
+    if (!still)
+      setTall(z.height);
+    arrived();
   };
   return (
     <Box style={[s.section, flex(p), p.style]} onLayout={p.onLayout}>
@@ -452,7 +483,7 @@ function ShutSection(p: FlexProps & { title: string; rule?: boolean; id?: string
       <Box style={ease} inert={shut || !whole} onLayout={eased}>
         {rows ? (
           // (every size heard: two in one batch of events may end where they started; setTall ignores the same)
-          <Box style={s.sectionRows} onLayout={(z) => setTall(z.height)}>
+          <Box style={s.sectionRows} onLayout={measured}>
             {p.children}
             {whole ? null : <Whole on={() => setWhole(true)} />}
           </Box>

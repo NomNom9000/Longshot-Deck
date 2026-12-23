@@ -20,7 +20,7 @@ use crate::input::{Input, Output, PauseNavigation, PopoutAsk, button, flag, nav 
 use crate::layout::{self, LayoutCx, RootLayout, TITLE_BAR, TextCache};
 use crate::nav::{self, Dir, Item};
 use crate::ops::{Action, Change, Kind, Surface, WINDOW_SIZE, want};
-use crate::paint::{self, Hit, PaintCx, Painted};
+use crate::paint::{self, Hit, PaintCx, Painted, Scrollers};
 use crate::pause_body::PauseBody;
 use crate::pause_footer::{Footer, Spec as PauseFooter};
 use crate::style::{Computed, Direction, Inherited, Theme, state};
@@ -271,6 +271,20 @@ fn topmost(doc: &ModDoc, id: u32) -> u32 {
     at
 }
 
+/// The control of `hits` that a page's focus starts at: its first past a tab strip, its title and Back.
+fn first_of(hits: &[Hit]) -> Option<Key> {
+    let takes = |h: &&Hit| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner;
+    let first = hits
+        .iter()
+        .find(|h| takes(h) && !h.is_heading())
+        .or_else(|| hits.iter().find(|h| takes(h) && !h.is_search()))
+        .or_else(|| hits.iter().find(takes));
+    first.map(|h| (h.serial, h.id))
+}
+
+/// The passes over the roots in one frame, at most: down through the slots ([`Core::out_of`]'s four) and up again.
+const PASSES: usize = 8;
+
 /// Roots no longer shown kept laid out to be shown again ([`Core`]'s `parked`), at most.
 const PARKED_ROOTS: usize = 16;
 /// The way back from a mod's theme that cannot be read: this key in the Insert menu (F10), or the compact key or button
@@ -313,7 +327,7 @@ struct Dense {
 struct SlotAt {
     rect: [f32; 4],
     visible: [f32; 4],
-    scrollers: Vec<Key>,
+    scrollers: Scrollers,
     /// It is in an `inert` Box: so are its fillers.
     inert: bool,
 }
@@ -322,11 +336,58 @@ struct SlotAt {
 #[derive(Debug, Default)]
 struct PagePlace {
     scroll: f32,
+    /// A slot filler's: where the Scrolls round its slots were ([`Core::scrolls_round`]), the ones that move while the
+    /// page is as tall as its rows (a mod's page in the Mods tab, in the menu's).
+    around: Vec<f32>,
     focus: Option<Arc<str>>,
 }
 
 /// A `page`: its mod's serial and its name.
 type PageKey = (u32, Arc<str>);
+
+/// A page of a root: the root and the page's name.
+type RootPage = (Key, Arc<str>);
+
+/// A root that turned to a page it was at before, and where the Scrolls that page is in were then.
+#[derive(Debug)]
+struct Turn {
+    page: RootPage,
+    to: Vec<(Key, f32)>,
+    /// The page's own Scroll, not the ones round the slot its root fills.
+    own: bool,
+}
+
+/// How long a page come back to waits for content that stopped growing, on the clock.
+const HOLD: f64 = 1.0;
+
+/// A Scroll on its way back to where a page was.
+#[derive(Debug)]
+struct Back {
+    /// The page it was there for (its root, its name), and whether this is that page's own Scroll ([`Turn::own`]).
+    page: RootPage,
+    own: bool,
+    sc: Key,
+    to: f32,
+    /// Where it was put last: elsewhere, something else moved it.
+    at: f32,
+    /// The furthest its content let it go so far.
+    most: f32,
+}
+
+/// The Scrolls of the page come back to that cannot reach their places yet, its content still growing (a Section's
+/// ease, a height its script tells late, rows that load): put as near as they go in each frame painted, until they are
+/// there, their page shows no more ([`Core::awaits`]), something else moves them ([`Core::moved_on`]) or nothing has
+/// grown for [`HOLD`].
+#[derive(Debug, Default)]
+struct Held {
+    /// The slot filler's page the focus went back into (its root, its name): the wait lasts while it stays in it.
+    page: Option<RootPage>,
+    focus: Option<Key>,
+    /// Its focus key: a list drawn anew has the same row under another id.
+    focus_key: Option<Arc<str>>,
+    back: Vec<Back>,
+    grown: f64,
+}
 
 #[derive(Debug)]
 struct Root {
@@ -352,6 +413,8 @@ struct Root {
     poppable: bool,
     /// A slot filler's: the width it was last laid out to (its slot's), which a slot only moved or scrolled keeps.
     laid_width: Option<f32>,
+    /// A slot filler's: its pages as last painted ([`Core::turn_filler`]).
+    pages: Vec<Arc<str>>,
 }
 
 impl Default for Root {
@@ -370,6 +433,7 @@ impl Default for Root {
             titled: true,
             poppable: true,
             laid_width: None,
+            pages: Vec::new(),
         }
     }
 }
@@ -450,6 +514,8 @@ pub struct Core {
     bar_in: f32,
     /// The row the focus lights (keys and pad mode), as last painted: its mod's serial and id.
     lit_row: Option<Key>,
+    /// The control lit ([`Self::lit_focus`]) as its look last followed it ([`Self::relight`]).
+    lit: Option<Key>,
     /// The `focusEnter` row the player entered with Confirm, the focus in it; `None` while the focus is on no such row or
     /// on one as a whole.
     entered: Option<Key>,
@@ -570,6 +636,11 @@ pub struct Core {
     pages: HashMap<PageKey, PagePlace>,
     /// The `page` each Scroll shows.
     page_in: HashMap<Key, PageKey>,
+    /// The roots that turned to a page they were at before, in this tick's paint ([`Core::settle_pages`]).
+    turned: Vec<Turn>,
+    held: Option<Held>,
+    /// The window whose focus was lit last.
+    lit_in: Option<Key>,
     /// Laid out and painted once more this tick: a slot came or went, or a Scroll turned to another page.
     again: bool,
     /// The control under the pointer, its row's included (its help is shown: [`Output::help`]).
@@ -857,6 +928,7 @@ impl Core {
             tab_focus: None,
             bar_in: 0.0,
             lit_row: None,
+            lit: None,
             entered: None,
             slider_grab: 0.0,
             bar_to: 0.0,
@@ -923,6 +995,9 @@ impl Core {
             slot_epochs: HashMap::new(),
             pages: HashMap::new(),
             page_in: HashMap::new(),
+            turned: Vec::new(),
+            held: None,
+            lit_in: None,
             again: false,
             help_over: None,
             helped: None,
@@ -968,7 +1043,7 @@ impl Core {
     /// The row the focus lights now (the keys' and the pad's mode; none with the pointer or without a row).
     #[must_use]
     pub fn lit_row(&self) -> Option<Key> {
-        let f = self.focus?;
+        let f = self.lit_focus()?;
         if !self.ring {
             return None;
         }
@@ -1116,7 +1191,7 @@ impl Core {
     fn node_states(&self, serial: u32) -> NodeStates {
         // (the focus's look is the keys' and the pad's, and a field's typed into: a click's is the pointer's)
         let editing = self.editor.as_ref().map(|e| e.0);
-        let focus = self.focus.filter(|f| self.window_focus.is_some() && (self.ring || editing == Some(*f)));
+        let focus = self.lit_focus().filter(|f| self.ring || editing == Some(*f));
         NodeStates {
             serial,
             hover: self.hover,
@@ -1725,6 +1800,9 @@ impl Core {
         self.slot_size.retain(|k, _| k.0 != s);
         self.pages.retain(|k, _| k.0 != s);
         self.page_in.retain(|k, p| k.0 != s && p.0 != s);
+        if let Some(h) = &mut self.held {
+            h.back.retain(|b| b.sc.0 != s);
+        }
         let shown = self.roots.len();
         self.roots.retain(|k, _| k.0 != s);
         self.unpark(|k| k.0 == s);
@@ -1814,7 +1892,10 @@ impl Core {
             let off = self.widgets.scroll.get(&sk).map_or(0.0, |o| o[1]);
             let most = (content[1] - view[1]).max(0.0);
             // (its content shorter than where it was: a Section shut at the page's end)
-            let held = matches!(self.widgets.drag, Some(Drag::Scroll(..))) || self.widgets.easing.contains_key(&sk);
+            // (one on its way back to a page's place is put right once the frame is whole: Self::settle_pages)
+            let held = matches!(self.widgets.drag, Some(Drag::Scroll(..)))
+                || self.widgets.easing.contains_key(&sk)
+                || self.held.as_ref().is_some_and(|h| h.back.iter().any(|b| b.sc == sk));
             if off > most + 0.5 && !held {
                 moves.push((sk, most));
                 continue;
@@ -2194,6 +2275,7 @@ impl Core {
         let (mut order, mut hud_end, mut fillers) = self.order_filled(hosted, unhosted);
         // (a held item moved on: its list painted again)
         self.reorder_step(input, &order);
+        self.relight();
         let hidden = self.mark_dirty(&order);
         // (a repack due: its frame comes, or a glyph that found no room stays missing)
         let any_dirty = self.roots.values().any(|r| r.dirty || r.repaint) || self.atlas.repack_due();
@@ -2222,15 +2304,23 @@ impl Core {
         self.touch_kept_pages();
         // (the frame is whole: a slot first painted has its fillers in this frame, at their size, and a page turned to is
         //  at its own offset)
-        for pass in 0..3 {
+        for pass in 0..PASSES {
             self.again = false;
             self.place_and_paint(&order, &fillers, hosted);
-            if !self.again || pass == 2 {
+            self.relight();
+            // (a filler's height reaches the Scrolls round it a slot a pass: all of them before a page is put back there)
+            if !self.again || pass + 1 == PASSES || (pass >= 2 && self.turned.is_empty()) {
                 break;
             }
             (order, hud_end, fillers) = self.order_filled(hosted, unhosted);
             self.mark_dirty(&order);
         }
+        if self.refocus() {
+            self.relight();
+            self.mark_dirty(&order);
+            self.place_and_paint(&order, &fillers, hosted);
+        }
+        self.settle_pages(&order, &fillers, hosted);
         if std::mem::take(&mut self.dense_reveal)
             && let Some(f) = self.focus
         {
@@ -2365,6 +2455,57 @@ impl Core {
             && self.window_focus.is_some_and(|w| {
                 self.z.contains(&w) && !self.passes_input(w) && !self.widgets.closed.get(&w).copied().unwrap_or(false)
             })
+    }
+
+    /// The focused control while the window with the focus holds it, itself or in a filler of its slots (the hosted
+    /// page's Mods tab, a mod's own page in that), or while it is a field typed into or a Keybind that listens: that
+    /// takes the keys whichever window has the focus, but one that leaves them to the game. The one lit.
+    fn lit_focus(&self) -> Option<Key> {
+        let w = self.window_focus?;
+        let takes = |f| self.editor.as_ref().map(|e| e.0) == Some(f) || self.widgets.listening == Some(f);
+        self.focus.filter(|f| self.contains_control(w, *f) || takes(*f) && !self.passes_input(w))
+    }
+
+    /// The look of the control lit follows it, whatever moved it (another window with the focus, or the same one that
+    /// now leaves the keys to the game): the roots of the one before and of the one now restyled and painted again in the
+    /// same frame (a root not shown is, when it is shown again).
+    fn relight(&mut self) {
+        let now = self.lit_focus();
+        // (in it: a field typed into is lit whichever window has the focus)
+        if self.lit_in != self.window_focus
+            && now.is_some_and(|f| self.window_focus.is_some_and(|w| self.contains_control(w, f)))
+        {
+            self.lit_in = self.window_focus;
+        }
+        if self.lit == now {
+            return;
+        }
+        let was = std::mem::replace(&mut self.lit, now);
+        for k in [was, now].into_iter().flatten() {
+            self.restyle_root_of(k);
+            self.again = true;
+        }
+    }
+
+    /// The focus was in a slot filler that shows no more (a mod's page, Back pressed to the Mods tab's list, or the menu's
+    /// tab switched): the window's page takes it as for a control of its own that went, the row it had last, else its
+    /// first. Whether it did.
+    fn refocus(&mut self) -> bool {
+        // (not a control its mod took away, whose page may draw it anew; nor another window than the one it was lit in)
+        let hidden = |f: Key| self.there(f) && self.root_key(f).is_some_and(|r| !self.roots.contains_key(&r));
+        let lit_in = self.window_focus.filter(|w| self.lit_in == Some(*w) && self.roots.contains_key(w));
+        let Some(w) = lit_in.filter(|_| self.focus.is_some_and(hidden)) else { return false };
+        // (a hidden panel's controls are painted with no size: not those)
+        let mut shown = self.hits_of(w);
+        shown.retain(|h| h.rect[2] > h.rect[0] && h.rect[3] > h.rect[1]);
+        if let Some(to) = self.remembered(w) {
+            self.set_focus_still(to);
+        } else if let Some(to) = first_of(&shown) {
+            self.set_focus(Some(to));
+        } else {
+            return false;
+        }
+        true
     }
 
     fn focus_window(&mut self, w: Key) {
@@ -3229,6 +3370,7 @@ impl Core {
                 // (its layout kept, its last paint not: what it hit and drew is made again, so a control it brings
                 //  back (an autoFocus one) is new to it, as when it first opened)
                 r.painted = Painted::default();
+                r.pages.clear();
                 r.short.clear();
                 r.shown = false;
                 r.repaint = false;
@@ -3490,16 +3632,19 @@ impl Core {
             for (id, rect, visible, scrollers, inert) in slots {
                 let sk = (k.0, id);
                 let now = SlotAt { rect, visible, scrollers, inert };
-                if self.slot_at.get(&sk) != Some(&now) {
+                let moved = self.slot_at.get(&sk) != Some(&now);
+                if moved {
                     self.again |= self.slot_at.insert(sk, now).is_none();
-                    // (painted again where it is now: `layout_root` lays it out again only when its slot's width
-                    //  changed)
-                    for (f, s) in fillers {
-                        if *s == sk
-                            && let Some(fr) = self.roots.get_mut(f)
-                        {
-                            fr.repaint = true;
-                        }
+                }
+                // (painted again where it is now: `layout_root` lays it out again only when its slot's width changed;
+                //  and one in a Scroll again right where it was, for its page's turn, or one's inside it, in this frame)
+                for (f, s) in fillers {
+                    let turns = |g: Key| self.turns_when_painted(g) && (g == *f || self.fills(*f, g));
+                    if *s == sk
+                        && (moved || fillers.iter().any(|g| turns(g.0)))
+                        && let Some(fr) = self.roots.get_mut(f)
+                    {
+                        fr.repaint = true;
                     }
                 }
             }
@@ -4316,10 +4461,9 @@ impl Core {
         let glyphs = self.glyphs_for_root(k, r.surface);
         let s = self.scale;
         self.fonts.set_density(r.density);
-        // (a slot's filler (the Mods tab's) shows the focus of the window it fills: the hosted page's)
-        let filler = matches!(r.surface, Some(Surface::Slot { .. })) && self.window_focus.is_some();
-        let focus =
-            self.focus.filter(|f| f.0 == k.0 && (self.window_focus == Some(k) || filler)).map(|f| (f.1, self.ring));
+        // (lit in the root it is in)
+        let here = self.focus.filter(|f| f.0 == k.0 && doc.root_of(f.1) == k.1);
+        let focus = here.and_then(|_| self.lit_focus()).map(|f| (f.1, self.ring));
         // (its row: the nearest focusRow Box it is in, in the keys' and the pad's mode)
         // (its row: the nearest focusRow Box it is in; else, by default for every page and window, the nearest row-wise
         //  Box, at most three up, whose first child is a Text (a label beside its control: a settings row however it is
@@ -4342,7 +4486,7 @@ impl Core {
             }
             labelled
         });
-        if focus.is_some() {
+        if here.is_some() {
             self.lit_row = focus_row.map(|r| (k.0, r));
         }
         // (a row of more than one control (a binding's two keys): the row lit, the focused control's ring too; a focusEnter
@@ -4498,17 +4642,8 @@ impl Core {
             } else if let Some(to) = if lost { self.remembered(k) } else { None } {
                 self.set_focus_still(to);
             } else if lost && self.focus.is_some() {
-                let first = self.roots.get(&k).and_then(|r| {
-                    let hits = visible.as_deref().unwrap_or(&r.painted.hits);
-                    let takes =
-                        |h: &&Hit| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner;
-                    hits.iter()
-                        .find(|h| takes(h) && !h.is_heading())
-                        .or_else(|| hits.iter().find(|h| takes(h) && !h.is_search()))
-                        .or_else(|| hits.iter().find(takes))
-                        .map(|h| h.id)
-                });
-                if let Some(id) = first {
+                let first = self.roots.get(&k).and_then(|r| first_of(visible.as_deref().unwrap_or(&r.painted.hits)));
+                if let Some((_, id)) = first {
                     self.set_focus(Some((k.0, id)));
                 }
             }
@@ -4799,24 +4934,24 @@ impl Core {
     /// as [`Core::fillers_in`] follows them (a mod's own page in the Mods tab: the Mods tab's slot in the menu's Scroll
     /// too, so the page is drawn and reached only inside the menu's card). `None` for a slot not painted.
     fn slot_view(&self, slot: Key) -> Option<[f32; 4]> {
-        let root_of = |k: Key| self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
-        let mut view = self.slot_at.get(&slot)?.visible;
-        let mut at = root_of(slot);
-        for _ in 0..=3 {
-            let Some(outer) = at.and_then(|r| self.filler_of.get(&r)).copied() else { break };
-            if let Some(sa) = self.slot_at.get(&outer) {
-                view = crate::draw::intersect(view, sa.visible);
-            }
-            at = root_of(outer);
-        }
-        Some(view)
+        let view = self.slot_at.get(&slot)?.visible;
+        let outer = self.root_key(slot).into_iter().flat_map(|r| self.out_of(r));
+        Some(outer.filter_map(|(s, _)| self.slot_at.get(&s)).fold(view, |v, sa| crate::draw::intersect(v, sa.visible)))
     }
 
-    /// Whether root `r` fills a slot of root `w`, or of a filler of its, as deep as [`Core::fillers_in`] follows them.
+    /// The slot root `r` fills, the slot that one's root fills, and so on out, each with the root it is in, as deep as
+    /// [`Core::fillers_in`] follows them.
+    fn out_of(&self, r: Key) -> impl Iterator<Item = (Key, Key)> + '_ {
+        let out = |r: Key| {
+            let slot = *self.filler_of.get(&r)?;
+            Some((slot, self.root_key(slot)?))
+        };
+        std::iter::successors(out(r), move |(_, root)| out(*root)).take(4)
+    }
+
+    /// Whether root `r` fills a slot of root `w`, or of a filler of its.
     fn fills(&self, w: Key, r: Key) -> bool {
-        let mut fillers = Vec::new();
-        self.fillers_in(w, 0, &mut fillers);
-        fillers.iter().any(|(f, _)| *f == r)
+        self.out_of(r).any(|(_, root)| root == w)
     }
 
     /// Where a pause widget or slot filler is clipped, including its open dropdown, in target pixels.
@@ -4858,21 +4993,21 @@ impl Core {
         self.roots.iter().filter(|(rk, _)| rk.0 == k.0).find_map(|(_, r)| r.painted.hits.iter().find(|h| h.id == k.1))
     }
 
+    /// Whether its mod has node `k`, shown or not.
+    fn there(&self, k: Key) -> bool {
+        self.mods.get(&k.0).is_some_and(|d| d.nodes.contains_key(&k.1))
+    }
+
+    /// The document node `k` is in: its root.
+    fn root_key(&self, k: Key) -> Option<Key> {
+        self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)))
+    }
+
     /// The Scrolls around the slots node `k`'s root fills (a slot filler's: the Mods tab's list in the menu's Scroll),
     /// innermost first; none for a root that fills no slot. Its own hits hold only its own document's Scrolls.
     fn slot_scrollers(&self, k: Key) -> Vec<Key> {
-        let root_of = |k: Key| self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)));
-        let mut out = Vec::new();
-        let mut at = root_of(k);
-        for _ in 0..=3 {
-            // (as deep as fillers_in follows them)
-            let Some(slot) = at.and_then(|r| self.filler_of.get(&r)).copied() else { break };
-            if let Some(sa) = self.slot_at.get(&slot) {
-                out.extend(sa.scrollers.iter().copied());
-            }
-            at = root_of(slot);
-        }
-        out
+        let slots = self.root_key(k).into_iter().flat_map(|r| self.out_of(r));
+        slots.filter_map(|(s, _)| self.slot_at.get(&s)).flat_map(|sa| sa.scrollers.iter().copied()).collect()
     }
 
     /// A window's (or the hosted page's) controls, and those of its slots' fillers after their slot's, in its Scrolls
@@ -4887,16 +5022,25 @@ impl Core {
         self.fillers_in(w, 0, &mut inside);
         let single = inside.is_empty();
         for (f, slot) in inside {
-            let (Some(r), Some(sa), Some(view)) = (self.roots.get(&f), self.slot_at.get(&slot), self.slot_view(slot))
-            else {
+            let (Some(r), Some(view)) = (self.roots.get(&f), self.slot_view(slot)) else {
                 continue;
             };
-            for h in &r.painted.hits {
-                let mut h = h.clone();
-                h.visible = crate::draw::intersect(h.visible, view);
-                h.scrollers.extend(sa.scrollers.iter().copied());
-                out.push(h);
-            }
+            // (every Scroll round it: a filler's filler, a mod's page in the Mods tab, is in the menu's too)
+            let around = self.slot_scrollers(f);
+            // (one list for each of its own Scrolls, whatever is in it: no list made for each control)
+            let mut joined: Vec<[Scrollers; 2]> = Vec::new();
+            out.extend(r.painted.hits.iter().map(|h| {
+                let scrollers = match joined.iter().rev().find(|j| Arc::ptr_eq(&j[0], &h.scrollers)) {
+                    _ if around.is_empty() => Arc::clone(&h.scrollers),
+                    Some(j) => Arc::clone(&j[1]),
+                    None => {
+                        let all: Scrollers = h.scrollers.iter().chain(&around).copied().collect();
+                        joined.push([Arc::clone(&h.scrollers), Arc::clone(&all)]);
+                        all
+                    }
+                };
+                h.placed(view, scrollers)
+            }));
         }
         if let Some(clip) = self.pause_clip(w) {
             self.clip_pause_hits(&mut out, clip, navigate, single.then_some(w));
@@ -4905,7 +5049,26 @@ impl Core {
     }
 
     fn top_hit(&self, w: Key, p: [f32; 2], pred: &dyn Fn(&Hit) -> bool) -> Option<Hit> {
-        self.hits_of(w).into_iter().rev().find(|h| inside(h.visible, p) && pred(h))
+        if self.pause_clip(w).is_some() {
+            return self.hits_of(w).into_iter().rev().find(|h| inside(h.visible, p) && pred(h));
+        }
+        // (asked at every move of the pointer: those under it alone are copied, the last of hits_of's first)
+        let mut fillers = Vec::new();
+        self.fillers_in(w, 0, &mut fillers);
+        for (f, slot) in fillers.into_iter().rev() {
+            let (Some(r), Some(view)) = (self.roots.get(&f), self.slot_view(slot)) else { continue };
+            if !inside(view, p) {
+                continue;
+            }
+            let around = self.slot_scrollers(f);
+            for h in r.painted.hits.iter().rev().filter(|h| inside(h.visible, p)) {
+                let h = h.placed(view, h.scrollers.iter().chain(&around).copied().collect());
+                if pred(&h) {
+                    return Some(h);
+                }
+            }
+        }
+        self.roots.get(&w)?.painted.hits.iter().rev().find(|h| inside(h.visible, p) && pred(h)).cloned()
     }
 
     /// The control a click at `p` on its row's name means: the nearest enabled focusable control to the right of `p`
@@ -4974,6 +5137,14 @@ impl Core {
         None
     }
 
+    /// Whether control `k` is in its document's page `page`, or in one in that.
+    fn in_page(&self, k: Key, page: &str) -> bool {
+        let Some(d) = self.mods.get(&k.0) else { return false };
+        std::iter::successors(d.nodes.get(&k.1), |n| d.nodes.get(&n.parent))
+            .take(crate::caps::DEPTH)
+            .any(|n| n.props.page.as_deref() == Some(page))
+    }
+
     /// The control focused last in one of the pages that root `w` and its slots' fillers show (innermost last), if it
     /// is there.
     fn remembered(&self, w: Key) -> Option<Key> {
@@ -4995,24 +5166,241 @@ impl Core {
         })
     }
 
+    /// The Scrolls round the slots root `k` fills, innermost first; None while one of those slots is not shown.
+    fn scrolls_round(&self, k: Key) -> Option<Vec<Key>> {
+        let mut all = Vec::new();
+        for (slot, _) in self.out_of(k) {
+            all.extend(self.slot_at.get(&slot)?.scrollers.iter().copied());
+        }
+        Some(all)
+    }
+
+    /// The Scroll that scrolls a page of root `k` painted in `sc`: that one, else the innermost round the slot `k` fills.
+    fn page_scroll(&self, k: Key, sc: Option<Key>) -> Option<Key> {
+        sc.or_else(|| self.slot_at.get(self.filler_of.get(&k)?)?.scrollers.first().copied())
+    }
+
+    /// Whether slot filler `k` is in a Scroll again and its page not turned to yet ([`Self::turn_filler`]).
+    fn turns_when_painted(&self, k: Key) -> bool {
+        self.roots.get(&k).is_some_and(|r| r.pages.is_empty() && !r.painted.pages.is_empty())
+            && self.scrolls_round(k).is_some_and(|around| !around.is_empty())
+    }
+
+    /// Slot filler `k`'s pages as painted, for the Scrolls round its slots (`around`): where they are is kept with its
+    /// (outermost) page, and a turn to a page it was at before waits for [`Self::settle_pages`]. A page inside one that
+    /// stays (a list by a name) is no turn.
+    fn turn_filler(&mut self, k: Key, around: &[Key]) {
+        let Some(r) = self.roots.get_mut(&k) else { return };
+        if around.is_empty() {
+            // (in no Scroll, or not shown: its page keeps where it was, and is turned to once it is in one)
+            r.pages.clear();
+            return;
+        }
+        let turned = !r.painted.pages.iter().any(|p| r.pages.contains(&p.0));
+        if !r.painted.pages.iter().map(|p| &p.0).eq(&r.pages) {
+            r.pages = r.painted.pages.iter().map(|p| Arc::clone(&p.0)).collect();
+        }
+        let Some(name) = r.pages.first().cloned() else { return };
+        let page = (k, name);
+        let now: Vec<f32> = around.iter().map(|sc| self.place_target(&page, *sc)).collect();
+        let place = self.pages.entry((k.0, Arc::clone(&page.1))).or_default();
+        if turned && !place.around.is_empty() {
+            // (another number of Scrolls round it than then: they stay where they are)
+            let to = if place.around.len() == around.len() { place.around.clone() } else { now };
+            let to = around.iter().copied().zip(to).collect();
+            self.turned.push(Turn { page, to, own: false });
+        } else if !self.turned.iter().any(|t| !t.own && t.to.iter().any(|x| around.contains(&x.0))) {
+            // (not while a page turned to waits for its place in one of them: until the frame is whole that one is at the
+            //  page before's)
+            place.around = now;
+        }
+    }
+
+    /// Where Scroll `sc` is going, for the place of `page`, shown in it: while that page waits for its content, the place
+    /// it waits for. (A page round it, or one shown there next, does not take that for its own.)
+    fn place_target(&self, page: &RootPage, sc: Key) -> f32 {
+        let held = self.held.as_ref().filter(|h| !self.moved_on(h));
+        let back = held.and_then(|h| h.back.iter().find(|b| b.sc == sc && b.page == *page));
+        back.map_or_else(|| self.scroll_target(sc), |b| b.to)
+    }
+
+    /// Whether a Scroll still waits for its page: that is shown, and in that Scroll. Another page there has its own place.
+    fn awaits(&self, b: &Back) -> bool {
+        let (k, page) = &b.page;
+        let (Some(r), Some(around)) = (self.roots.get(k), self.scrolls_round(*k)) else { return false };
+        let mut shown = r.painted.pages.iter().filter(|(p, _)| p == page);
+        if b.own {
+            shown.any(|(_, sc)| self.page_scroll(*k, *sc) == Some(b.sc))
+        } else {
+            shown.next().is_some() && around.contains(&b.sc)
+        }
+    }
+
+    fn focus_key(&self, k: Key) -> Option<Arc<str>> {
+        self.mods.get(&k.0)?.nodes.get(&k.1)?.props.focus_key.clone()
+    }
+
+    /// Whether the focus is in a slot filler's page, or in a filler inside its root; or nowhere else, on a control its mod
+    /// took away or one of its root not shown now (the page before, kept): one of the page's takes it once it has one.
+    fn focus_into(&self, (k, page): &RootPage) -> bool {
+        self.focus.is_some_and(|f| match self.root_key(f) {
+            _ if !self.there(f) => true,
+            Some(r) if r == *k => self.hit(f).is_none() || self.in_page(f, page),
+            Some(r) => self.fills(*k, r),
+            None => false,
+        })
+    }
+
+    /// Whether something else moved what is held: the focus left the page (a page's own Scroll: another control has it),
+    /// the pointer holds a control or a scrollbar, or a Scroll is on its way elsewhere or there.
+    fn moved_on(&self, h: &Held) -> bool {
+        let same = |was: Key| {
+            self.focus == Some(was)
+                || self.focus.is_some_and(|f| f.0 == was.0 && h.focus_key.is_some() && self.focus_key(f) == h.focus_key)
+        };
+        let left = match &h.page {
+            Some(page) => !self.focus_into(page),
+            None => h.focus.is_some_and(|was| !same(was)),
+        };
+        left || self.press.is_some()
+            || matches!(self.widgets.drag, Some(Drag::Scroll(..)))
+            || h.back
+                .iter()
+                .filter(|b| self.awaits(b))
+                .any(|b| self.widgets.easing.contains_key(&b.sc) || (self.scroll_now(b.sc) - b.at).abs() > 0.01)
+    }
+
+    /// The frame is whole: a filler that turned to a page it was at before, the focus gone back into it, has the Scrolls
+    /// round its slot where they were then, as near as what is in them now lets them, and painted there in the same
+    /// frame; content that still grows is followed there ([`Held`]). The focus elsewhere (a tab's title, a section's that
+    /// opened round the page) moves nothing under it. The control with the focus shows, whatever changed meanwhile: with
+    /// the keys and the pad, whose Confirm presses it, and one that asks for the focus always. (A page whose rows come in
+    /// a later frame than it has no focus yet: it is not put back. The kit's `Pages` shows a page once it is whole.) A
+    /// page's own Scroll waits for its content the same way.
+    fn settle_pages(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
+        if self.turned.is_empty() && self.held.is_none() {
+            return;
+        }
+        let mut held = self.held.take();
+        let mut ended: Vec<Back> = Vec::new();
+        if let Some(h) = &mut held {
+            (h.back, ended) = std::mem::take(&mut h.back).into_iter().partition(|b| self.awaits(b));
+            for b in ended.iter().filter(|b| b.own) {
+                // (come back to, that page is turned to again: its place is still the one it waited for)
+                let id = (b.page.0.0, Arc::clone(&b.page.1));
+                if self.page_in.get(&b.sc) == Some(&id) {
+                    self.page_in.remove(&b.sc);
+                }
+            }
+        }
+        held = held.filter(|h| !h.back.is_empty());
+        // (the row with the focus is kept in view while its page waits, and as the wait runs out)
+        let mut row = held.as_ref().is_some_and(|h| h.page.is_some() && !self.moved_on(h));
+        if let Some(h) = held.take_if(|h| self.clock - h.grown > HOLD || self.moved_on(h)) {
+            ended.extend(h.back);
+        }
+        // (one whose wait ends stays where it got to, no further than its content goes)
+        let mut moved: Vec<Key> =
+            ended.iter().map(|b| b.sc).filter(|sc| !self.widgets.easing.contains_key(sc)).collect();
+        let mut h = held.unwrap_or_default();
+        // (the other fillers in the Scrolls of a page turned to kept no place meanwhile: painted again once the turns are
+        //  done, for the ones they are at then)
+        let turns = &self.turned;
+        let shares = |around: &[Key]| turns.iter().any(|t| !t.own && t.to.iter().any(|(sc, _)| around.contains(sc)));
+        let beside: Vec<Key> = (fillers.iter().map(|f| f.0))
+            .filter(|f| !turns.iter().any(|t| t.page.0 == *f))
+            .filter(|f| self.scrolls_round(*f).is_some_and(|around| shares(&around)))
+            .collect();
+        for t in std::mem::take(&mut self.turned) {
+            if t.own || self.focus_into(&t.page) {
+                h.back.retain(|b| !t.to.iter().any(|(sc, _)| *sc == b.sc));
+                let back =
+                    |&(sc, to): &(Key, f32)| Back { page: t.page.clone(), own: t.own, sc, to, at: to, most: 0.0 };
+                h.back.extend(t.to.iter().map(back));
+                h.grown = self.clock;
+                if !t.own {
+                    h.page = Some(t.page);
+                    row = true;
+                }
+            }
+        }
+        for b in &mut h.back {
+            let most = self.scroll_most(b.sc);
+            if most > b.most + 0.5 {
+                (b.most, h.grown) = (most, self.clock);
+            }
+            // (painted again below, where it moves)
+            self.widgets.easing.insert(b.sc, crate::scroll::ScrollMotion::default().reveal(b.to));
+            self.follow_note(b.sc, b.to);
+            moved.push(b.sc);
+        }
+        if row
+            && let Some(f) = self.focus
+            && let Some(hit) = self.hit(f).filter(|h| self.ring || h.props.auto_focus)
+        {
+            let (top, tall, mut round) = (hit.rect[1], hit.rect[3] - hit.rect[1], hit.scrollers.to_vec());
+            round.extend(self.slot_scrollers(f));
+            let shown = self.shown_in(&round, top, tall);
+            let views = round.iter().filter_map(|sc| self.scroll_box(*sc)).map(|v| v[3] - v[1]);
+            if shown[1] - shown[0] < views.fold(tall, f32::min) - 0.5 {
+                self.reveal(f);
+                moved.extend(round);
+            }
+        }
+        let mut again = !beside.is_empty();
+        for f in beside {
+            self.repaint_root_of(f);
+        }
+        for sc in moved {
+            let to = self.scroll_rest(sc);
+            self.widgets.easing.remove(&sc);
+            if (self.scroll_now(sc) - to).abs() > f32::EPSILON {
+                self.widgets.scroll.entry(sc).or_insert([0.0; 2])[1] = to;
+                self.repaint_root_of(sc);
+                again = true;
+            }
+        }
+        h.back.retain(|b| b.to > self.scroll_most(b.sc) + 0.5);
+        for b in &mut h.back {
+            b.at = self.scroll_now(b.sc);
+        }
+        h.focus = self.focus.filter(|f| self.hit(*f).is_some());
+        h.focus_key = h.focus.and_then(|f| self.focus_key(f));
+        // (before the paint: it records the pages' places)
+        self.held = (!h.back.is_empty()).then_some(h);
+        if again {
+            self.place_and_paint(order, fillers, hosted);
+        }
+    }
+
     /// Root `k`'s pages as painted: a Scroll that turned to another page goes to that one's offset (its top, the first
     /// time), and each page's offset is kept.
     fn turn_pages(&mut self, k: Key) {
+        let around = self.scrolls_round(k);
+        self.turn_filler(k, around.as_deref().unwrap_or_default());
+        if around.is_none() {
+            return; // (not shown: its pages keep their places)
+        }
         let pages = self.roots.get(&k).map(|r| r.painted.pages.clone()).unwrap_or_default();
         if pages.is_empty() {
             return;
         }
-        let outer = self.filler_of.get(&k).and_then(|s| self.slot_at.get(s)).and_then(|s| s.scrollers.first().copied());
         for (page, scroll) in pages {
-            let Some(sc) = scroll.or(outer) else { continue };
+            let Some(sc) = self.page_scroll(k, scroll) else { continue };
+            let now = self.place_target(&(k, Arc::clone(&page)), sc);
             let id = (k.0, page);
-            let now = self.scroll_target(sc);
             let place = self.pages.entry(id.clone()).or_default();
             if self.page_in.get(&sc) == Some(&id) {
-                place.scroll = now;
+                // (not while it is turned to: until the frame is whole its Scroll is as far as it goes)
+                if !self.turned.iter().any(|t| t.page.0 == k && t.page.1 == id.1) {
+                    place.scroll = now;
+                }
                 continue;
             }
             let to = place.scroll;
+            if to > self.scroll_most(sc) + 0.5 {
+                self.turned.push(Turn { page: (k, Arc::clone(&id.1)), to: vec![(sc, to)], own: true });
+            }
             self.page_in.insert(sc, id);
             self.widgets.easing.remove(&sc);
             if (self.scroll_now(sc) - to).abs() > f32::EPSILON {
@@ -5128,26 +5516,54 @@ impl Core {
 
     /// Control `k` scrolled into view as it will be once moved `by` virtual px down from where it was painted.
     fn reveal_moved(&mut self, k: Key, by: f32) {
-        let Some(mut h) = self.hit(k).cloned() else { return };
-        h.scrollers.extend(self.slot_scrollers(k));
+        let Some(h) = self.hit(k) else { return };
+        let (rect, mut scrollers) = (h.rect, h.scrollers.to_vec());
+        scrollers.extend(self.slot_scrollers(k));
         let s = self.scale_of(k);
-        h.rect[1] += by * s;
-        h.rect[3] += by * s;
-        for sc in &h.scrollers {
-            let sk = *sc;
-            let Some(view) = self.hit(sk).map(|x| x.visible) else { continue };
-            let (now, to) = (self.scroll_now(sk), self.scroll_target(sk));
-            let top = h.rect[1] - (to - now) * s;
-            // (a row's room more each way, so the row past the focused one shows too: the next going down, the one
-            //  before going up; at the ends the offset's clamp leaves it at the end)
-            let m =
-                (crate::scroll::REVEAL_MARGIN * s).min(((view[3] - view[1]) - (h.rect[3] - h.rect[1])).max(0.0) * 0.5);
-            let d = nav::reveal_delta(top - m, h.rect[3] - h.rect[1] + 2.0 * m, view[1], view[3] - view[1]) / s;
+        // (a row's room more each way, so the row past the focused one shows too: the next going down, the one before
+        //  going up; at the ends the offset's clamp leaves it at the end)
+        self.reveal_in(&scrollers, rect[1] + by * s, rect[3] - rect[1], crate::scroll::REVEAL_MARGIN * s);
+    }
+
+    /// The box Scroll or List `k` shows its content in, target px, wherever the Scrolls round it have it: whole, though
+    /// they cut what shows of it now.
+    fn scroll_box(&self, k: Key) -> Option<[f32; 4]> {
+        self.hit(k).map(|h| if h.scrollers.is_empty() { h.visible } else { h.rect })
+    }
+
+    /// What is `tall` high from `top` on (target px) scrolled into view in each of `scrollers`, innermost
+    /// first, each going on from where the ones before it leave it; `room` more shown each way where there is room.
+    fn reveal_in(&mut self, scrollers: &[Key], mut top: f32, tall: f32, room: f32) {
+        for &sk in scrollers {
+            let Some(view) = self.scroll_box(sk) else { continue };
+            let s = self.scale_of(sk);
+            let (now, mut to) = (self.scroll_now(sk), self.scroll_rest(sk));
+            let high = view[3] - view[1];
+            let m = room.min((high - tall).max(0.0) * 0.5);
+            let d = nav::reveal_delta(top - (to - now) * s - m, tall + 2.0 * m, view[1], high) / s;
             if d != 0.0 {
-                let most = self.scroll_most(sk);
-                self.ease_scroll(sk, (to + d).clamp(0.0, most.max(0.0)));
+                to = (to + d).clamp(0.0, self.scroll_most(sk).max(0.0));
+                self.ease_scroll(sk, to);
             }
+            top -= (to - now) * s;
         }
+    }
+
+    /// What `scrollers`, innermost first, show of what is `tall` high from `top` on (target px) once each is where it is
+    /// going: from and to, from its top.
+    fn shown_in(&self, scrollers: &[Key], mut top: f32, tall: f32) -> [f32; 2] {
+        let mut shown = [0.0, tall];
+        for &sk in scrollers {
+            let Some(view) = self.scroll_box(sk) else { continue };
+            top -= (self.scroll_rest(sk) - self.scroll_now(sk)) * self.scale_of(sk);
+            shown = [shown[0].max(view[1] - top), shown[1].min(view[3] - top)];
+        }
+        shown.map(|y| y.clamp(0.0, tall.max(0.0)))
+    }
+
+    /// Where a Scroll's or List's offset comes to rest: [`Self::scroll_target`], a glide past an end stopped there.
+    fn scroll_rest(&self, k: Key) -> f32 {
+        self.scroll_target(k).clamp(0.0, self.scroll_most(k).max(0.0))
     }
 
     /// A Scroll's or List's offset now (virtual px).
@@ -6541,10 +6957,23 @@ impl Core {
         }
         if inp.nav & navb::BACK != 0 {
             if self.hosted.is_some_and(|h| h.0 == w) {
-                // (the hosted page: its "@back" or "@no" control pressed, else the host goes back)
-                let to = ["@back", "@no"].iter().find_map(|fk| {
-                    hits.iter().find(|h| h.props.focus_key.as_deref() == Some(*fk) && self.hit_enabled(w, h))
-                });
+                // (the hosted page: its "@back" or "@no" control pressed, else the host goes back; one that hears a press
+                //  in the document the focus is in first, then in each round it: a mod's sub-page in the Mods tab before
+                //  the tab, from another mod's rows in it too)
+                let own = cur.as_ref().and_then(|h| self.root_key((h.serial, h.id)));
+                let find = |own: Option<Key>| {
+                    ["@back", "@no"].iter().find_map(|fk| {
+                        hits.iter().find(|h| {
+                            let k = (h.serial, h.id);
+                            h.props.focus_key.as_deref() == Some(*fk)
+                                && self.hit_enabled(w, h)
+                                && (own.is_none() || self.root_key(k) == own && self.props_want(k, want::PRESS))
+                        })
+                    })
+                };
+                let to = own
+                    .and_then(|r| std::iter::once(r).chain(self.out_of(r).map(|o| o.1)).find_map(|r| find(Some(r))))
+                    .or_else(|| find(None));
                 match to {
                     Some(h) => {
                         let k = (h.serial, h.id);
@@ -6625,86 +7054,114 @@ impl Core {
 
     /// Page Up and Page Down: the window's page scrolled by a section, the section's title to the top of its view (as far
     /// as it scrolls) and focused, the rows before the first title a section of their own; a page with no titles by a
-    /// view, its first control shown focused. True when one was pressed (not while a dropdown is open).
+    /// view, its first control shown focused. A list that other Scrolls have partly out of their view (a mod's own, in the
+    /// menu's page) is brought into it first. True when one was pressed (not while a dropdown is open).
     fn page_keys(&mut self, hits: &[Hit], cur: Option<&Hit>, inp: &Input) -> bool {
         let down = inp.keys.contains(&vk::NEXT);
         if !down && !inp.keys.contains(&vk::PRIOR) || self.widgets.popup.is_some() {
             return false;
         }
-        // (the Scroll the focus is in, the outermost; else the window's first)
-        let scroll_of = |h: &Hit| h.scrollers.last().copied();
-        let sc = cur.and_then(scroll_of).or_else(|| {
+        // (the outermost Scroll the focus is in, one of its own document's that scrolls, while some of it shows, before those
+        //  round it: a mod's list in the Mods tab before the menu's; else the window's first)
+        let sc = cur.and_then(|c| {
+            let own = self.root_key((c.serial, c.id));
+            let shows = |sk: Key| hits.iter().any(|h| (h.serial, h.id) == sk && crate::draw::nonempty(h.visible));
+            let scrolls = |sk: &&Key| self.root_key(**sk) == own && self.scroll_most(**sk) > 0.5 && shows(**sk);
+            c.scrollers.iter().rfind(scrolls).or(c.scrollers.last()).copied()
+        });
+        let sc = sc.or_else(|| {
             hits.iter().find(|h| h.kind == Kind::Scroll && h.visible[3] > h.visible[1]).map(|h| (h.serial, h.id))
         });
         let Some(sc) = sc else { return true };
-        let Some(view) = hits.iter().find(|h| (h.serial, h.id) == sc).map(|h| h.visible) else { return true };
-        let s = self.scale_of(sc);
-        let ahead = (self.scroll_target(sc) - self.scroll_now(sc)) * s;
-        let rows: Vec<&Hit> = hits
+        let Some(h) = hits.iter().find(|h| (h.serial, h.id) == sc) else { return true };
+        // (its box, whole though the Scrolls round it cut what shows of it now)
+        let outers = Arc::clone(&h.scrollers);
+        let list = if outers.is_empty() { Some(h.visible) } else { self.hit(sc).map(|h| h.visible) };
+        let Some(list) = list else { return true };
+        let (s, tall) = (self.scale_of(sc), list[3] - list[1]);
+        let (target, most) = (self.scroll_target(sc), self.scroll_most(sc).max(0.0));
+        let ahead = (target - self.scroll_now(sc)) * s;
+        // (not a row that a Scroll inside this one has out of its view: the focus would be on nothing seen)
+        let boxes: Vec<&Hit> = hits.iter().filter(|h| matches!(h.kind, Kind::Scroll | Kind::List)).collect();
+        let in_view = |h: &Hit| {
+            let mid = (h.rect[1] + h.rect[3]) * 0.5;
+            let mut inner = h.scrollers.iter().take_while(|sk| **sk != sc);
+            inner.all(|sk| {
+                let r = boxes.iter().find(|x| (x.serial, x.id) == *sk).map(|x| x.rect);
+                r.is_none_or(|r| mid >= r[1] && mid <= r[3])
+            })
+        };
+        let mut rows: Vec<&Hit> = hits
             .iter()
-            .filter(|h| h.kind.focusable() && !h.props.disabled && !h.props.banner && scroll_of(h) == Some(sc))
-            .filter(|h| h.props.focus_key.as_deref() != Some("@back") && !h.is_search())
+            .filter(|h| h.kind.focusable() && !h.props.disabled && !h.props.banner && h.scrollers.contains(&sc))
+            .filter(|h| h.props.focus_key.as_deref() != Some("@back") && !h.is_search() && in_view(h))
             .collect();
-        // (where a control is once the scroll under way is done, from the view's top)
-        let top = |h: &Hit| h.rect[1] - ahead - view[1];
+        // (a slot's filler is listed after all of its slot's document, wherever the slot is in it)
+        let above = |a: &&Hit, b: &&Hit| a.rect[1].total_cmp(&b.rect[1]);
+        if !rows.is_sorted_by(|a, b| above(a, b).is_le()) {
+            let doc = |h: &Hit| self.root_key((h.serial, h.id));
+            let first = rows.first().and_then(|h| doc(h));
+            if rows.iter().any(|h| doc(h) != first) {
+                rows.sort_by(above);
+            }
+        }
+        // (where a control is once the scroll under way is done, from the list's top)
+        let top = |h: &Hit| h.rect[1] - ahead - list[1];
         if rows.is_empty() {
             return true;
         }
+        // (what shows of the list; and how much of it can, once the Scrolls round it have it in view)
+        let was = self.shown_in(&outers, list[1], tall);
+        self.reveal_in(&outers, list[1], tall, 0.0);
+        let [from, to] = self.shown_in(&outers, list[1], tall);
+        let high = to - from;
+        // (what comes to the top of the view, from the list's top as it is now, and the control focused there)
         let at = cur.and_then(|c| rows.iter().position(|h| (h.serial, h.id) == (c.serial, c.id)));
-        if !rows.iter().any(|h| h.is_section_title()) {
-            let by = view[3] - view[1];
-            let most = self.scroll_most(sc).max(0.0);
-            let from = self.scroll_target(sc);
-            let to = (from + if down { by } else { -by } / s).clamp(0.0, most);
-            let moved = (to - from) * s;
-            // (the first control whole in the view it scrolls to; at an end, the page's last or first)
-            let k = if down && to >= most {
-                rows.last()
-            } else if !down && to <= 0.0 {
-                rows.first()
-            } else {
-                rows.iter().find(|h| top(h) - moved >= -0.5)
+        let (line, to) = if rows.iter().any(|h| h.is_section_title()) {
+            // (the sections' first controls: a title, and the page's first control when it is none)
+            let starts: Vec<usize> =
+                rows.iter().enumerate().filter(|(i, h)| *i == 0 || h.is_section_title()).map(|(i, _)| i).collect();
+            let shown = |i: usize| {
+                let h = rows[i];
+                top(h) + h.rect[3] - h.rect[1] > was[0] && top(h) < was[1]
             };
-            if let Some(k) = k.map(|h| (h.serial, h.id)) {
-                self.set_focus_still(k);
+            // (the section of the focus, else (it is elsewhere, or scrolled away) of the view's top)
+            let here = match at.filter(|i| shown(*i)) {
+                Some(i) => starts.iter().rposition(|x| *x <= i),
+                None => starts.iter().rposition(|x| top(rows[*x]) <= was[0] + 1.0),
+            };
+            let next = match (here, down) {
+                (Some(i), true) => i + 1,
+                (Some(i), false) => i.saturating_sub(1),
+                (None, _) => 0,
+            };
+            match starts.get(next) {
+                Some(0) => (-target * s, Some(rows[0])),
+                Some(i) => (top(rows[*i]), Some(rows[*i])),
+                // (Page Down in the last section: its end, the page's last control, not back up to its title)
+                None => ((most - target) * s + tall, rows.last().copied()),
             }
-            self.ease_scroll(sc, to);
-            return true;
-        }
-        // (the sections' first controls: a title, and the page's first control when it is none)
-        let starts: Vec<usize> =
-            rows.iter().enumerate().filter(|(i, h)| *i == 0 || h.is_section_title()).map(|(i, _)| i).collect();
-        let shown = |i: usize| {
-            let h = rows[i];
-            top(h) + h.rect[3] - h.rect[1] > 0.0 && top(h) < view[3] - view[1]
-        };
-        // (the section of the focus, else (it is elsewhere, or scrolled away) of the view's top)
-        let here = match at.filter(|i| shown(*i)) {
-            Some(i) => starts.iter().rposition(|x| *x <= i),
-            None => starts.iter().rposition(|x| top(rows[*x]) <= 1.0),
-        };
-        // (Page Down in the last section: its end, the page's last control, not back up to its title)
-        if down && here == Some(starts.len() - 1) {
-            let last = rows[rows.len() - 1];
-            let k = (last.serial, last.id);
-            self.set_focus_still(k);
-            self.ease_scroll(sc, self.scroll_most(sc).max(0.0));
-            return true;
-        }
-        let next = match (here, down) {
-            (Some(i), true) => i + 1,
-            (Some(i), false) => i.saturating_sub(1),
-            (None, _) => 0,
-        }
-        .min(starts.len() - 1);
-        let to = rows[starts[next]];
-        let offset = if next == 0 {
-            0.0
         } else {
-            (self.scroll_target(sc) + top(to) / s).clamp(0.0, self.scroll_most(sc).max(0.0))
+            (if down { was[1] } else { was[0] - high }, None)
         };
-        let k = (to.serial, to.id);
-        self.set_focus_still(k);
+        // (a list taller than the view round it: that part of it shown; what is left of the way, its own scroll's)
+        let part = line.clamp(0.0, (tall - high).max(0.0));
+        self.reveal_in(&outers, list[1] + part, high, 0.0);
+        let offset = (target + (line - part) / s).clamp(0.0, most);
+        // (with no titles, the first control whole in the view it scrolls to; at an end, the page's last or first)
+        let to = to.or_else(|| {
+            let moved = (offset - target) * s;
+            if down && offset >= most && part >= tall - high - 0.5 {
+                rows.last().copied()
+            } else if !down && offset <= 0.0 && part <= 0.5 {
+                rows.first().copied()
+            } else {
+                rows.iter().find(|h| top(h) - moved >= part - 0.5).copied()
+            }
+        });
+        if let Some(to) = to {
+            self.set_focus_still((to.serial, to.id));
+        }
         self.ease_scroll(sc, offset);
         true
     }
@@ -6875,10 +7332,12 @@ impl Core {
                         high += p.item_size;
                     }
                     let off = self.scroll_target(k);
-                    let d = nav::reveal_delta(top, high, off, view);
-                    if d != 0.0 {
-                        self.ease_scroll(k, off + d);
+                    let to = off + nav::reveal_delta(top, high, off, view);
+                    if to != off {
+                        self.ease_scroll(k, to);
                     }
+                    // (and in the Scrolls round the List, which may have some of it out of their view)
+                    self.reveal_in(&h.scrollers, h.rect[1] + (top - to) * h.scale, high * h.scale, 0.0);
                     self.dirty_root_of(k);
                     return true;
                 }
@@ -6947,6 +7406,7 @@ impl Core {
         if on_page && self.pause_body.is_some() && focusable.is_empty() && self.scroll_pause_text(hits, dir) {
             return;
         }
+        let shows = |h: &Hit| h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1];
         let items: Vec<Item> = focusable
             .iter()
             // (a control scrolled out of its Scroll's view is reached too, and the focus reveals it, so Down walks
@@ -6956,7 +7416,6 @@ impl Core {
                     .scrollers
                     .first()
                     .is_some_and(|sc| hits.iter().any(|x| (x.serial, x.id) == *sc && x.kind == Kind::Scroll));
-                let shows = h.visible[2] > h.visible[0] && h.visible[3] > h.visible[1];
                 // (a page's Back is its header's, across the page: Up from the first row reaches it wherever that row's
                 //  control is)
                 let mut rect = h.rect;
@@ -6966,12 +7425,12 @@ impl Core {
                 {
                     (rect[0], rect[2]) = (view[0], view[2]);
                 }
-                Item { rect, shown: shows || in_scroll }
+                Item { rect, shown: shows(h) || in_scroll }
             })
             .collect();
         // (the stops: a control, or a focusEnter row as one, its box its controls' together: gone to at its first, left
         //  from whichever has the focus)
-        let mut stops: Vec<(Item, Key, Option<Key>)> = Vec::with_capacity(items.len());
+        let mut stops: Vec<(Item, &Hit, Option<Key>)> = Vec::with_capacity(items.len());
         let mut at = None;
         for (h, item) in focusable.iter().zip(items) {
             let k = (h.serial, h.id);
@@ -6984,7 +7443,7 @@ impl Core {
                     i
                 }
                 None => {
-                    stops.push((item, k, row));
+                    stops.push((item, *h, row));
                     stops.len() - 1
                 }
             };
@@ -7006,17 +7465,61 @@ impl Core {
             let own: Vec<Item> = items
                 .iter()
                 .zip(&stops)
-                .map(|(item, s)| Item { shown: item.shown && self.tab_panel(s.1) == Some(panel), ..*item })
+                .map(|(item, s)| Item {
+                    shown: item.shown && self.tab_panel((s.1.serial, s.1.id)) == Some(panel),
+                    ..*item
+                })
                 .collect();
             nav::nav_focus(&own, at, dir)
         });
-        if let Some((_, k, row)) = in_panel
-            .or_else(|| nav::nav_focus(&items, at, dir))
+        // (Up and Down leave a Scroll, the innermost first, once none of its controls is out of view that way: one past a
+        //  long text is farther than the tab bar over the view, but comes before it)
+        let still_in = |to: usize| {
+            let c = cur.filter(|_| matches!(dir, Dir::Up | Dir::Down))?;
+            let to = stops.get(to)?.1;
+            let mut left = c.scrollers.iter().filter(|sc| !to.scrollers.contains(sc)).peekable();
+            left.peek()?;
+            // (the rows of a list the focus is not in are where the list is: those out of its view are laid over or under
+            //  it, past the focus, though the list is beside it or on its other side)
+            let lists: Vec<&Hit> = hits
+                .iter()
+                .filter(|h| matches!(h.kind, Kind::Scroll | Kind::List) && !c.scrollers.contains(&(h.serial, h.id)))
+                .collect();
+            // (half a pixel, as nav.rs has it: a list flush with the focus is past it however the edges round)
+            let that_way = |l: &Hit| match dir {
+                Dir::Up => l.rect[3] <= c.rect[1] + 0.5,
+                _ => l.rect[1] >= c.rect[3] - 0.5,
+            };
+            let in_box = |l: &Hit, r: [f32; 4]| (l.rect[1]..=l.rect[3]).contains(&((r[1] + r[3]) * 0.5));
+            let of_list = |sk: &Key, r: [f32; 4]| {
+                lists.iter().find(|l| (l.serial, l.id) == *sk).is_none_or(|l| that_way(l) || in_box(l, r))
+            };
+            left.find_map(|sc| {
+                let own: Vec<Item> = items
+                    .iter()
+                    .zip(&stops)
+                    .map(|(item, s)| Item {
+                        shown: item.shown
+                            && s.1.scrollers.contains(sc)
+                            && s.1.scrollers.iter().all(|sk| of_list(sk, item.rect)),
+                        ..*item
+                    })
+                    .collect();
+                // (one out of view that way keeps it in the Scroll, and it goes to the nearest there, one in view on the
+                //  way too; from a control out of view itself, any of the Scroll's)
+                let hidden = |s: &(Item, &Hit, Option<Key>)| !shows(c) || !shows(s.1);
+                let past: Vec<Item> =
+                    own.iter().zip(&stops).map(|(item, s)| Item { shown: item.shown && hidden(s), ..*item }).collect();
+                nav::nav_focus(&past, at, dir).and_then(|_| nav::nav_focus(&own, at, dir))
+            })
+        };
+        if let Some((_, h, row)) = in_panel
+            .or_else(|| nav::nav_focus(&items, at, dir).map(|to| still_in(to).unwrap_or(to)))
             .or_else(|| keeps_sides.then(|| nav::nav_focus_beside(&items, at, dir)).flatten())
             .and_then(|i| stops.get(i))
         {
             let first = row.and_then(|r| self.entered_controls(hits, r).first().map(|h| (h.serial, h.id)));
-            self.set_focus(first.or(Some(*k)));
+            self.set_focus(first.or(Some((h.serial, h.id))));
         } else if dir == Dir::Down && on_page && self.pause_footer.enter() {
             self.set_ring(false);
         }

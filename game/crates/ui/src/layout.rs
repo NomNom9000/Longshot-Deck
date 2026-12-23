@@ -70,6 +70,9 @@ pub struct Laid {
     pub props: Arc<NodeProps>,
     /// Drawn in the built-in theme ([`Theme::builtin`]): a `builtinTheme` Box's, or inside one.
     pub builtin: bool,
+    /// Its parent does not show it (a Tabs's other panels, a Compare's third child): it has no size, and nothing under it
+    /// is laid out.
+    pub hidden: bool,
 }
 
 /// A root laid out: its nodes, parents before children.
@@ -255,6 +258,7 @@ struct Item {
     state: u8,
     props: Arc<NodeProps>,
     builtin: bool,
+    hidden: bool,
 }
 
 impl Build<'_, '_, '_, '_> {
@@ -510,6 +514,7 @@ impl Build<'_, '_, '_, '_> {
             state,
             props: Arc::clone(&n.props),
             builtin: self.builtin,
+            hidden: placed == Placed::Hidden,
         });
         // (what is not shown costs nothing: no node under it is resolved, shaped or laid out)
         let hidden = placed == Placed::Hidden || computed.layout.display == Display::None;
@@ -700,6 +705,7 @@ pub fn layout_root(
             padding: [l.padding.left, l.padding.right, l.padding.top, l.padding.bottom],
             computed: it.computed,
             builtin: it.builtin,
+            hidden: it.hidden,
             inh: it.inh,
             state: it.state,
             props: it.props,

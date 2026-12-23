@@ -521,8 +521,10 @@ What each part gives, and where it lives:
   laid out at all. The Insert menu keeps its tabs so, and makes those not yet visited ready one at a time.
 - **A page's place** (engine): a `Scroll` (or a `Box` in one) with `page` is a page by that name: where it was scrolled
   and the control focused last in it (by its `focusKey`) are kept while the game runs, and are there again when the page
-  is, each page its own, two pages in one `Scroll` too. A page never shown starts at its top. Give every page's `PageBody`
-  its `page`.
+  is, each page its own, two pages in one `Scroll` too. A mod's own page in the Mods tab, which the menu scrolls, is put
+  back there as well when the focus goes back into it, as with Back. Content that comes later (a `Section` that eases
+  open, rows that load) is waited for: the page goes along as it grows, until it is where it was, the player moves it, or
+  nothing has grown for a second. A page never shown starts at its top. Give every page's `PageBody` its `page`.
 - **Scrolling** (engine): a `Scroll` (`PageBody`'s) scrolls the focus into view with a row to spare, eased by a
   critically damped spring that keeps its speed when the focus moves on (a held D-pad scrolls steadily); a wheel notch
   glides about 100 px and stops within 0.3 s; a touchpad moves the content 1:1 and glides gently after; an end is a
@@ -556,8 +558,10 @@ What each part gives, and where it lives:
   them.
 - **Page Up and Page Down** (engine): the previous and the next `Section`: its title comes to the top of the view (as far
   as the page scrolls) and has the focus, so the arrows go on from it. A shut section counts, and stays shut; the rows
-  before the first title are one too. A page with no sections scrolls by a view. **Home and End** are the previous and
-  the next tab, as Q and R. Not while a text field is typed into, a `Keybind` listens or a dropdown is open.
+  before the first title are one too. A page with no sections scrolls by a view. While the focus is in a `Scroll` of a
+  mod's own page in the Mods tab that holds more than it shows, that one is paged, and the menu's page brings it into
+  view. **Home and End** are the previous and the next tab, as Q and R. Not while a text field is typed into, a
+  `Keybind` listens or a dropdown is open.
 - **Keys on a hosted page** (engine): W, A, S and D are the arrows, Q and R the tab keys, Space is Enter, by the
   keys' places (AZERTY's Z, Q, S, D and A, R), except while a text field is typed into or a Keybind listens.
 - **The frame** (host): a page hosted in the Insert menu (`surface: "settings"`; a mod's page in the Mods tab is a
@@ -656,7 +660,8 @@ again when you draw.
 ## The focus: the controller's navigation
 
 There is one focus model, the Insert menu's: the arrows (W, A, S and D too) and the D-pad move the focus to the nearest control that way on
-the screen (a `List` row by row; Left and Right in a tab to its own controls first, Up and Down not to one beside), Enter and A press, Left and Right change a `Slider` or a `Choice`, the shoulders and
+the screen (a `List` row by row; Left and Right in a tab to its own controls first, Up and Down not to one beside, nor out of a `Scroll` while a
+control of it is out of view that way), Enter and A press, Left and Right change a `Slider` or a `Choice`, the shoulders and
 Home and End (Q and R too, for a `Tabs` with `prompts`) switch a window's `Tabs`, Page Up and Page Down go by its page's sections, Back closes what is open inside before the window. A tab the player
 switches to gives the focus to its panel's first control (not the `Tabs`) once the mod shows that panel. The mouse
 hovers and clicks; typing goes to the text field with the focus. A mod hints with `focusKey` and `autoFocus`; it cannot

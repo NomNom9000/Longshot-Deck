@@ -4154,6 +4154,153 @@ mount(jsx(Show, {}), { surface: "hud", region: "top-left" });"#,
     assert_eq!(status_of(&r, "useHost").status, Status::Passed, "{r:#?}");
 }
 
+/// Another mod's page in the kit's Section, as the Mods tab shows one (#4481): the Section is as tall as the page in the
+/// frame that shows it, so Back from a sub-page opened far down it finds the page where it was at once, though the
+/// Section's own script hears of the height later. Shut and opened, it still eases, and follows the page again.
+#[test]
+fn a_section_round_another_mods_page_is_as_tall_as_it_in_the_frame_that_shows_it() {
+    let s = Scratch::new("section-mod-page");
+    for (dir, id, main) in [
+        (
+            "t",
+            "local/t",
+            r#"import { ModPage, mount } from "longshot/ui";
+import { Page, PageBody, Section } from "longshot/ui/kit";
+import { jsx } from "longshot/ui/jsx-runtime";
+mount(jsx(Page, { children: jsx(PageBody, { page: "outer", children:
+  jsx(Section, { title: "Its page", children: jsx(ModPage, { of: "local/far" }) }) }) }), { surface: "settings" });"#,
+        ),
+        (
+            "far",
+            "local/far",
+            r#"import { mount, useState } from "longshot/ui";
+import { Column, Link, PageBody, Pages, SubPage } from "longshot/ui/kit";
+import { jsx, jsxs } from "longshot/ui/jsx-runtime";
+const rows = (name, n) => Array.from({ length: n }, (_, i) =>
+  jsx(Link, { label: name + i, focusKey: name + i, onPress: () => undefined }, name + i));
+function Main() {
+  const [open, setOpen] = useState(false);
+  const [more, setMore] = useState(false);
+  return jsx(Column, { children: jsx(Pages, { at: open ? "sub" : "look", keep: ["look"], page: (key, _shown, end) =>
+    key === "sub"
+      ? jsxs(PageBody, { page: "sub", children: [
+        jsx(SubPage, { back: "Back", title: "Sub", onBack: () => setOpen(false), children: rows("s", 3) }, "rows"), end] })
+      : jsxs(PageBody, { page: "look", children: [...rows("d", 40),
+        jsx(Link, { label: "far", focusKey: "far", onPress: () => setOpen(true) }, "far"), ...rows("e", 5),
+        jsx(Link, { label: "grow", focusKey: "grow", onPress: () => setMore(!more) }, "grow"), ...rows("g", more ? 20 : 0),
+        end] }) }) });
+}
+mount(jsx(Main, {}), { surface: "settings" });"#,
+        ),
+    ] {
+        s.write(
+            &format!("{dir}/mod.toml"),
+            crate::testing::toml_of(&format!(
+                r#"{{ "id": "{id}", "name": "Page", "version": "0.1.0", "api": "0.1", "runtime": "js",
+  "entry": "src/main.js", "permissions": ["ui.settings"] }}"#
+            )),
+        );
+        s.write(&format!("{dir}/src/main.js"), main);
+    }
+    s.write(
+        "t/test/t.test.js",
+        r#"export default {
+  "Back finds the page where it was": async (game, assert) => {
+    game.addMod("../far");
+    game.ui.host("local/t");
+    await game.frames(20);
+    const nodes = () => game.ui.nodes();
+    const at = (key) => nodes().find((n) => n.props?.focusKey === key);
+    const menu = () => game.ui.scroll(nodes().find((n) => n.kind === "Scroll" && n.props?.page === "outer")).offset;
+    const title = at("@section:Its page");
+    // (its own mod's nodes: another's may have the same ids)
+    const node = (id) => nodes().find((n) => n.id === id && n.mod === title.mod);
+    const cut = () => {
+      const kids = node(title.parent).children;
+      return node(kids.slice(kids.findIndex((k) => k.id === title.id) + 1).find((k) => k.kind === "Box").id);
+    };
+    const tall = (n) => game.ui.layout(node(n.id)).height;
+    const same = (what) => assert.ok(Math.abs(tall(cut()) - tall(cut().children[0])) < 0.6,
+      `${what}: ${tall(cut())} of ${tall(cut().children[0])}`);
+    same("open");
+    const whole = tall(cut());
+    const focused = (key) => at(key)?.id === game.ui.focused().control;
+    for (let i = 0; i < 80 && !focused("far"); i++) {
+      game.ui.nav("down");
+      await game.frames(1);
+    }
+    assert.ok(focused("far"), "Down reaches it");
+    await game.frames(30);
+    const was = menu();
+    assert.ok(was > 500, `far down: ${was}`);
+    game.ui.nav("confirm");
+    await game.frames(40);
+    assert.ok(tall(cut()) < whole / 3 && menu() < was - 100, `the sub-page: ${tall(cut())}, ${menu()}`);
+    game.ui.nav("back");
+    // (every frame until the page is back: from the first that shows it, it is where it was)
+    let shown = 0;
+    for (let i = 0; i < 40; i++) {
+      await game.frames(1);
+      if (at("s0"))
+        continue;
+      shown++;
+      same(`frame ${shown} after Back`);
+      assert.equal(menu(), was, `frame ${shown} after Back`);
+      assert.ok(focused("far"), `frame ${shown} after Back: the focus`);
+    }
+    assert.ok(shown > 20, `${shown} frames`);
+    // (shut and opened by its title: eased both ways, its rows gone meanwhile, and at rest as tall as the page)
+    for (const [what, there] of [["shut", false], ["opened", true]]) {
+      game.ui.activate(title);
+      const heights = [];
+      for (let i = 0; i < 60; i++) {
+        await game.frames(1);
+        heights.push(tall(cut()));
+      }
+      assert.ok(heights.some((h) => h > 1 && h < whole - 2), `${what}: eased (${heights})`);
+      assert.equal(cut().children.length, there ? 1 : 0, what);
+      assert.ok(Math.abs(heights.at(-1) - (there ? whole : 0)) < 0.6, `${what}: ${heights.at(-1)} of ${whole}`);
+    }
+    game.ui.activate(at("far"));
+    await game.frames(40);
+    assert.ok(tall(cut()) < whole / 3, "it follows the page again");
+    same("the sub-page again");
+    // (the page taller or shorter by twenty rows just before or while the Section shuts or opens: it ends at the page's
+    //  height all the same, and follows it from there)
+    game.ui.nav("back");
+    await game.frames(40);
+    const toggle = () => game.ui.activate(at("@section:Its page"));
+    const grow = () => { if (at("grow")) game.ui.activate(at("grow")); };
+    for (const gap of [0, 1, 2, 3, 5, 8, 11, 12, 13, 14, 15, 16])
+      for (const [first, then] of [[grow, toggle], [toggle, grow]]) {
+        const what = `${gap} frames after ${first === grow ? "the page's rows" : "the title"}`;
+        for (const there of [false, true]) {
+          first();
+          if (gap > 0)
+            await game.frames(gap);
+          then();
+          await game.frames(30);
+          assert.equal(cut().children.length, there ? 1 : 0, `${what}: ${there ? "opened" : "shut"}`);
+          if (there)
+            same(`${what}: opened`);
+          else
+            assert.ok(tall(cut()) < 0.6, `${what}: shut, ${tall(cut())}`);
+        }
+        // (at rest: as tall as the page in every frame, not eased there)
+        const before = tall(cut());
+        grow();
+        for (let i = 0; i < 20; i++) {
+          await game.frames(1);
+          same(`${what}: at rest, its rows changed, frame ${i}`);
+        }
+        assert.ok(Math.abs(tall(cut()) - before) > 300, `${what}: ${before} to ${tall(cut())}`);
+      }
+  },
+};"#,
+    );
+    passes(&s, "t");
+}
+
 /// The kit's Section (`longshot/ui/kit`) cuts its rows to their height as the mod last heard it (#3229): it follows
 /// a row taken away and put back; its rows shorter, then as tall again, at two presents before the mod's next frame
 /// (a row's `hover` style; the mod hears both sizes in one batch of events), it is as tall as its rows again, its last
