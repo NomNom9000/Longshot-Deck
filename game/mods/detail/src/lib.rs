@@ -71,6 +71,8 @@ fn apply(g: &mut GuestCtx<'_>, regs: &[usize], f: f32) {
 // Both effects use the original per-view input on every draw, never the last scaled value.
 const EFFECTS: [(&str, &str); 2] =
     [("bloom_resolution", "bloom.resolutionScale"), ("fog_resolution_limit", "volumeFog.resScale")];
+const FOG_MOD: &str = "system/fog";
+const FOG_OFF_KEY: &str = "fog_volumetric_off";
 const DOF_KEY: &str = "depth_of_field";
 const DOF_SITE: &str = "dof.enable";
 /// The register holding the DoF object's enable byte (`w8`) at `dof.enable`.
@@ -91,6 +93,9 @@ fn scale(choice: i64) -> f32 {
         1 => 0.75,
         _ => 1.0,
     }
+}
+fn fog_factor(limit: f32, volumetric_off: bool) -> f32 {
+    if volumetric_off { scale(0) } else { limit }
 }
 fn capped(value: f32, cap: f32) -> Option<f32> {
     (cap < 1.0 && value.is_finite() && value > cap).then_some(cap)
@@ -170,11 +175,15 @@ impl Mod for Detail {
             };
             let _ = cx.api.site_handler(name, 0, Arc::new(handler))?;
         }
+        let fog_off = cx.settings().published_of::<bool>(FOG_MOD, FOG_OFF_KEY).ok();
         for ((_, site), value) in EFFECTS.into_iter().zip(&self.effects) {
             let factor = value.clone();
+            let fog_off = (site == "volumeFog.resScale").then(|| fog_off.clone()).flatten();
             let handler = move |scx: &mut SiteCx<'_, '_>| {
                 let answer = scx.next();
-                effect(scx.guest(), site, f32::from_bits(factor.load(Ordering::Relaxed)));
+                let limit = f32::from_bits(factor.load(Ordering::Relaxed));
+                let factor = fog_factor(limit, fog_off.as_ref().is_some_and(|p| p.get()));
+                effect(scx.guest(), site, factor);
                 answer
             };
             let _ = cx.api.site_handler(site, 0, Arc::new(handler))?;
@@ -423,4 +432,120 @@ fn depth_of_field_setting_installs_and_removes_its_hook() {
     assert!(restarted.dof_off.is_some(), "a start with Depth of field saved Off hooks at once");
     assert_eq!(hit(), 0);
     services.mod_stopped(&main, &id);
+}
+
+#[test]
+fn volumetric_fog_off_caps_resolution_without_altering_saved_limit() {
+    use std::sync::{Arc, LazyLock};
+
+    use api::ModId;
+    use api::disk::MemDisk;
+    use api::manifest::{Reader, file, parse};
+    use api::perms::Grants;
+    use api::services::Services;
+    use game_sites::{MainThread, chain};
+    use host_sys::fake;
+
+    static MANIFEST: LazyLock<api::mods::Manifest> = LazyLock::new(manifest);
+    fake::reset();
+    let fog = 0x9400_0000;
+    let offsets = [0x1168, 0x116c, 0x1170];
+    let site = SiteId::by_name("volumeFog.resScale").expect("volumeFog.resScale");
+
+    let main = MainThread::for_tests();
+    let mut services = Services::for_tests(Arc::new(MemDisk::new()));
+    let fog_json = file::to_value(include_bytes!("../../fog/mod.toml")).unwrap().to_string();
+    let fog_parsed = Arc::new(parse(fog_json.as_bytes(), Reader::System).unwrap());
+    let fog_id = ModId::new(fog_parsed.id.as_str());
+    let fog_decls: Vec<api::settings::SettingDecl> =
+        fog_parsed.settings.iter().map(api::settings::decl::decl_of).collect();
+    services.settings.get_mut().declare_native(fog_id.as_str(), fog_parsed.version, &fog_decls);
+    services.mod_starting(&main, &fog_id, &fog_parsed, &Grants::default(), true);
+
+    let json = file::to_value(include_bytes!("../mod.toml")).unwrap().to_string();
+    let parsed = Arc::new(parse(json.as_bytes(), Reader::System).unwrap());
+    let id = ModId::new(parsed.id.as_str());
+    let grants = Grants::from_names(["hooks.unsafe"]);
+    services.set_native(&id, &MANIFEST);
+    services.mod_starting(&main, &id, &parsed, &grants, true);
+
+    let hit = |input: [f32; 3]| {
+        fake::reset();
+        fake::map(fog, 0x1200);
+        for (offset, value) in offsets.into_iter().zip(input) {
+            assert!(mem::write(fog, offset, value));
+        }
+        let mut raw = guest::Ctx::zeroed();
+        raw.x[19] = fog;
+        let _ = chain::fake_hit(site, &mut raw);
+        offsets.map(|offset| mem::read::<f32>(fog, offset).unwrap())
+    };
+    let set_fog_off = |services: &mut Services, off: bool| {
+        services
+            .settings
+            .get_mut()
+            .native_set(
+                &main,
+                services.storage.get_mut(),
+                fog_id.as_str(),
+                "fog_volumetric_off",
+                &SettingValue::Bool(off),
+            )
+            .unwrap();
+        let _ = services.settings.get_mut().fire(&main, services.storage.get_mut(), &[]);
+    };
+
+    let mut detail = Detail::default();
+    {
+        let mut cx = services.cx(&main, &id, grants.clone());
+        detail.start(&mut cx).unwrap();
+    }
+
+    // Matrix of fog_volumetric_off (false/true) x fog_resolution_limit (50%, 75%, Original),
+    // including a scale already below 50% (0.4) that must stay untouched.
+    for (limit, off_want) in [(0_i64, [0.5, 0.4, 0.5]), (1, [0.75, 0.4, 0.7]), (2, [1.0, 0.4, 0.7])] {
+        set_fog_off(&mut services, false);
+        {
+            let mut cx = services.cx(&main, &id, grants.clone());
+            cx.settings().set("fog_resolution_limit", &SettingValue::Int(limit)).unwrap();
+            detail.setting_changed(&mut cx, "fog_resolution_limit");
+        }
+        assert_eq!(hit([1.0, 0.4, 0.7]), off_want, "fog_volumetric_off=false, limit={limit}");
+
+        set_fog_off(&mut services, true);
+        assert_eq!(hit([1.0, 0.4, 0.7]), [0.5, 0.4, 0.5], "fog_volumetric_off=true, limit={limit}");
+        assert_eq!(
+            services.settings.borrow().native_get(
+                &main,
+                &services.storage.borrow(),
+                id.as_str(),
+                "fog_resolution_limit"
+            ),
+            Ok(SettingValue::Int(limit)),
+            "saved fog_resolution_limit must stay unchanged"
+        );
+
+        // Live restore back to Off (false) returns the saved limit.
+        set_fog_off(&mut services, false);
+        assert_eq!(hit([1.0, 0.4, 0.7]), off_want, "live restore fog_volumetric_off=false, limit={limit}");
+    }
+
+    services.mod_stopped(&main, &id);
+
+    // Restart with fog_volumetric_off saved On (true) and fog_resolution_limit saved Original (2).
+    set_fog_off(&mut services, true);
+    services.mod_starting(&main, &id, &parsed, &grants, true);
+    let mut restarted = Detail::default();
+    {
+        let mut cx = services.cx(&main, &id, grants);
+        cx.settings().set("fog_resolution_limit", &SettingValue::Int(2)).unwrap();
+        restarted.start(&mut cx).unwrap();
+    }
+    assert_eq!(hit([1.0, 0.4, 0.7]), [0.5, 0.4, 0.5], "start with fog_volumetric_off saved true");
+    assert_eq!(
+        services.settings.borrow().native_get(&main, &services.storage.borrow(), id.as_str(), "fog_resolution_limit"),
+        Ok(SettingValue::Int(2))
+    );
+    services.mod_stopped(&main, &id);
+    services.mod_stopped(&main, &fog_id);
 }

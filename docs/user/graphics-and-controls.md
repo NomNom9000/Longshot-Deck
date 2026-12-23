@@ -506,7 +506,9 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
 - **Bloom resolution** scales the image used for glow around bright lights. At 50% or 75% the glow stays on.
   **Depth of field** toggles the blur on distant scenery and out-of-focus areas in gameplay and cutscenes.
   **Fog resolution limit** on the Volumetric Fog page caps each dimension of the fog volume at 50% or 75%.
-  Areas already below the limit keep their own resolution. All three keep the game's look by default and stay
+  Areas already below the limit keep their own resolution. When **Disable volumetric fog** is turned on, the fog
+  volume is automatically capped at 50% without changing your saved **Fog resolution limit**, and turning it back off
+  restores your saved limit immediately. All three keep the game's look by default and stay
   independent of distance presets and fog density profiles.
 - **Anisotropic filtering** keeps the ground sharp at a slant; 16x costs little on most cards, and Game's is the
   console's own. Above Game's, a few effects can look grainy; Game's draws them as the console does.

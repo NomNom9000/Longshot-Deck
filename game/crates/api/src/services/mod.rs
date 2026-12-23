@@ -838,6 +838,19 @@ impl ModSettings<'_> {
         let s = &mut *self.services;
         s.settings.get_mut().published(s.storage.get_mut(), self.id.as_str(), key)
     }
+
+    /// Another native system mod's setting published for its site handlers on game threads.
+    ///
+    /// Rejects script-owned settings; dropped handles are pruned automatically.
+    pub fn published_of<T: Publish + Send + Sync + 'static>(
+        &mut self,
+        mod_id: &str,
+        key: &str,
+    ) -> ApiResult<Arc<Published<T>>> {
+        self.check_other(mod_id)?;
+        let s = &mut *self.services;
+        s.settings.get_mut().published(s.storage.get_mut(), mod_id, key)
+    }
     /// Another system mod's setting set, for a system mod (the cheats' Debug tools turn the developer area's Autosave
     /// off), as that mod's own change.
     pub fn set_of(&mut self, mod_id: &str, key: &str, value: &SettingValue) -> ApiResult<()> {

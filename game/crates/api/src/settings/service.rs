@@ -708,7 +708,7 @@ impl<T: Publish> Published<T> {
     }
 }
 
-type Publisher = Box<dyn Fn(&SettingValue) + Send + Sync>;
+type Publisher = Box<dyn Fn(Option<&SettingValue>) -> bool + Send + Sync>;
 
 /// One row of a mod's page in the Mods tab.
 #[derive(Debug, Clone, PartialEq)]
@@ -2209,21 +2209,33 @@ impl Settings {
         self.locked_now.get(&(id.to_owned(), key.to_owned())).map(String::as_str)
     }
 
-    /// A setting published: an atomic copy kept current from now on (`T` of its value).
+    /// A native setting published: an atomic copy kept current while its handle lives (`T` of its value).
+    ///
+    /// Script-owned settings are rejected because `fire_with` does not run publisher callbacks for them.
     pub fn published<T: Publish + Send + Sync + 'static>(
         &mut self,
         storage: &Storage,
         id: &str,
         key: &str,
     ) -> ApiResult<Arc<Published<T>>> {
+        if self.native.get(id).is_some_and(|n| n.script) {
+            return Err(ApiError::argument(format!("{id}:{key}: script mod settings cannot be published")));
+        }
         let now = self.native_get_any(storage, id, key)?;
         let p = Arc::new(Published::<T>::default());
         p.store(T::of_value(&now));
-        let q = Arc::clone(&p);
-        self.published
-            .entry((id.to_owned(), key.to_owned()))
-            .or_default()
-            .push(Box::new(move |v| q.store(T::of_value(v))));
+        let weak = Arc::downgrade(&p);
+        let entry = self.published.entry((id.to_owned(), key.to_owned())).or_default();
+        entry.retain(|cb| cb(None));
+        entry.push(Box::new(move |v| {
+            let Some(q) = weak.upgrade() else {
+                return false;
+            };
+            if let Some(value) = v {
+                q.store(T::of_value(value));
+            }
+            true
+        }));
         Ok(p)
     }
 
@@ -2556,9 +2568,11 @@ impl Settings {
                 // (a script mod's row: the menu shows its new value; the mod hears it by settings.changed, below)
                 self.menu_dirty = true;
             } else if let Ok(v) = self.native_get_any(storage, &id, &key) {
-                if let Some(ps) = self.published.get(&(id.clone(), key.clone())) {
-                    for p in ps {
-                        p(&v);
+                let pub_key = (id.clone(), key.clone());
+                if let Some(ps) = self.published.get_mut(&pub_key) {
+                    ps.retain(|p| p(Some(&v)));
+                    if ps.is_empty() {
+                        self.published.remove(&pub_key);
                     }
                 }
                 self.native_changes.entry(id).or_default().push(key);
@@ -4356,6 +4370,30 @@ mod tests {
         assert_eq!(s.take_native_changes(&crate::call::ModId::new("system/sprint")), ["sprint"]);
         assert_eq!(s.by_legacy_id(41), Some(("system/sprint", "sprint")));
         assert_eq!(s.native_get(&main, &st, "system/sprint", "sprint_speed").unwrap(), SettingValue::Int(2));
+    }
+
+    #[test]
+    fn published_rejects_script_settings_and_prunes_dropped_handles() {
+        host_sys::fake::reset();
+        let main = MainThread::for_tests();
+        let mut st = storage();
+        let opts = Arc::new(MemOptions::default());
+        let mut s = Settings::new(Arc::clone(&opts) as Arc<dyn OptionsFile>, Box::new(|_, _| None));
+        s.declare_native("system/sprint", Version::new(1, 0, 0), &decls());
+        s.native.get_mut("system/sprint").unwrap().script = true;
+        assert!(s.published::<bool>(&st, "system/sprint", "sprint").is_err(), "script settings cannot be published");
+
+        s.native.get_mut("system/sprint").unwrap().script = false;
+        let key = ("system/sprint".to_owned(), "sprint".to_owned());
+        let h1 = s.published::<bool>(&st, "system/sprint", "sprint").unwrap();
+        assert_eq!(s.published.get(&key).map(Vec::len), Some(1));
+        drop(h1);
+        let h2 = s.published::<bool>(&st, "system/sprint", "sprint").unwrap();
+        assert_eq!(s.published.get(&key).map(Vec::len), Some(1), "dead handle pruned on next subscribe");
+        drop(h2);
+        s.menu().set("system/sprint", "sprint", SettingValue::Bool(true));
+        s.fire(&main, &mut st, &[]);
+        assert!(!s.published.contains_key(&key), "empty publisher list removed on change");
     }
 
     #[test]
