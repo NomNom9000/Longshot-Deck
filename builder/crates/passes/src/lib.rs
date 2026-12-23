@@ -16,7 +16,7 @@ mod split;
 pub use marks::{MarkStats, share_marks};
 pub use polls::polls_on_cycles;
 pub use simplify::{SimplifyStats, dead_values, dead_writes, forward, share_pure, simplify};
-pub use split::{BACK_WEIGHT, SYNC_WEIGHT, SplitOptions, cost, split};
+pub use split::{BACK_WEIGHT, SYNC_WEIGHT, SplitOptions, cost, split, split_for_unit};
 
 #[cfg(test)]
 mod tests;

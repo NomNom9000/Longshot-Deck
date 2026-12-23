@@ -989,10 +989,24 @@ mod tests {
         }
         let marks = lift::whole::Slim { marks: true, ..lift::whole::Slim::default() };
         assert_eq!(slim(Some("marks")).unwrap(), marks);
-        assert_eq!(slim(Some("marks, slow,sync,summaries,loop_polls")).unwrap(), lift::whole::Slim::ON);
+        assert_eq!(
+            slim(Some(
+                "marks,mark_widths,slow,sync,summaries,loop_polls,cold_sites,sparse_registers,table_indices,compact_hot"
+            ))
+            .unwrap(),
+            lift::whole::Slim::ON
+        );
         assert_eq!(
             slim(Some("marks,slow,sync,summaries")).unwrap(),
-            lift::whole::Slim { loop_polls: false, ..lift::whole::Slim::ON }
+            lift::whole::Slim {
+                mark_widths: false,
+                loop_polls: false,
+                cold_sites: false,
+                sparse_registers: false,
+                table_indices: false,
+                compact_hot: false,
+                ..lift::whole::Slim::ON
+            }
         );
         let e = slim(Some("marks,snyc")).unwrap_err().to_string();
         assert!(e.contains("\"snyc\""), "{e}");

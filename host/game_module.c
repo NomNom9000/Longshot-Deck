@@ -7,7 +7,8 @@
    - with LONGSHOT_GAME_MODULE=<path> (the builder's play, a module apart from the runtime: game.so / game.dll), or
      with no game linked in, from game.so / game.dll beside the executable, the module is loaded and its
      ls_game_module looked up.
-   A module of another table ABI or another lift ABI (a64_config.h's base and page count) is refused with a sentence.
+   A module of another table ABI or another lift ABI (a64_config.h's base, page count and context bias) is refused with
+   a sentence.
    The host's names for the image's constants (hos_image_base, the region table ...) are this file's copies of the
    module's, set at the load, before anything reads them. */
 #include "hos.h"
@@ -55,7 +56,7 @@ const char *hos_game_module_path(void) { return loaded == 2 ? module_path : NULL
 const char *hos_game_module_check(const A64Module *m) {
     if (!m) return "it does not speak this runtime's module ABI (" HOS_STR(A64_MODULE_ABI) ")";
     if (m->abi != A64_MODULE_ABI || m->size < sizeof(A64Module)) return "its table is of another module ABI";
-    if (m->host_base != A64_HOST_BASE || m->dirty_pages != A64_DIRTY_PAGES)
+    if (m->host_base != A64_HOST_BASE || m->dirty_pages != A64_DIRTY_PAGES || m->ctx_bias != A64_CTX_BIAS)
         return "it was lifted with another lift ABI (builder/rt/a64_config.h)";
     if (!m->lookup || !m->icall || !m->dirty || !m->gpu_pages || !m->site_callee_get || !m->site_callee_set ||
         !m->image || !m->locations)

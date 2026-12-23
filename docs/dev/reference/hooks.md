@@ -96,7 +96,7 @@ mod's too, under [the mods' rules](#a-mods-own-sites-the-unsafe-tier)):
 | `can_return` | row | `entry` only: the callback's non-zero answer returns from the function at once | `false` | both (a mod's: serial sites) |
 | `rule` | row | an inline data rule's template ([below](#inline-data-rules)) in place of a callback; `shape = "data"` | | both (a mod's: `mul_f32`, `scale_f32`) |
 | `value` | row | a rule's host value or table, by name (a `[[value]]` or `[[table]]` of the core's file: [below](#the-values-and-tables-the-rules-read)) | | core |
-| `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)` ([below](#forms)); no `engine`, no `rule` | | core |
+| `wrapper` | row | `wrap` only, and required there: the C name of the host function the wrapper calls, `void f(Ctx *, A64Fn body)`, which calls the body with `a64_enter(body, c)` ([below](#forms)); no `engine`, no `rule` | | core |
 | `engine` | row | the site is an engine feature's: the C name its callback had (`hos_site_save_request`), a label for the reader and the log; the core (or the built-in mod) installs its Rust there at start ([who may change the outcome](#who-may-change-the-outcome)) | | core and built-in mods |
 | `shape` | row | `event` (tells), `filter` (may change the outcome; a serial site only) or `data` (a rule applied in C) | required | both |
 | `thread` | row | `serial` or `worker`: where the site is reached. `serial` is the game's ordered flow (most often its main thread; a serial site reached on another thread is told at the next frame, game/DESIGN.md), `worker` its job threads. A filter needs `serial`; say `worker` when not sure | required | both |
@@ -266,7 +266,7 @@ name: use one only where nothing else finds the site, and never more than the na
 | `branch` | before the conditional branch at `offset`: a non-zero answer takes the branch, else its own test runs | `Branch` |
 | `allow` | the conditional branch at `offset` taken only when its own test holds and the callback, asked only then, answers non-zero; while the site is off, the branch as the game has it: `if (<its test> && (!on \|\| fn(c))) <its goto>` | `Allow` |
 | `jump` | before the instruction at `offset` (as `before`), a non-zero answer jumps to the instruction at `to`, which starts a block of its own | `Before`, with a goto to `to` |
-| `wrap` | around the whole function: it is lifted as `f_1<address>` under a wrapper `f_<address>` that calls the host's `wrapper(c, f_1<address>)`, which calls the body itself, with code before and after it, every way out of the body included. No flag, no slot and no callback: the row names the host function (`wrapper`), and the lift names it | `Wrap`, the wrapper |
+| `wrap` | around the whole function: it is lifted as `f_1<address>` under a wrapper `f_<address>` that calls the host's `wrapper(c, f_1<address>)`, which calls the body itself (`a64_enter`, in Rust `host_sys::ctx::enter`: [a lifted function takes the context biased](builder.md#the-runtime)), with code before and after it, every way out of the body included. No flag, no slot and no callback: the row names the host function (`wrapper`), and the lift names it | `Wrap`, the wrapper |
 
 A `wrap` site is for code around a whole function that keeps its state on the host's stack, which an `entry` and a
 `return` site cannot share without a stack of their own per thread: the gameplay HUD's (`hud.screenUpdate`, around a

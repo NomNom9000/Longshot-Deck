@@ -346,11 +346,11 @@ pub fn native(f: &mut Function, fpcr_written: bool) -> NativeStats {
                 }
                 continue;
             }
-            for x in f.op_mut(v).operands_mut() {
+            f.op_mut(v).for_each_operand_mut(|x| {
                 if let Some(&y) = subst.get(x) {
                     *x = y;
                 }
-            }
+            });
             if let Op::FCmp(pred, a, b) = f.inst(v).op
                 && !checked
             {

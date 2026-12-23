@@ -276,7 +276,7 @@ static void call_guest_args(Ctx *c, uint64_t addr, uint64_t sp, const char *what
     c->x[31] = sp;
     void hos_mem_checkpoint(const char *what);
     hos_mem_checkpoint(what);
-    f(c);
+    a64_enter(f, c);
 }
 static void call_guest(Ctx *c, uint64_t addr, uint64_t sp, const char *what) {
     c->x[0] = c->x[1] = 0;

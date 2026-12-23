@@ -50,11 +50,18 @@ impl std::ops::AddAssign for MarkStats {
 pub fn share_marks(f: &mut Function) -> MarkStats {
     let mut stats = MarkStats::default();
     let nb = f.block_count();
+    let mut marked = false;
     for b in 0..nb {
-        stats += share_in(f, BlockId(b as u32));
+        let b = BlockId(b as u32);
+        if f.block(b).insts.iter().any(|&v| matches!(f.inst(v).op, Op::Mark { .. })) {
+            marked = true;
+            stats += share_in(f, b);
+        }
     }
-    hoist_self_loop_marks(f, nb);
-    stats.sunk = sink_marks(f);
+    if marked {
+        hoist_self_loop_marks(f, nb);
+        stats.sunk = sink_marks(f);
+    }
     stats
 }
 
@@ -86,6 +93,17 @@ fn moves_over(op: &Op) -> bool {
             op,
             Op::Get(_) | Op::Set(..) | Op::Load { order: None, .. } | Op::Store { order: None, .. } | Op::Mark { .. }
         )
+}
+
+/// Whether the instruction at `i` of `insts` is the mark of a plain store, which it follows, or of a pair of them
+/// (STP), whose second it follows and whose first is at its address.
+fn marks_store(f: &Function, insts: &[Value], i: usize) -> bool {
+    let Op::Mark { addr, .. } = f.inst(insts[i]).op else { return false };
+    let plain = |j: usize| match f.inst(insts[j]).op {
+        Op::Store { addr, space: Space::Guest, order: None, .. } => Some(addr),
+        _ => None,
+    };
+    i > 0 && (plain(i - 1) == Some(addr) || (i > 1 && plain(i - 1).is_some() && plain(i - 2) == Some(addr)))
 }
 
 fn ends(f: &Function, b: BlockId) -> Ends {
@@ -184,6 +202,9 @@ fn sink_marks(f: &mut Function) -> usize {
     }
     let sunk = gone.iter().map(HashSet::len).sum();
     for (b, gone) in gone.iter().enumerate() {
+        if gone.is_empty() && ends[b].first.is_empty() {
+            continue;
+        }
         let b = BlockId(b as u32);
         let first: HashMap<usize, Own> = ends[b.0 as usize].first.values().map(|m| (m.at, *m)).collect();
         let mut insts = Vec::new();
@@ -215,8 +236,8 @@ fn sink_marks(f: &mut Function) -> usize {
 
 /// Hoist loop-invariant `Op::Mark`s out of single-block self-loops (no calls, SVCs, fences or atomics inside the loop).
 /// If a block `b` branches back to itself on one edge and exits to a single non-self block on the other, any `Op::Mark`
-/// whose address is `X(reg) + const` where `X(reg)` is never written in `b` marks the exact same page(s) every
-/// iteration. We remove it from `b` and emit it once on the loop's exit edge.
+/// of a plain store or a pair of them (STP) whose address is `X(reg) + const` where `X(reg)` is never written in `b`
+/// marks the exact same page(s) every iteration. We remove it from `b` and emit it once on the loop's exit edge.
 fn hoist_self_loop_marks(f: &mut Function, nb: usize) {
     let constant = |f: &Function, v: Value| match f.inst(v).op {
         Op::Const { ty: Type::I64, value } => Some(value as u64 as i64),
@@ -287,12 +308,9 @@ fn hoist_self_loop_marks(f: &mut Function, nb: usize) {
                     }
                 }
                 Op::Mark { addr, bytes } => {
-                    let plain_store = i > 0
-                        && matches!(
-                            f.inst(insts[i - 1]).op,
-                            Op::Store { addr: a, space: Space::Guest, order: None, .. } if a == addr
-                        );
-                    if plain_store && let Some(&(r, off)) = inv.get(&addr) {
+                    if marks_store(f, &insts, i)
+                        && let Some(&(r, off)) = inv.get(&addr)
+                    {
                         drop_idx[i] = true;
                         if seen.insert((r, off, bytes)) {
                             hoisted.push((r, off, bytes));
@@ -486,13 +504,7 @@ fn share_in(f: &mut Function, b: BlockId) -> MarkStats {
                 sp_reg[usize::from(reg)] = sp_origin.get(&val).copied().filter(|so| so.epoch == sp_epoch);
             }
             Op::Mark { addr, bytes } => {
-                // (a plain store's mark follows it; a pair's (STP) follows its second store, the first at `addr`)
-                let plain = |j: usize| match f.inst(insts[j]).op {
-                    Op::Store { addr: a, space: Space::Guest, order: None, .. } => Some(a),
-                    _ => None,
-                };
-                let plain_store = i > 0
-                    && (plain(i - 1) == Some(addr) || (i > 1 && plain(i - 1).is_some() && plain(i - 2) == Some(addr)));
+                let plain_store = marks_store(f, &insts, i);
                 if plain_store
                     && let Some(so) = sp_origin.get(&addr).copied()
                     && so.epoch == sp_epoch

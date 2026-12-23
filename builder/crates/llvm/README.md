@@ -8,7 +8,7 @@ compiles. It is the lift's last step on a function: `lift` adds each function of
 
 - [`src/lib.rs`](src/lib.rs): `Module` (`Module::new(Options)`, `add(&Function, Runs)`, `finish() -> String`;
   `instrumented` for a `--profile-generate` unit and its `counted` counters; `set_source_filename`); `Options`
-  (polls, the GPU page bitmap, the memory base, callee-saved registers, `count_checks`); `Runs` (a function's code hash, its profile counts, whether it never ran); `ctx`, the byte offsets of
+  (polls, the GPU page bitmap, the memory base, the context pointer's bias, callee-saved registers, `count_checks`); `Runs` (a function's code hash, its profile counts, whether it never ran); `ctx`, the byte offsets of
   the context's fields.
 - [`src/sync.rs`](src/sync.rs): which locations move between their slots and the context, and where (two dataflow
   passes, so a call does not spill and reload every register).
@@ -19,7 +19,9 @@ Used by `lift` and `longshot-builder`. Uses `mir` and `profile` (code hashes and
 
 ## Rules it keeps
 
-- **The ABI**: every guest function is `void f_<entry>(Ctx *)` over the context of `builder/rt/a64.h`; a direct call is a
+- **The ABI**: every guest function is `void f_<entry>(A64CtxBiased *)` over the context of `builder/rt/a64.h`, its
+  pointer `abi::CTX_BIAS` (128) bytes in, so that X0 to X30 and SP have one-byte displacements; a C function gets the
+  context itself (`ctx_unbiased`), and `%c` as it is goes to lifted code alone. A direct call is a
   C call, a tail call is `musttail`, an indirect call or jump goes through a two-slot site cache as `A64_ICALL` /
   `A64_IJUMP` do. `ctx` and the runtime's declarations must match `rt/a64.h` (whose `GuestContext` asserts the layout):
   a change on one side is a change on the other.

@@ -48,7 +48,7 @@ int game_call_more(Ctx *c, uint64_t fn, uint64_t sp, int nargs, const uint64_t *
     for (int i = 0; more && i < more->nvargs; i++) c->vreg[i][0] = more->vargs[i], c->vreg[i][1] = 0;
     if (more && more->set_x8) c->x[8] = more->x8;
     c->x[30] = more && more->set_lr ? more->lr : 0;
-    f(c);
+    a64_enter(f, c);
     if (ret) *ret = c->x[0];
     if (more && more->s0) memcpy(more->s0, &c->vreg[0][0], 4);
     if (more && more->s1) memcpy(more->s1, &c->vreg[1][0], 4);
@@ -68,7 +68,7 @@ int game_run(Ctx *c, uint64_t fn) {
     const int take = !hos_vcore_held();
     if (take) hos_vcore_back();
     const HosOwn kept = hos_own(c);
-    f(c);
+    a64_enter(f, c);
     hos_own_back(c, &kept);
     if (take) hos_vcore_away();
     return 1;

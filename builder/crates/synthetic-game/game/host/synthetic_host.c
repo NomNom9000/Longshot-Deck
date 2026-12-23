@@ -141,7 +141,7 @@ int main(int argc, char **argv) {
     if (!entry) stop("no lifted function at nnMain", im->entry_nnMain);
     static Ctx c;
     c.x[31] = STACK_BASE + STACK_SIZE - 16;
-    entry(&c);
+    a64_enter(entry, &c);
     printf("synthetic: %d svc calls, %d romfs reads\n", svc_calls, romfs_reads);
     printf("synthetic: result %#018llx\n", (unsigned long long)c.x[0]);
     fflush(stdout);

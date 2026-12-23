@@ -1,8 +1,10 @@
 //! The LLVM IR writer: mid IR functions as one textual LLVM module (a `.ll` file) the pinned clang compiles.
 //!
-//! **The ABI**: every guest function is `void f_<entry>(Ctx *)` over the context of builder/rt/a64.h ([`ctx`]); a call
-//! of another guest function is a C call of it, a tail call is `musttail`, a BLR or a BR that is no table goes
-//! through a two-slot site cache as `A64_ICALL` / `A64_IJUMP` do (rt/a64.h), and the runtime's functions are rt's.
+//! **The ABI**: every guest function is `void f_<entry>(A64CtxBiased *)` over the context of builder/rt/a64.h
+//! ([`ctx`]), its pointer [`abi::CTX_BIAS`] bytes into the context ([`Options::ctx_bias`]); a C function gets the
+//! context itself. A call of another guest function is a C call of it, a tail call is `musttail`, a BLR or a BR that is
+//! no table goes through a two-slot site cache as `A64_ICALL` / `A64_IJUMP` do (rt/a64.h), and the runtime's functions
+//! are rt's.
 //!
 //! **Guest state** lives in a local slot per location (an `alloca`, which LLVM turns into SSA values): loaded from the
 //! context at entry, stored back before anything outside the function can look (a call, an SVC, a trap, an exit), and
@@ -17,7 +19,7 @@ use mir::{
     BinOp, BlockId, Callee, Dest, Edge, FBinOp, FCast, FClass, FPred, FUnOp, Flag, Function, Global, HostArg, Loc, Op,
     Order, Pred, Reduce, Rmw, Space, Table, Term, Type, UnOp, Value,
 };
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 #[cfg(test)]
@@ -65,6 +67,9 @@ pub mod abi {
     pub const DIRTY_SUM_SHIFT: u32 = 8;
     /// Where guest address 0 is in the host (A64_HOST_BASE).
     pub const MEMORY_BASE: u64 = 0x1000_0000_0000;
+    /// How far into its context a lifted function's context pointer is (A64_CTX_BIAS): x86-64 reaches 128 bytes either
+    /// side of a pointer with a one-byte displacement, so every X register and SP has one.
+    pub const CTX_BIAS: u64 = 128;
 }
 
 /// The architecture the IR's inline assembly is written for (an empty `asm` in a vector register: `=x` on x86-64, `=w`
@@ -73,7 +78,8 @@ pub mod abi {
 pub const ASM_ARCH: &str = if cfg!(target_arch = "x86_64") { "x86_64" } else { "arm64" };
 
 /// What the build asks of the lifted code, decided when the IR is written. The ABI's part (polls, the bitmap, the
-/// pages, the base) is fixed for a game module ([`abi`], [`Options::abi_differs`]); a test's standalone IR may differ.
+/// pages, the base, the context pointer's bias) is fixed for a game module ([`abi`], [`Options::abi_differs`]); a
+/// test's standalone IR may differ.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
     /// Back edges poll for an interrupt (A64_POLLING).
@@ -84,6 +90,9 @@ pub struct Options {
     pub dirty_pages: u64,
     /// Where guest address 0 is in the host (A64_HOST_BASE).
     pub memory_base: u64,
+    /// Lifted functions take the context pointer this many bytes into the context (A64_CTX_BIAS); the runtime's and the
+    /// host's take the context itself.
+    pub ctx_bias: u64,
     /// A guest call gives back X19 to X29 and SP as they were (the calling convention): they are not reloaded after
     /// it (sync.rs).
     pub callee_saved: bool,
@@ -133,9 +142,11 @@ pub struct Slim {
     /// A mark ([`Op::Mark`]) asks the GPU's page bitmap for its first page alone (inline, that page's byte of it; the
     /// helper then its bit): the host sets each mapping's guest pages, at whatever GPU address, and the page before
     /// (host/nvdrv.c map_add, host/mark_bitmap.c), so a mark of 4 KB and a byte at most that ends on a mapping starts on
-    /// a page that is set (a wider one is tested as without Slim). The marks themselves are made in one helper of the
-    /// module, which keeps every register.
+    /// a page that is set (a wider one is tested as without Slim). The module's mark helpers keep every
+    /// register.
     pub marks: bool,
+    /// Pass just the address at common store widths. With marks off the writer never makes a helper.
+    pub mark_widths: bool,
     /// What seldom runs in the middle of a function is a call that keeps the general registers: a poll's (one helper of
     /// the module, its branch unlikely) and the fast paths' helpers ([`Op::Checked`]).
     pub slow: bool,
@@ -149,23 +160,57 @@ pub struct Slim {
     /// tail call back and every indirect jump polls. Guest values are the same; a thread asked for its core gives it at
     /// another place of its code.
     pub loop_polls: bool,
+    /// Functions the profile never saw run share the code that checks an indirect call or jump's cache (as hot ones but
+    /// the busiest, and what never ran of the others, do with `compact_hot`).
+    pub cold_sites: bool,
+    /// Keep a rarely used vector or argument register in the context when copying it back at calls costs more than all
+    /// its uses.
+    pub sparse_registers: bool,
+    /// Keep a byte shuffle's indices with its own table on x86-64.
+    pub table_indices: bool,
+    /// Smaller x86-64 code. In a hot unit ([`Module::split_cold`]), functions made for size, shared site and mark checks
+    /// and direct argument slots, but for the busiest ([`Module::set_speed_hot`]), which take none of these.
+    /// In every unit, one host address for the accesses at constants from one guest address, code that never ran made
+    /// for size alone, and the helpers of all a lift's units in one of them ([`Module::share_helpers`]).
+    /// The argument slots need `sparse_registers` too, and the shared site checks `cold_sites`.
+    pub compact_hot: bool,
 }
 
 impl Slim {
     /// The parts a switch that is on asks for: all.
-    pub const ON: Slim = Slim { marks: true, slow: true, sync: true, summaries: true, loop_polls: true };
+    pub const ON: Slim = Slim {
+        marks: true,
+        mark_widths: true,
+        slow: true,
+        sync: true,
+        summaries: true,
+        loop_polls: true,
+        cold_sites: true,
+        sparse_registers: true,
+        table_indices: true,
+        compact_hot: true,
+    };
 
-    /// The parts named in `list` (`marks`, `slow`, `sync`, `summaries`, `loop_polls`, with commas between).
+    /// The comma-separated parts of `list`. An unknown word reports the accepted names.
     pub fn parse(list: &str) -> Result<Slim, String> {
         let mut s = Slim::default();
         for part in list.split(',').map(str::trim) {
             *match part {
                 "marks" => &mut s.marks,
+                "mark_widths" => &mut s.mark_widths,
                 "slow" => &mut s.slow,
                 "sync" => &mut s.sync,
                 "summaries" => &mut s.summaries,
                 "loop_polls" => &mut s.loop_polls,
-                _ => return Err(format!("no part {part:?}: marks, slow, sync, summaries, loop_polls")),
+                "cold_sites" => &mut s.cold_sites,
+                "sparse_registers" => &mut s.sparse_registers,
+                "table_indices" => &mut s.table_indices,
+                "compact_hot" => &mut s.compact_hot,
+                _ => {
+                    return Err(format!(
+                        "no part {part:?}: marks, mark_widths, slow, sync, summaries, loop_polls, cold_sites, sparse_registers, table_indices, compact_hot"
+                    ));
+                }
             } = true;
         }
         Ok(s)
@@ -180,6 +225,7 @@ impl Default for Options {
             mark_bitmap: abi::MARK_BITMAP,
             dirty_pages: abi::DIRTY_PAGES,
             memory_base: abi::MEMORY_BASE,
+            ctx_bias: abi::CTX_BIAS,
             callee_saved: true,
             count_checks: false,
             watch_stores: false,
@@ -190,6 +236,16 @@ impl Default for Options {
 }
 
 impl Options {
+    /// Whether the code is [`Slim::compact_hot`]'s, which is x86-64's.
+    pub fn compact(&self) -> bool {
+        ASM_ARCH == "x86_64" && self.slim.compact_hot
+    }
+
+    /// The context's byte `offset` as lifted code reaches it: from its context pointer ([`Options::ctx_bias`]).
+    fn ctx_disp(&self, offset: u64) -> i64 {
+        offset as i64 - self.ctx_bias as i64
+    }
+
     /// The ABI choices these options make differently from the runtime's ([`abi`]), named: empty when the IR they
     /// write can be linked into a game module.
     pub fn abi_differs(&self) -> Vec<&'static str> {
@@ -205,6 +261,9 @@ impl Options {
         }
         if self.memory_base != abi::MEMORY_BASE {
             d.push("the guest window's base");
+        }
+        if self.ctx_bias != abi::CTX_BIAS {
+            d.push("the context pointer's bias");
         }
         d
     }
@@ -230,6 +289,18 @@ pub struct Module {
     /// The helpers written so far, by name; in a debug build with what each computes (its parameters, body and result:
     /// a name is written once, so two helpers of one name, from two functions, must compute the same).
     helpers: BTreeMap<String, Option<Box<mir::Helper>>>,
+    /// The out-of-line cache probes it calls, by their miss handlers: one for BLRs and one for BRs.
+    site_helpers: BTreeSet<&'static str>,
+    /// Whether it calls the poll's helper.
+    poll_helper: bool,
+    /// The mark helpers it calls: of a common width or taking it (None), and whether by the check of the page's byte.
+    mark_helpers: BTreeSet<(Option<u32>, bool)>,
+    /// The helpers are one unit's for all of a lift ([`Module::share_helpers`]). None: it has its own.
+    shared: Option<Shared>,
+    /// What the names of its own helpers end with ([`Module::set_source_filename`]).
+    own: String,
+    /// The functions of a hot unit made for speed ([`Module::set_speed_hot`]), by entry.
+    speed_hot: BTreeSet<u64>,
     /// The node of an unlikely branch's weights (`!{1, 2000}`), once one is needed.
     unlikely: Option<String>,
     /// Every symbol a function of the module is defined as (`f_<entry>`, or a body's own).
@@ -245,6 +316,17 @@ pub struct Module {
     source_filename: Option<String>,
     /// A hot unit made for hot-cold splitting, and the functions it leaves out ([`Module::split_cold`]).
     split: Option<BTreeSet<u64>>,
+}
+
+/// How a module takes part in a lift's shared helpers ([`Module::share_helpers`]).
+#[derive(Clone, Copy, Debug)]
+struct Shared {
+    /// It defines them.
+    owner: bool,
+    /// The visits from which a hot guest block has a mark's byte test inline.
+    min_visits: u64,
+    /// The sites' probes are shared too.
+    sites: bool,
 }
 
 /// What the writer knows of a function's runs: its code's hash (the profile's key), its counts from a profile, and
@@ -290,6 +372,7 @@ const RUNTIME: &[(&str, &str)] = &[
 impl Module {
     /// An empty module.
     pub fn new(opts: Options) -> Module {
+        assert!(opts.ctx_bias <= ctx::SIZE, "a context pointer past its context");
         Module {
             opts,
             body: String::new(),
@@ -304,6 +387,12 @@ impl Module {
             counters: 0,
             meta: Vec::new(),
             helpers: BTreeMap::new(),
+            site_helpers: BTreeSet::new(),
+            poll_helper: false,
+            mark_helpers: BTreeSet::new(),
+            shared: None,
+            own: String::new(),
+            speed_hot: BTreeSet::new(),
             unlikely: None,
             symbols: BTreeSet::new(),
             host_functions: BTreeMap::new(),
@@ -336,9 +425,45 @@ impl Module {
         self.split = Some(skip);
     }
 
+    /// One copy of the helpers for all of a lift's units: `owner` defines every one (it need not call any itself), and
+    /// each other unit declares those it calls. The lift must have exactly one owner among the units it links. A hot
+    /// guest block visited `min_visits` times or more has a mark's byte test inline. `share_cold_sites`: the sites'
+    /// probes too. Without [`Options::compact`], and in a module on its own, the helpers are internal.
+    pub fn share_helpers(&mut self, owner: bool, min_visits: u64, share_cold_sites: bool) {
+        if !self.opts.compact() {
+            return;
+        }
+        self.shared = Some(Shared { owner, min_visits, sites: share_cold_sites });
+        if !owner {
+            return;
+        }
+        self.poll_helper = self.opts.slim.slow && self.opts.polls;
+        if share_cold_sites {
+            self.site_helpers.extend(["a64_icall_site", "a64_ijump_site"]);
+        }
+        if self.slim_marks() {
+            let fixed = [1, 2, 4, 8, 16, 32].map(Some);
+            let widths = fixed.into_iter().filter(|_| self.opts.slim.mark_widths).chain([None]);
+            self.mark_helpers = widths.flat_map(|w| [(w, false), (w, true)]).collect();
+        }
+    }
+
+    /// The functions of a hot unit that hold most of its visits, by entry: they are not made for size, their sites and
+    /// marks are checked inline, and their arguments stay in host registers unless copying one back at calls outweighs
+    /// its uses.
+    pub fn set_speed_hot(&mut self, entries: BTreeSet<u64>) {
+        self.speed_hot = entries;
+    }
+
     /// The module's `source_filename` (the object's file symbol): its file's name, so the object is the same whether
-    /// the compiler reads the file or the text on its standard input.
+    /// the compiler reads the file or the text on its standard input. Its own helpers' names end with it, so that no
+    /// two units have a local function of one name (lld orders sections by their symbols' names, and two of one name
+    /// make the order differ from link to link). Before any function is added: their calls name the helpers.
     pub fn set_source_filename(&mut self, name: &str) {
+        debug_assert!(self.is_empty(), "named after its functions were written");
+        let stem = name.strip_suffix(".ll").unwrap_or(name);
+        let plain = |c: char| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' };
+        self.own = format!(".{}", stem.chars().map(plain).collect::<String>());
         self.source_filename = Some(name.to_string());
     }
 
@@ -399,28 +524,87 @@ impl Module {
     /// what guest code lives in ([`POLL_CC`]), so that a loop pays for its poll only when one is asked for. The float
     /// helpers', which give back a value in a vector register, keep the general registers (`preserve_mostcc`), and the
     /// caller its vectors.
-    fn slim_helpers(&self, out: &mut String) {
-        let (slim, pages) = (self.opts.slim, self.opts.dirty_pages - 1);
-        if slim == Slim::default() {
-            return;
+    ///
+    /// Where the lift's units share them ([`Module::share_helpers`]) all but the owner declare those they call, with
+    /// the attributes of the definition.
+    fn slim_helpers(&mut self) -> String {
+        if self.opts.slim == Slim::default() {
+            return String::new();
         }
-        if slim.slow && self.runtime.contains("a64_poll_cur") {
-            let _ = writeln!(
-                out,
-                "define internal {POLL_CC} void @lifter.poll(ptr nocapture %p) #7 {{\n  store atomic i32 0, ptr %p monotonic, align 4\n  call void @a64_poll_cur()\n  ret void\n}}\n"
-            );
+        let mut text = String::new();
+        let (out, pages) = (&mut text, self.opts.dirty_pages - 1);
+        // (the site probe and the mark's byte test, which hot code comes to at every call and store: not cold, which
+        // would make LLVM take the code around the call for cold too, and outline it)
+        const CHECK: &str = "noinline #0";
+        let owner = self.shared.is_none_or(|s| s.owner);
+        for slow in std::mem::take(&mut self.site_helpers) {
+            let head = format!("void @{}(ptr %c, i64 %target, ptr %site) {CHECK}", self.site_helper(slow));
+            if self.shares_sites() && !owner {
+                let _ = writeln!(out, "declare hidden {head}");
+                continue;
+            }
+            let linkage = if self.shares_sites() { "hidden" } else { "internal" };
+            // (the probe a site has inline, with the site's cache as an argument, written in a function of its own)
+            let mut f = Function::new(0);
+            f.terminate(f.start, Term::Return);
+            let mut w = FnWriter::new(self, &f, Runs::default());
+            w.site_probe("%target", slow, "%site");
+            let _ = writeln!(out, "define {linkage} {head} {{\n{}  ret void\n}}\n", w.out);
         }
-        if self.slim_marks() {
-            out.push_str("define internal preserve_allcc void @lifter.mark(i64 %a, i64 %last) #7 {\n");
-            out.push_str("  %f = lshr i64 %a, 12\n");
-            let _ = writeln!(out, "  %first = and i64 %f, {pages}");
-            // (the first page's bit: inline, its byte alone was tested, which another page's bit may have set)
-            out.push_str("  %w = lshr i64 %first, 3\n  %wp = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 %w\n  %bits = load atomic i8, ptr %wp unordered, align 1\n");
+        let linkage = if self.shared.is_some() { "hidden" } else { "internal" };
+        let own = self.helper_suffix().to_string();
+        if self.poll_helper {
+            let head = format!("{POLL_CC} void @lifter.poll{own}(ptr nocapture %c) #7");
+            if owner {
+                self.runtime.insert("a64_poll_cur");
+                let _ = writeln!(
+                    out,
+                    "define {linkage} {head} {{\n  %p = getelementptr inbounds i8, ptr %c, i64 {}\n  store atomic i32 0, ptr %p monotonic, align 4\n  call void @a64_poll_cur()\n  ret void\n}}\n",
+                    self.opts.ctx_disp(ctx::POLL)
+                );
+            } else {
+                let _ = writeln!(out, "declare hidden {head}");
+            }
+        }
+        // (a check goes on to its width's helper: where one is defined the other is)
+        let marks = std::mem::take(&mut self.mark_helpers);
+        let widths: BTreeSet<_> = marks.iter().map(|&(width, _)| (width, false)).collect();
+        let written = if owner { &widths } else { &marks };
+        for &(width, check) in written {
+            let (name, args, last) = if let Some(bytes) = width {
+                (format!("lifter.mark.w{bytes}"), "i64 %a", (bytes - 1).to_string())
+            } else {
+                ("lifter.mark".into(), "i64 %a, i64 %last", "%last".to_string())
+            };
+            if !owner {
+                let (name, attrs) = if check { (format!("{name}.check"), CHECK) } else { (name, "#7") };
+                let _ = writeln!(out, "declare hidden preserve_allcc void @{name}({args}) {attrs}");
+                continue;
+            }
+            let start = |out: &mut String, kind: &str, attrs: &str| {
+                let _ = writeln!(out, "define {linkage} preserve_allcc void @{name}{kind}{own}({args}) {attrs} {{");
+                out.push_str("  %f = lshr i64 %a, 12\n");
+                let _ = writeln!(out, "  %first = and i64 %f, {pages}");
+                out.push_str(
+                    "  %w = lshr i64 %first, 3\n  %wp = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 %w\n",
+                );
+            };
+            if marks.contains(&(width, true)) {
+                // Finish the address before loading the byte. R11 alone suffices on x86-64, so an empty byte can
+                // return without saving any registers. A neighbour's bit still needs the exact test below.
+                start(out, ".check", CHECK);
+                out.push_str("  %src = call ptr asm \"\", \"=r,0\"(ptr %wp) nounwind willreturn memory(none)\n");
+                out.push_str("  %bits = load atomic i8, ptr %src unordered, align 1\n  %empty = icmp eq i8 %bits, 0\n");
+                out.push_str("  br i1 %empty, label %no, label %probe\nno:\n  ret void\nprobe:\n");
+                let _ = writeln!(out, "  musttail call preserve_allcc void @{name}{own}({args})\n  ret void\n}}\n");
+            }
+            start(out, "", "#7");
+            out.push_str("  %bits = load atomic i8, ptr %wp unordered, align 1\n");
             out.push_str("  %s = trunc i64 %first to i8\n  %s3 = and i8 %s, 7\n  %b = lshr i8 %bits, %s3\n  %on = trunc i8 %b to i1\n");
             out.push_str("  br i1 %on, label %yes, label %no\nno:\n  ret void\nyes:\n");
             let _ = writeln!(
                 out,
-                "  %e = add i64 %a, %last\n  %l = lshr i64 %e, 12\n  %lastp = and i64 %l, {pages}\n  %g = lshr i64 %first, {}\n  %gs = add i64 %g, {}",
+                "  %e = add i64 %a, {last}\n  %l = lshr i64 %e, 12\n  %lastp = and i64 %l, {pages}\n  %g = lshr i64 %first, {}\n  %gs = add i64 %g, {}",
                 abi::DIRTY_SUM_SHIFT,
                 self.opts.dirty_pages
             );
@@ -434,6 +618,21 @@ impl Module {
         }
         let env = self.fpenv();
         let _ = writeln!(out, "attributes #7 = {{ nounwind uwtable noinline cold{env} }}");
+        text
+    }
+
+    /// What the names of the poll's and the marks' helpers end with: nothing where the lift's units share them.
+    fn helper_suffix(&self) -> &str {
+        if self.shared.is_some() { "" } else { &self.own }
+    }
+
+    fn shares_sites(&self) -> bool {
+        self.shared.is_some_and(|s| s.sites)
+    }
+
+    /// The name of the out-of-line probe that misses into `slow`.
+    fn site_helper(&self, slow: &str) -> String {
+        format!("lifter.{slow}{}", if self.shares_sites() { "" } else { &self.own })
     }
 
     /// The convention of the fast paths' helpers, every definition and call.
@@ -449,6 +648,21 @@ impl Module {
     /// Whether the marks are [`Slim`]'s (which the host's bitmap makes possible).
     fn slim_marks(&self) -> bool {
         self.opts.slim.marks && self.opts.mark_bitmap
+    }
+
+    // Only the hot units made for hot-cold splitting carry the split list.
+    fn compact_hot(&self, f: &Function) -> bool {
+        self.opts.compact() && self.split.is_some() && !f.as_written
+    }
+
+    /// Whether `f` is one of the busiest ([`Module::set_speed_hot`]). A split function's pieces have its entry.
+    fn is_speed_hot(&self, f: &Function) -> bool {
+        self.speed_hot.contains(&f.entry)
+    }
+
+    /// Whether hot `f` is made for size: compact, and not one of the busiest.
+    fn small_hot(&self, f: &Function) -> bool {
+        self.compact_hot(f) && !self.is_speed_hot(f)
     }
 
     /// How many functions it holds.
@@ -483,7 +697,9 @@ impl Module {
     }
 
     /// The module's text.
-    pub fn finish(self) -> String {
+    pub fn finish(mut self) -> String {
+        // (first: they call the runtime's functions, declared below)
+        let helpers = self.slim_helpers();
         let mut out = String::new();
         let _ = writeln!(
             out,
@@ -581,10 +797,11 @@ impl Module {
             );
         }
         out.push_str(&self.body);
-        self.slim_helpers(&mut out);
+        out.push_str(&helpers);
         let env = self.fpenv();
+        let size = if self.opts.compact() { " minsize optsize" } else { "" };
         let _ = writeln!(out, "attributes #0 = {{ nounwind uwtable{env} }}");
-        let _ = writeln!(out, "attributes #1 = {{ nounwind uwtable cold{env} }}");
+        let _ = writeln!(out, "attributes #1 = {{ nounwind uwtable cold{size}{env} }}");
         let _ = writeln!(out, "attributes #2 = {{ nounwind willreturn noinline cold optsize memory(none){env} }}");
         let _ = writeln!(out, "attributes #3 = {{ nounwind willreturn noinline cold optsize memory(read){env} }}");
         let _ = writeln!(out, "attributes #4 = {{ noinline{env} }}");
@@ -731,6 +948,43 @@ fn literal(ty: Type, bits: u128) -> String {
     }
 }
 
+/// A join may read a register on only one way out, yet make every call on the way in copy it back. Compare those
+/// reloads alone to *all* its reads and writes in place, both in the code and weighted by the guest profile.
+fn sparse_registers(f: &Function, sync: &sync::Sync, counts: &profile::Function) -> u128 {
+    let mut args = [(0i64, 0i128); 8];
+    let mut vectors = [(0i64, 0i128); 32];
+    let mut indirect = false;
+    for (_, b) in f.blocks() {
+        let n = if b.guest_start { counts.blocks.get(&b.pc).copied().unwrap_or(0) } else { 0 };
+        let mut add = |loc: Loc, delta: i64| {
+            let (code, run) = match loc {
+                Loc::X(i @ 0..=7) => &mut args[usize::from(i)],
+                Loc::V(i) => &mut vectors[usize::from(i)],
+                _ => return,
+            };
+            *code += delta;
+            *run += i128::from(delta) * i128::from(n);
+        };
+        for &v in &b.insts {
+            match f.inst(v).op {
+                Op::Get(loc) | Op::Set(loc, _) => add(loc, -1),
+                ref op if op.exposes_state() => {
+                    indirect |= matches!(op, Op::CallIndirect { .. });
+                    for &loc in &sync.around[&v].1 {
+                        add(loc, 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // V8-V15 keep their slots across calls. A BLR need not reload X8 or V16-V31 (sync::indirect).
+    let end = if indirect { 8 } else { 32 };
+    let candidates = (0..8).map(Loc::X).zip(args).chain((0..end).map(Loc::V).zip(vectors));
+    candidates.filter(|(_, (code, run))| *code > 0 && *run > 0).fold(0, |mask, (loc, _)| mask | loc.bit())
+        & !sync::own()
+}
+
 /// One function's text.
 struct FnWriter<'m, 'f> {
     m: &'m mut Module,
@@ -738,11 +992,13 @@ struct FnWriter<'m, 'f> {
     out: String,
     tmp: u32,
     used: BTreeSet<Loc>,
-    /// Those of them that live in the context alone (a function that never ran).
+    /// Those of them that live in the context alone.
     in_ctx: BTreeSet<Loc>,
     /// The values it has come to and not written ([`Self::noted`]): the value one is, or its bits.
     same: HashMap<Value, Value>,
     constants: HashMap<Value, u128>,
+    /// The guest addresses written with their host address beside them, `%v<n>.frame` ([`Self::frame_roots`]).
+    frames: HashSet<Value>,
     /// What it syncs where (sync.rs).
     sync: sync::Sync,
     /// The stores it leaves out (sync.rs).
@@ -788,8 +1044,24 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         // at any time lives there alone, with no copies at the entry, the calls and the exits. Not [`sync::own`]'s, which
         // it may not hold over a call, nor the flags, which it holds as bytes; nor in a setjmp owner, run twice)
         let setjmp = |&v: &Value| matches!(f.inst(v).op, Op::SetjmpCall { .. });
-        let direct = runs.cold && m.opts.slim.sync && !f.blocks().any(|(_, b)| b.insts.iter().any(setjmp));
-        let direct = |l: &Loc| direct && l.bit() & sync::own() == 0 && l.ty() != Type::I1;
+        let candidates = if runs.cold && m.opts.slim.sync {
+            !sync::own()
+        } else if m.opts.slim.sparse_registers
+            && sync.around.len() >= 2
+            && let Some(counts) = runs.counts
+        {
+            let sparse = sparse_registers(f, &sync, counts);
+            if m.small_hot(f) {
+                // Both banks of arguments can live in the context. Keep the saved and scratch registers' rules.
+                (0..8).fold(sparse, |mask, i| mask | Loc::X(i).bit() | Loc::V(i).bit())
+            } else {
+                sparse
+            }
+        } else {
+            0
+        };
+        let direct = candidates != 0 && !f.blocks().any(|(_, b)| b.insts.iter().any(setjmp));
+        let direct = |l: &Loc| direct && l.bit() & candidates != 0 && l.ty() != Type::I1;
         let in_ctx = used.iter().copied().filter(direct).collect();
         FnWriter {
             m,
@@ -797,6 +1069,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             in_ctx,
             same: HashMap::new(),
             constants: HashMap::new(),
+            frames: HashSet::new(),
             out: String::new(),
             tmp: 0,
             used,
@@ -899,12 +1172,84 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     fn ctx_ptr(&mut self, offset: u64) -> String {
         let p = self.temp();
-        self.line(format!("{p} = getelementptr inbounds i8, ptr %c, i64 {offset}"));
+        let disp = self.m.opts.ctx_disp(offset);
+        self.line(format!("{p} = getelementptr inbounds i8, ptr %c, i64 {disp}"));
         p
+    }
+
+    /// The context itself, for a function of the runtime's or the host's (C's `Ctx *`): the function's own pointer is
+    /// [`Options::ctx_bias`] bytes past it, and goes as it is to lifted functions alone (and to the site probes, which
+    /// call them). Made at each use: LLVM keeps one where that is cheaper.
+    fn ctx_unbiased(&mut self) -> String {
+        if self.m.opts.ctx_bias == 0 { "%c".to_string() } else { self.ctx_ptr(0) }
+    }
+
+    /// The value `addr` is at a constant from, and that constant: back through the sums with one, and what changes
+    /// nothing (as [`Self::noted`] has it), eight of them at most (a longer chain of post-indexed accesses is followed
+    /// no further). None: past 32 bits. By the ops alone, so that it says the same before they are written and after.
+    fn base_offset(&self, mut addr: Value) -> Option<(Value, i32)> {
+        let constant =
+            |v: Value| if let Op::Const { value, .. } = self.f.inst(v).op { Some(value as i64) } else { None };
+        let mut offset = 0i64;
+        for _ in 0..8 {
+            let Op::Bin(op, a, b) = self.f.inst(addr).op else { break };
+            (addr, offset) = match (op, constant(a), constant(b)) {
+                (BinOp::Add, _, Some(n)) => (a, offset.wrapping_add(n)),
+                (BinOp::Add, Some(n), _) => (b, offset.wrapping_add(n)),
+                (BinOp::Sub, _, Some(n)) => (a, offset.wrapping_sub(n)),
+                (BinOp::Or | BinOp::Xor, _, Some(0)) => (a, offset),
+                (BinOp::Or | BinOp::Xor, Some(0), _) => (b, offset),
+                _ => break,
+            };
+        }
+        Some((addr, i32::try_from(offset).ok()?))
+    }
+
+    /// With [`Options::compact`], the values of `block` whose host address is worked out once, for the accesses at
+    /// constants from it: one that two accesses or more use, and SP for any.
+    fn frame_roots(&self, block: &mir::Block) -> HashSet<Value> {
+        if !self.m.opts.compact() || self.f.as_written {
+            return HashSet::new();
+        }
+        let mut uses: HashMap<Value, u32> = HashMap::new();
+        for &v in &block.insts {
+            let addr = match self.f.inst(v).op {
+                Op::Store { .. } if self.saves.contains(&v) => continue,
+                Op::Load { addr, .. }
+                | Op::Store { addr, .. }
+                | Op::AtomicRmw { addr, .. }
+                | Op::CmpXchg { addr, .. } => addr,
+                _ => continue,
+            };
+            if let Some((root, _)) = self.base_offset(addr) {
+                *uses.entry(root).or_default() += 1;
+            }
+        }
+        let sp = |v: Value| matches!(self.f.inst(v).op, Op::Get(Loc::Sp));
+        block.insts.iter().copied().filter(|&v| uses.get(&v).is_some_and(|&n| n >= 2 || sp(v))).collect()
+    }
+
+    /// The host address of guest address `v`, just written, beside it. (None of one that is not written, a constant or
+    /// another value: [`Self::noted`].)
+    fn frame(&mut self, v: Value) {
+        if self.same.contains_key(&v) || self.constants.contains_key(&v) {
+            return;
+        }
+        let (n, base) = (v.0, self.m.opts.memory_base);
+        self.line(format!("%v{n}.host = add i64 %v{n}, {base}"));
+        self.line(format!("%v{n}.frame = inttoptr i64 %v{n}.host to ptr"));
+        self.frames.insert(v);
     }
 
     fn guest_ptr(&mut self, addr: Value) -> String {
         let p = self.temp();
+        // A plain GEP preserves address wrap. Marks and watches keep the guest sum.
+        if let Some((root, offset)) = self.base_offset(addr)
+            && self.frames.contains(&root)
+        {
+            self.line(format!("{p} = getelementptr i8, ptr %v{}.frame, i64 {offset}", root.0));
+            return p;
+        }
         let a = self.val(addr);
         self.line(format!("{p} = getelementptr i8, ptr %mem, i64 {a}"));
         p
@@ -918,20 +1263,26 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 .f
                 .blocks()
                 .any(|(_, b)| b.insts.iter().any(|&v| matches!(self.f.inst(v).op, Op::SetjmpCall { .. })));
-        let attrs = match (self.runs.cold, setjmp) {
-            (true, false) => "#1",
-            (true, true) => "#1 #4",
-            (false, false) => "#0",
-            (false, true) => "#0 #4",
+        let group = if !self.runs.cold {
+            "#0"
+        } else if self.f.as_written && self.m.opts.compact() {
+            // (#1 is then for size, which LLVM refuses beside optnone)
+            "#0 cold"
+        } else {
+            "#1"
         };
+        let attrs = if setjmp { format!("{group} #4") } else { group.to_string() };
+        let size = if self.m.small_hot(self.f) { " optsize" } else { "" };
         let as_written = if self.f.as_written { " noinline optnone" } else { "" };
         let prof = match self.runs.counts {
             Some(c) => format!(" !prof {}", self.m.node(format!("!{{!\"function_entry_count\", i64 {}}}", c.entries))),
             None => String::new(),
         };
         let linkage = if self.f.pieces.as_ref().is_some_and(|p| p.index > 0) { "internal " } else { "" };
-        let _ =
-            writeln!(self.out, "define {linkage}void @{name}(ptr noalias nocapture %c) {attrs}{as_written}{prof} {{");
+        let _ = writeln!(
+            self.out,
+            "define {linkage}void @{name}(ptr noalias nocapture %c){size} {attrs}{as_written}{prof} {{"
+        );
         self.label("entry");
         for loc in self.used.difference(&self.in_ctx).copied().collect::<Vec<_>>() {
             self.line(format!("{} = alloca {}", loc_name(loc), llvm_type(loc.ty())));
@@ -963,8 +1314,22 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             if block.guest_start {
                 self.count(profile::Counter::Block(block.pc), None);
             }
+            let roots = self.frame_roots(block);
             for &v in &block.insts {
                 self.inst(v);
+                if roots.contains(&v) {
+                    self.frame(v);
+                }
+                // Even in an optnone function, instruction selection can reuse an earlier float
+                // result in the same block. Start a new block after a possible change to MXCSR.
+                if self.f.as_written {
+                    let op = &self.f.inst(v).op;
+                    if op.exposes_state() || matches!(op, Op::HostCall { .. }) {
+                        let next = self.fresh_label();
+                        self.line(format!("br label %{next}"));
+                        self.label(&next);
+                    }
+                }
             }
             let term = block.term.clone().expect("a verified function");
             self.term(&term);
@@ -994,7 +1359,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         let attrs = if reads { "#3" } else { "#2" };
         let ret = llvm_type(h.ret());
         let cc = self.m.helper_cc();
-        let _ = writeln!(self.out, "define internal {cc}{ret} @{}({}) {attrs} {{", h.name, params.join(", "));
+        let name = format!("{}{}", h.name, self.m.own);
+        let _ = writeln!(self.out, "define internal {cc}{ret} @{name}({}) {attrs} {{", params.join(", "));
         self.label("entry");
         for &v in &self.f.block(self.f.start).insts {
             self.inst(v);
@@ -1294,10 +1660,6 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                         let args = [self.arg(a)];
                         self.call_intrinsic(&dst, name, ty, &[ty], &args);
                     }
-                    UnOp::Opaque => {
-                        assert_eq!(ty.bits(), 128, "{}: a vector register's value", self.f.name());
-                        self.hide(&dst, &t, &x, "none");
-                    }
                 }
             }
             Op::Cmp(p, a, b) => {
@@ -1406,9 +1768,29 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let a = self.typed(a);
                 self.line(format!("{dst} = extractelement {a}, i32 {lane}"));
             }
-            Op::ExtractAt(a, i) => {
-                let (a, i) = (self.typed(a), self.typed(i));
-                self.line(format!("{dst} = extractelement {a}, {i}"));
+            Op::ByteShuffle(table, indices) => {
+                // LLVM recognises one shuffle if it knows nothing about either end. Across a slow path
+                // it may otherwise reuse scalar indices for a different table, spilling it to the stack.
+                let t = "<16 x i8>";
+                let (table, indices) = (self.val(table), self.val(indices));
+                let mask = self.temp();
+                if self.m.opts.slim.table_indices && ASM_ARCH == "x86_64" {
+                    // The empty asm returns its first input. The second keeps the mask local to this table.
+                    self.line(format!(
+                        "{mask} = call {t} asm \"\", \"=x,0,x\"({t} {indices}, {t} {table}) nounwind willreturn memory(none)"
+                    ));
+                } else {
+                    self.hide(&mask, t, &indices, "none");
+                }
+                let mut bytes = "zeroinitializer".to_string();
+                for lane in 0..16 {
+                    let (at, byte, next) = (self.temp(), self.temp(), self.temp());
+                    self.line(format!("{at} = extractelement {t} {mask}, i32 {lane}"));
+                    self.line(format!("{byte} = extractelement {t} {table}, i8 {at}"));
+                    self.line(format!("{next} = insertelement {t} {bytes}, i8 {byte}, i32 {lane}"));
+                    bytes = next;
+                }
+                self.hide(&dst, t, &bytes, "none");
             }
             Op::Insert(a, lane, x) => {
                 let (a, x) = (self.typed(a), self.typed(x));
@@ -1507,17 +1889,20 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Op::Ldxr { addr, bytes } => {
                 self.m.runtime.insert("recomp_ldxr");
                 let a = self.val(addr);
-                self.line(format!("{dst} = call i64 @recomp_ldxr(ptr %c, i64 {a}, i32 {bytes})"));
+                let c = self.ctx_unbiased();
+                self.line(format!("{dst} = call i64 @recomp_ldxr(ptr {c}, i64 {a}, i32 {bytes})"));
             }
             Op::Stxr { addr, bytes, value } => {
                 self.m.runtime.insert("recomp_stxr");
                 let (a, x) = (self.val(addr), self.val(value));
-                self.line(format!("{dst} = call i32 @recomp_stxr(ptr %c, i64 {a}, i32 {bytes}, i64 {x})"));
+                let c = self.ctx_unbiased();
+                self.line(format!("{dst} = call i32 @recomp_stxr(ptr {c}, i64 {a}, i32 {bytes}, i64 {x})"));
             }
             Op::Ldxp { addr, bytes } => {
                 self.m.runtime.insert("recomp_ldxp");
                 let a = self.val(addr);
-                self.line(format!("call void @recomp_ldxp(ptr %c, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)"));
+                let c = self.ctx_unbiased();
+                self.line(format!("call void @recomp_ldxp(ptr {c}, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)"));
                 let (lo, hi) = (self.temp(), self.temp());
                 self.line(format!("{lo} = load i64, ptr %x.lo"));
                 self.line(format!("{hi} = load i64, ptr %x.hi"));
@@ -1530,15 +1915,18 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             Op::Stxp { addr, bytes, lo, hi } => {
                 self.m.runtime.insert("recomp_stxp");
                 let (a, l, h) = (self.val(addr), self.val(lo), self.val(hi));
-                self.line(format!("{dst} = call i32 @recomp_stxp(ptr %c, i64 {a}, i32 {bytes}, i64 {l}, i64 {h})"));
+                let c = self.ctx_unbiased();
+                self.line(format!("{dst} = call i32 @recomp_stxp(ptr {c}, i64 {a}, i32 {bytes}, i64 {l}, i64 {h})"));
             }
             Op::Clrex => {
                 self.m.runtime.insert("recomp_clrex");
-                self.line("call void @recomp_clrex(ptr %c)");
+                let c = self.ctx_unbiased();
+                self.line(format!("call void @recomp_clrex(ptr {c})"));
             }
             Op::Counter => {
                 self.m.runtime.insert("recomp_cntpct");
-                self.line(format!("{dst} = call i64 @recomp_cntpct(ptr %c)"));
+                let c = self.ctx_unbiased();
+                self.line(format!("{dst} = call i64 @recomp_cntpct(ptr {c})"));
             }
             Op::Call { target } => {
                 let (spill, reload) = self.around(v);
@@ -1556,8 +1944,9 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 }
                 let (slot, jumped, first) = (self.temp(), self.temp(), self.temp());
                 let (call, resume, join) = (self.fresh_label(), self.fresh_label(), self.fresh_label());
+                let c = self.ctx_unbiased();
                 self.line(format!(
-                    "{slot} = call ptr @recomp_sj_push(ptr %c, i64 {}, i64 {}, i64 {}, i64 {})",
+                    "{slot} = call ptr @recomp_sj_push(ptr {c}, i64 {}, i64 {}, i64 {}, i64 {})",
                     rets[0], rets[1], rets[2], rets[3]
                 ));
                 self.line(format!("{jumped} = call i32 @recomp_sj_setjmp(ptr {slot}) returns_twice"));
@@ -1569,7 +1958,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.label(&resume);
                 let at = self.temp();
                 self.line(format!("{at} = call i64 @recomp_sj_target(ptr {slot})"));
-                self.line(format!("call void @a64_icall(ptr %c, i64 {at})"));
+                let c = self.ctx_unbiased();
+                self.line(format!("call void @a64_icall(ptr {c}, i64 {at})"));
                 self.line(format!("br label %{join}"));
                 self.label(&join);
                 self.line(format!("call void @recomp_sj_pop(ptr {slot})"));
@@ -1624,7 +2014,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let args: Vec<String> = args.iter().map(|&a| self.typed(a)).collect();
                 let r = self.temp();
                 let cc = self.m.helper_cc();
-                self.line(format!("{r} = call {cc}{ty} @{}({})", h.name, args.join(", ")));
+                let name = format!("{}{}", h.name, self.m.own);
+                self.line(format!("{r} = call {cc}{ty} @{name}({})", args.join(", ")));
                 self.line(format!("br label %{join}"));
                 self.label(&join);
                 let fast = self.val(fast);
@@ -1634,7 +2025,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 let (spill, reload) = self.around(v);
                 self.spill(&spill);
                 self.m.runtime.insert("a64_svc");
-                self.line(format!("call void @a64_svc(ptr %c, i32 {imm})"));
+                let c = self.ctx_unbiased();
+                self.line(format!("call void @a64_svc(ptr {c}, i32 {imm})"));
                 self.reload(&reload);
             }
             Op::HostLoad { global, ty } => {
@@ -1670,7 +2062,7 @@ impl<'m, 'f> FnWriter<'m, 'f> {
                 self.line(format!("{dst} = atomicrmw volatile {name} ptr {p}, {x} {o}, align {}", ty.bits() / 8));
             }
             Op::HostCall { callee, args, ret } => {
-                let with_state = args.contains(&HostArg::Ctx);
+                let with_state = args.iter().any(HostArg::gives_state);
                 let around = with_state.then(|| self.around(v));
                 if let Some((spill, _)) = &around {
                     self.spill(spill);
@@ -1719,6 +2111,11 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             match a {
                 HostArg::Ctx => {
                     params.push("ptr".to_string());
+                    let c = self.ctx_unbiased();
+                    operands.push(format!("ptr {c}"));
+                }
+                HostArg::LiftedCtx => {
+                    params.push("ptr".to_string());
                     operands.push("ptr %c".to_string());
                 }
                 HostArg::Value(x) => {
@@ -1762,12 +2159,45 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         }
     }
 
+    /// The profile's visits of the guest block being written, if it has any of the function (a profile leaves zero
+    /// counts out) and the block is one of the guest's.
+    fn visits(&self) -> Option<u64> {
+        let b = self.f.block(BlockId(self.cur as u32));
+        let counts = self.runs.counts.filter(|_| b.guest_start)?;
+        Some(counts.blocks.get(&b.pc).copied().unwrap_or(0))
+    }
+
+    /// Whether the sites and marks of the block being written are checked out of line: those of code that never ran
+    /// and, with [`Options::compact`], of hot code but the busiest ([`Module::set_speed_hot`]), which has them inline: a
+    /// call and its return at each cost more there than the bytes. In a unit that is not hot, where the helpers are
+    /// shared, also those of a block that did not run in a function that did.
+    fn shares_checks(&self) -> bool {
+        if self.runs.cold || self.m.small_hot(self.f) {
+            return true;
+        }
+        self.m.shared.is_some()
+            && self.m.split.is_none()
+            && !self.f.as_written
+            && self.f.block(BlockId(self.cur as u32)).pc != self.f.entry
+            && self.visits() == Some(0)
+    }
+
     /// A call through a site's two-slot cache (rt/a64.h's A64_SITE_CALL): the target's function straight from the
     /// cache when its first slot holds it, else `slow` (a64_icall_site or a64_ijump_site), which fills it.
     fn site_call(&mut self, target: &str, slow: &'static str) {
         self.sites += 1;
         let site = format!("@s.{}.{}", self.f.name(), self.sites);
         let _ = writeln!(self.m.globals, "{site} = internal global [2 x i64] zeroinitializer, align 8");
+        if !self.m.opts.slim.cold_sites || !self.shares_checks() {
+            return self.site_probe(target, slow, &site);
+        }
+        self.m.site_helpers.insert(slow);
+        let helper = self.m.site_helper(slow);
+        self.line(format!("call void @{helper}(ptr %c, i64 {target}, ptr {site})"));
+    }
+
+    /// The probe of the cache at `site`, and the call it finds.
+    fn site_probe(&mut self, target: &str, slow: &'static str, site: &str) {
         self.m.runtime.insert(slow);
         self.m.runtime.insert("a64_lookup");
         let (e, top, same, set, hit) = (self.temp(), self.temp(), self.temp(), self.temp(), self.temp());
@@ -1846,9 +2276,22 @@ impl<'m, 'f> FnWriter<'m, 'f> {
         // (a wider mark than 4 KB and a byte: the test of its first and last pages below, as without Slim, whose first
         // page alone answers for two pages only)
         if self.m.slim_marks() && bytes <= 4097 {
-            let call = format!("call preserve_allcc void @lifter.mark(i64 {a}, i64 {})", bytes - 1);
-            // (a function that never ran: the helper's own test alone)
-            if self.runs.cold {
+            let fixed = self.m.opts.slim.mark_widths && bytes.is_power_of_two() && bytes <= 32;
+            // Only a few hot blocks justify a second copy of the empty-byte test. A profile
+            // chooses where to put it, never whether a store must publish its dirty pages.
+            let inline = self.m.small_hot(self.f)
+                && self.m.shared.is_some_and(|s| self.visits().is_some_and(|n| n >= s.min_visits));
+            // (a function that never ran, in a module on its own: the helper's own test alone)
+            let gate = self.shares_checks() && !inline && (!self.runs.cold || self.m.shared.is_some());
+            self.m.mark_helpers.insert((fixed.then_some(bytes), gate));
+            let kind = if gate { ".check" } else { "" };
+            let own = self.m.helper_suffix();
+            let call = if fixed {
+                format!("call preserve_allcc void @lifter.mark.w{bytes}{kind}{own}(i64 {a})")
+            } else {
+                format!("call preserve_allcc void @lifter.mark{kind}{own}(i64 {a}, i64 {})", bytes - 1)
+            };
+            if self.runs.cold || gate {
                 return self.line(call);
             }
             // (the first page's byte of the bitmap, not its bit: a byte of no GPU page, most stores', skips the call; the
@@ -1856,11 +2299,18 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             // every page of guest memory, host/mark_bitmap.c, and the store before this wrote there: no wrap)
             let t: Vec<String> = (0..6).map(|_| self.temp()).collect();
             self.line(format!("{} = lshr i64 {a}, 12", t[0]));
-            let mask = if pages + 1 == abi::DIRTY_PAGES { u64::MAX >> 12 } else { pages };
+            let mask = if !inline && pages + 1 == abi::DIRTY_PAGES { u64::MAX >> 12 } else { pages };
             self.line(format!("{} = and i64 {}, {mask}", t[1], t[0]));
             self.line(format!("{} = lshr i64 {}, 3", t[2], t[1]));
             self.line(format!("{} = getelementptr inbounds i8, ptr @a64_gpu_pages, i64 {}", t[3], t[2]));
-            self.line(format!("{} = load atomic i8, ptr {} unordered, align 1", t[4], t[3]));
+            let order = if inline {
+                // Keep the lookup after the successful store, even on a polled loop.
+                self.line("fence syncscope(\"singlethread\") seq_cst");
+                "monotonic"
+            } else {
+                "unordered"
+            };
+            self.line(format!("{} = load atomic i8, ptr {} {order}, align 1", t[4], t[3]));
             self.line(format!("{} = icmp ne i8 {}, 0", t[5], t[4]));
             let (yes, done) = (self.fresh_label(), self.fresh_label());
             let weights = self.m.unlikely();
@@ -1994,7 +2444,6 @@ impl<'m, 'f> FnWriter<'m, 'f> {
 
     /// A64_POLL: when the context's interrupt flag is set, clear it and hand the core on.
     fn poll(&mut self) {
-        self.m.runtime.insert("a64_poll_cur");
         let p = self.ctx_ptr(ctx::POLL);
         let (flag, set) = (self.temp(), self.temp());
         let (yes, done) = (self.fresh_label(), self.fresh_label());
@@ -2004,10 +2453,16 @@ impl<'m, 'f> FnWriter<'m, 'f> {
             let weights = self.m.unlikely();
             self.line(format!("br i1 {set}, label %{yes}, label %{done}, !prof {weights}"));
             self.label(&yes);
-            self.line(format!("call {POLL_CC} void @lifter.poll(ptr {p})"));
+            // The context already lives across the call. Compute the flag's address in
+            // the shared handler so callers only need the load at a constant offset.
+            self.m.poll_helper = true;
+            let own = self.m.helper_suffix();
+            let call = format!("call {POLL_CC} void @lifter.poll{own}(ptr %c)");
+            self.line(call);
         } else {
             self.line(format!("br i1 {set}, label %{yes}, label %{done}"));
             self.label(&yes);
+            self.m.runtime.insert("a64_poll_cur");
             self.line(format!("store atomic i32 0, ptr {p} monotonic, align 4"));
             self.line("call void @a64_poll_cur()");
         }
@@ -2018,7 +2473,8 @@ impl<'m, 'f> FnWriter<'m, 'f> {
     fn trap(&mut self, pc: u64, word: u32) {
         self.spill_exit();
         self.m.runtime.insert("a64_trap");
-        self.line(format!("call void @a64_trap(ptr %c, i64 {pc}, i32 {word})"));
+        let c = self.ctx_unbiased();
+        self.line(format!("call void @a64_trap(ptr {c}, i64 {pc}, i32 {word})"));
         self.line("ret void");
     }
 

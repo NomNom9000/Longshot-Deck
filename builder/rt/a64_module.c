@@ -27,6 +27,7 @@ static const A64Module module = {
     .locations = a64_locations_resolved,
     .host_base = A64_HOST_BASE,
     .dirty_pages = A64_DIRTY_PAGES,
+    .ctx_bias = A64_CTX_BIAS,
 };
 
 A64_EXPORT const A64Module *ls_game_module(uint32_t abi) { return abi == A64_MODULE_ABI ? &module : NULL; }

@@ -11,6 +11,7 @@ use core::ffi::c_int;
 use std::sync::OnceLock;
 
 use guest::Ctx;
+use host_sys::ctx::{CtxBiased, enter};
 use sysmod_sprint_walk::{Blocked, InputRead};
 use sysmod_widescreen::Picture;
 
@@ -280,8 +281,8 @@ pub unsafe extern "C" fn hos_movie_opened(guest: *const core::ffi::c_char) {
     }
 }
 
-/// The game's code a host wrap calls on: `update(c)`.
-pub type GameGuestUpdate = Option<unsafe extern "C" fn(c: *mut Ctx)>;
+/// The game's code a host wrap calls on, a lifted function (`A64Fn`): called through [`enter`], never with the `Ctx`.
+pub type GameGuestUpdate = Option<unsafe extern "C" fn(c: *mut CtxBiased)>;
 
 /// The builder's wrap around a HUD screen's update (`builder/crates/edits`' `hos_gameplay_hud_screen`, the lifted code
 /// calls it with the update's context and the update): the minimap's placement and the hidden HUD set before the update
@@ -297,7 +298,7 @@ pub unsafe extern "C" fn hos_gameplay_hud_screen(c: *mut Ctx, update: GameGuestU
     let screen = unsafe { c.as_ref() }.map_or(0, |c| c.x[0]);
     let u = sysmod_widescreen::hud_update_begin(screen);
     // SAFETY: the caller's contract: the wrapped update, on its own context.
-    unsafe { update(c) };
+    unsafe { enter(update, c) };
     sysmod_widescreen::hud_update_end(u);
 }
 
@@ -322,7 +323,7 @@ pub unsafe extern "C" fn hos_sound_stop_queue_add(c: *mut Ctx, add: GameGuestUpd
         // SAFETY: as for the lock, which this thread took just before and still holds.
         |mutex| unsafe { host_sys::sync::guest_mutex_unlock(mutex, lr) },
         // SAFETY: the caller's contract: the wrapped adder, on its own context.
-        || unsafe { add(c) },
+        || unsafe { enter(add, c) },
     );
 }
 

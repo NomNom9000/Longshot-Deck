@@ -5,6 +5,29 @@ use super::*;
 use build_core::report::Format;
 use std::process::Command;
 
+#[test]
+fn the_worker_count_does_not_change_which_functions_are_kept() {
+    assert!(per_function(&[], 3, Some).is_empty());
+    let entries = [2, 4, 6, 8, 10, 12, 14];
+    for jobs in [0, 1, 3, 10] {
+        let seen = [const { AtomicUsize::new(0) }; 7];
+        let kept = per_function(&entries, jobs, |e| {
+            seen[e as usize / 2 - 1].fetch_add(1, Ordering::Relaxed);
+            (e % 4 == 0).then_some(e / 4)
+        });
+        assert_eq!(kept, BTreeMap::from([(4, 1), (8, 2), (12, 3)]));
+        assert!(seen.into_iter().all(|n| n.into_inner() == 1));
+    }
+}
+
+#[test]
+fn a_fixed_cutoff_changes_the_lift_key_even_at_the_default_size() {
+    let mut o = LiftOptions::new("image", "gen");
+    let adaptive = base_key(&o);
+    o.fixed_split = true;
+    assert_ne!(base_key(&o), adaptive);
+}
+
 const BASE: u64 = 0x8000_0000;
 const F0: u64 = BASE + 0x10;
 const F1: u64 = BASE + 0x20;
@@ -141,7 +164,8 @@ fn writes_every_file_and_they_compile() {
     }
     let table = std::fs::read_to_string(gen_dir.join("table.c")).unwrap();
     assert!(table.contains("const uint32_t a64_fn_count = 5;"), "{table}");
-    assert!(table.contains(&format!("void f_{HOOK:08x}(Ctx *A64_NOESC c) {{ TAILCALL(imp_hosted); }}")));
+    let hook = format!("void f_{HOOK:08x}(A64CtxBiased *A64_NOESC c) {{ imp_hosted(a64_ctx_unbias(c)); }}");
+    assert!(table.contains(&hook), "{table}");
     let imports = std::fs::read_to_string(gen_dir.join("imports.c")).unwrap();
     assert!(imports.contains("nvn2_dispatch(c, \"nvnFoo\", k)") && imports.contains("\"_ZN2nn3svc3BarEv\", &seen"));
     assert!(!imports.contains("imp_hosted"));
@@ -958,8 +982,13 @@ fn a_lift_off_the_runtime_s_fixed_abi_is_refused() {
     let e = run(&o, &quiet()).unwrap_err().to_string();
     assert!(e.contains("polls differ from the runtime's fixed lift ABI"), "{e}");
     assert!(!o.gen_dir.join("table.c").exists(), "nothing written");
-    // (the frozen header is written as builder/rt holds it)
     o.codegen.polls = true;
+    o.codegen.ctx_bias = 0;
+    let e = run(&o, &quiet()).unwrap_err().to_string();
+    assert!(e.contains("the context pointer's bias differ"), "{e}");
+    assert!(!o.gen_dir.join("table.c").exists(), "nothing written");
+    // (the frozen header is written as builder/rt holds it)
+    o.codegen.ctx_bias = llvm::abi::CTX_BIAS;
     run(&o, &quiet()).unwrap();
     let written = std::fs::read_to_string(o.gen_dir.join("rt/a64_config.h")).unwrap();
     assert_eq!(written, include_str!("../../../../rt/a64_config.h"));
@@ -982,19 +1011,19 @@ fn a_far_host_function_is_cached_through_a_module_thunk_and_the_callee_is_the_mo
     std::fs::write(
         &c,
         "#include \"a64.h\"\n#include <stdio.h>\n\
-         static void lifted(Ctx *A64_NOESC c) { c->x[0] = 1; }\n\
+         static void lifted(A64CtxBiased *A64_NOESC c) { a64_ctx_unbias(c)->x[0] = 1; }\n\
          static int host_runs;\n\
-         static void host(Ctx *A64_NOESC c) { host_runs++; c->x[0] = 42; }\n\
+         static void host(A64CtxBiased *A64_NOESC c) { host_runs++; a64_ctx_unbias(c)->x[0] = 42; }\n\
          const uint32_t a64_fn_count = 1;\nconst uint32_t a64_fn_addr[] = {0x1000};\nconst A64Fn a64_fn_ptr[] = {lifted};\n\
          const uint32_t a64_ph_bucket_shift = 0;\nconst uint32_t a64_ph_num_slots = 0;\nconst uint8_t a64_ph_pilots[] = {0};\n\
          const uint32_t a64_ph_addr[] = {0};\nconst A64Fn a64_ph_ptr[] = {0};\n\
          A64Fn a64_lookup_host(uint64_t addr) { return addr == 0x6000000 ? host : NULL; }\n\
          int main(void) {\n\
              static Ctx c;\n    uint64_t site[2] = {0, 0};\n\
-             a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || !site[0]) return 1;\n\
+             a64_icall_site(a64_ctx_bias(&c), 0x6000000, site);\n    if (c.x[0] != 42 || !site[0]) return 1;\n\
              const A64Fn t = a64_lookup(0x6000000);\n    if (!t || t == host || a64_far_count() != 1) return 2;\n\
-             c.x[0] = 0;\n    a64_icall_site(&c, 0x6000000, site);\n    if (c.x[0] != 42 || host_runs != 2) return 3;\n\
-             a64_icall_site(&c, 0x1000, site);\n    if (c.x[0] != 1 || a64_far_count() != 1) return 4;\n\
+             c.x[0] = 0;\n    a64_icall_site(a64_ctx_bias(&c), 0x6000000, site);\n    if (c.x[0] != 42 || host_runs != 2) return 3;\n\
+             a64_icall_site(a64_ctx_bias(&c), 0x1000, site);\n    if (c.x[0] != 1 || a64_far_count() != 1) return 4;\n\
              a64_site_callee_set(0x80001234);\n    if (a64_site_callee_get() != 0x80001234) return 5;\n\
              return 0;\n}\n",
     )
@@ -1709,6 +1738,138 @@ fn logged(o: &LiftOptions) -> (LiftOutcome, String) {
 }
 
 #[test]
+fn the_busiest_hot_functions_hold_four_fifths_of_the_visits() {
+    type Case<'a> = (&'a [(u64, u64)], &'a [u64]);
+    let cases: [Case<'_>; 5] = [
+        (&[], &[]),
+        (&[(3, 7)], &[7]),
+        (&[(80, 1), (10, 2), (10, 3)], &[1]),
+        // (the one that passes the line is in)
+        (&[(7, 1), (2, 2), (1, 3)], &[1, 2]),
+        // (80 of 100 with entry 3, which 4 and 5 ran as often as)
+        (&[(50, 9), (10, 1), (10, 2), (10, 3), (10, 4), (10, 5)], &[1, 2, 3, 4, 5, 9]),
+    ];
+    for (ranked, busiest) in cases {
+        assert_eq!(speed_hot(ranked), BTreeSet::from_iter(busiest.iter().copied()), "{ranked:?}");
+    }
+}
+
+/// The image's f1 with `insn` in a block of its own: `cbz x2, 1f; <insn>; 1: ret`. The code's hash.
+fn skipping_image(o: &LiftOptions, insn: u32) -> u64 {
+    let bin = o.image.join("image.bin");
+    let mut mem = std::fs::read(&bin).unwrap();
+    let code: [u32; 3] = [0xb400_0042, insn, 0xd65f_03c0];
+    for (i, w) in code.iter().enumerate() {
+        put(&mut mem, F1 + 4 * i as u64, &w.to_le_bytes());
+    }
+    std::fs::write(&bin, mem).unwrap();
+    profile::code_hash(code)
+}
+
+/// The units a lift of `o` makes with f0's visits and f1's lines in a profile of the image's build: each one's key and
+/// text, by its name.
+fn profiled(o: &mut LiftOptions, f0: u64, f1: &str, share: f64, max: usize) -> BTreeMap<String, (String, String)> {
+    let hash = profile::code_hash([0x9400_0004, 0x9100_0400, 0xd65f_03c0]);
+    let path = o.gen_dir.with_file_name("guest.profile");
+    let head = format!("{} 1 build {BUILD}\nf {F0:x} {hash:016x} {f0}\nb {F0:x} {f0}\n", profile::MAGIC);
+    std::fs::write(&path, head + f1).unwrap();
+    o.profiling = Profiling::Use { path, share, max };
+    let units = run(o, &quiet()).unwrap().units.into_iter();
+    let text = |name: &str| std::fs::read_to_string(o.gen_dir.join(format!("{name}.ll"))).unwrap();
+    units.map(|u| (u.name.clone(), (u.key, text(&u.name)))).collect()
+}
+
+#[test]
+fn unvisited_regular_checks_are_shared_only_with_an_owner() {
+    if llvm::ASM_ARCH != "x86_64" {
+        return;
+    }
+    let dir = scratch("regular-marks");
+    let mut o = options(&dir);
+    o.codegen.slim = llvm::Slim::ON;
+    o.hot_split = Some(BTreeSet::new());
+    let name = format!("lifted_{F1:08x}");
+    let ran = format!("b {:x} 1\n", F1 + 4);
+    let unit = |o: &mut LiftOptions, hash: u64, visits: &str, max: usize| {
+        let f1 = format!("f {F1:x} {hash:016x} 1\nb {F1:x} 1\n{visits}");
+        profiled(o, 1000, &f1, 0.5, max).remove(&name).unwrap()
+    };
+    let store = skipping_image(&o, 0xf900_0020); // str x0, [x1]
+    let shared = unit(&mut o, store, "", 1);
+    let inline = unit(&mut o, store, &ran, 1);
+    let stale = unit(&mut o, store ^ 1, "", 1);
+    let local = unit(&mut o, store, "", 0);
+    assert_ne!(inline.0, shared.0);
+    assert_ne!(shared.0, local.0);
+    assert!(shared.1.contains("call preserve_allcc void @lifter.mark.w8.check("), "{}", shared.1);
+    // (no hot function, so no owner: the unit's own helper, named after it)
+    let (all, own) = ("preserve_allcc void @lifter.mark.w8(", format!("preserve_allcc void @lifter.mark.w8.{name}("));
+    for (ir, mark) in [(&inline.1, all), (&stale.1, all), (&local.1, own.as_str())] {
+        assert!(ir.contains(&format!("call {mark}")) && ir.contains("load atomic i8,"), "{ir}");
+    }
+    assert!(local.1.contains(&format!("define internal {own}")), "{}", local.1);
+    assert_eq!(unit(&mut o, store, "", 1), shared);
+
+    let call = skipping_image(&o, 0xd63f_0020); // blr x1
+    let shared = unit(&mut o, call, "", 1);
+    assert!(shared.1.contains("call void @lifter.a64_icall_site("), "{}", shared.1);
+    for (hash, visits, max) in [(call, ran.as_str(), 1), (call ^ 1, "", 1), (call, "", 0)] {
+        let (_, ir) = unit(&mut o, hash, visits, max);
+        assert!(!ir.contains("@lifter.a64_icall_site") && ir.contains("load atomic i64, ptr @s."), "{ir}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_hot_unit_defines_the_helpers_of_the_lift() {
+    if llvm::ASM_ARCH != "x86_64" {
+        return;
+    }
+    let dir = scratch("shared-helpers");
+    let mut o = options(&dir);
+    o.codegen.slim = llvm::Slim::ON;
+    o.hot_split = Some(BTreeSet::new());
+    let hash = skipping_image(&o, 0xf900_0020); // str x0, [x1]
+    let ran = format!("f {F1:x} {hash:016x} 1\nb {F1:x} 1\n");
+    let middle = format!("f {F1:x} {hash:016x} 0\nb {:x} 5\n", F1 + 4);
+    let owner = format!("lifted_hot_{F0:08x}");
+    let (hot, regular, cold) =
+        (format!("lifted_hot_{F1:08x}"), format!("lifted_{F1:08x}"), format!("lifted_cold_{F1:08x}"));
+    // (f1 never ran; was entered in its middle alone, so it ran, its store's block too; is hot, but f0 has the visits;
+    // is as hot as f0)
+    let (check, exact) = ("@lifter.mark.w8.check(", "@lifter.mark.w8(");
+    let mut seen = Vec::new();
+    for (f0, f1, share, name, attrs, mark) in [
+        (1000, "", 0.5, &cold, " #1 {", check),
+        (1000, middle.as_str(), 0.5, &regular, " #0 !prof", exact),
+        (1000, ran.as_str(), 1.0, &hot, " optsize #0 !prof", check),
+        (1, ran.as_str(), 1.0, &hot, " #0 !prof", exact),
+    ] {
+        let units = profiled(&mut o, f0, f1, share, 4000);
+        let defines: Vec<_> = units.iter().map(|(n, (_, ir))| (n, ir.matches("define hidden ").count())).collect();
+        assert_eq!(defines.iter().filter(|(_, n)| *n > 0).collect::<Vec<_>>(), [&(&owner, 14 + 1 + 2)], "{defines:?}");
+        let first = &units[&owner].1;
+        assert!(first.contains(&format!("void @f_{F0:08x}(ptr noalias nocapture %c) #0 !prof")), "{first}");
+        let (key, ir) = &units[name];
+        assert!(ir.contains(&format!("void @f_{F1:08x}(ptr noalias nocapture %c){attrs}")), "{name}:\n{ir}");
+        assert!(ir.contains("attributes #1 = { nounwind uwtable cold minsize optsize }"), "{ir}");
+        // (hot code asks the shared check, but the busiest and a block that ran as often as one in 32,768 of all, which
+        // have its test inline and call the exact one)
+        assert!(ir.contains(&format!("declare hidden preserve_allcc void {mark}")), "{name}:\n{ir}");
+        assert!(!ir.contains("define internal"), "{name}:\n{ir}");
+        seen.push(key.clone());
+        if let Some(cc) = clang() {
+            for unit in units.keys() {
+                compiles(&cc, &o.gen_dir.join(format!("{unit}.ll")), &o.gen_dir.join("rt"));
+            }
+        }
+    }
+    // (the last two have the same counts of f1: the line between the busiest and the others moved past it)
+    assert_ne!(seen[2], seen[3]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_hot_split_is_in_the_key_only_when_on() {
     let dir = scratch("hot-split");
     let mut o = options(&dir);
@@ -1913,6 +2074,80 @@ fn cut_units(
     move |at| std::fs::read_to_string(o.gen_dir.join(format!("lifted_{at:08x}.ll"))).unwrap()
 }
 
+/// The B at `from` to `to`, which is after it.
+fn b(from: u64, to: u64) -> u32 {
+    0x1400_0000 | ((to - from) / 4) as u32
+}
+
+/// The BL at `from` to `to`, which is after it.
+fn bl(from: u64, to: u64) -> u32 {
+    0x8000_0000 | b(from, to)
+}
+
+#[test]
+fn a_caller_is_lifted_again_when_the_thunk_it_calls_goes_elsewhere() {
+    const RET: u32 = 0xd65f_03c0;
+    let dir = scratch("thunk-key");
+    let o = options(&dir);
+    let (thunk, one, other) = (BASE + 0x80, BASE + 0x90, BASE + 0xa0);
+    let lift = |to: u64| {
+        let bin = o.image.join("image.bin");
+        let mut mem = std::fs::read(&bin).unwrap();
+        // (f0: bl thunk; ret. f1 calls both functions the thunk may go to, so that they are functions)
+        for (pc, w) in [
+            (F0, bl(F0, thunk)),
+            (F0 + 4, RET),
+            (F1, bl(F1, one)),
+            (F1 + 4, bl(F1 + 4, other)),
+            (F1 + 8, RET),
+            (thunk, b(thunk, to)),
+            (one, RET),
+            (other, RET),
+        ] {
+            put(&mut mem, pc, &w.to_le_bytes());
+        }
+        std::fs::write(&bin, mem).unwrap();
+        let lifted = run(&o, &quiet()).unwrap().units_lifted;
+        let text = std::fs::read_to_string(o.gen_dir.join(format!("lifted_{F0:08x}.ll"))).unwrap();
+        assert!(text.contains(&format!("call void @f_{to:08x}(")), "{text}");
+        assert!(!text.contains(&format!("call void @f_{thunk:08x}(")), "{text}");
+        lifted
+    };
+    lift(one);
+    assert_eq!(lift(other), 2, "the thunk's unit and its caller's");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_thunk_of_a_label_or_with_one_beside_it_is_called_itself() {
+    const RET: u32 = 0xd65f_03c0;
+    // (c: x0 += 1; ret. x, a label in c's unwind span: the same. Three thunks: to c; to x; and to c, with another
+    // function in its own span)
+    let (c, x) = (BASE + 0x80, BASE + 0x88);
+    let (to_c, to_x, shared, beside) = (BASE + 0x70, BASE + 0x74, BASE + 0x60, BASE + 0x64);
+    let code = [
+        (F0, bl(F0, to_c)),
+        (F0 + 4, bl(F0 + 4, to_x)),
+        (F0 + 8, bl(F0 + 8, shared)),
+        (F0 + 12, RET),
+        (F1, bl(F1, c)),
+        (F1 + 4, bl(F1 + 4, beside)),
+        (F1 + 8, RET),
+        (shared, b(shared, c)),
+        (beside, RET),
+        (to_c, b(to_c, c)),
+        (to_x, b(to_x, x)),
+        (c, 0x9100_0400),
+        (c + 4, RET),
+        (x, 0x9100_0400),
+        (x + 4, RET),
+    ];
+    let text = cut_units("thunk-label", &code, &[shared..shared + 8, c..c + 0x10], x)(F0);
+    let called = |e: u64| text.contains(&format!("call void @f_{e:08x}("));
+    assert_eq!([c, to_x, shared].map(called), [true; 3], "{text}");
+    assert_eq!([to_c, x].map(called), [false; 2], "{text}");
+}
+
 /// One function in the unwind table.
 fn one(span: std::ops::Range<u64>) -> Vec<std::ops::Range<u64>> {
     std::iter::once(span).collect()
@@ -1920,7 +2155,7 @@ fn one(span: std::ops::Range<u64>) -> Vec<std::ops::Range<u64>> {
 
 /// The place of X`n` in the context, as a unit writes it.
 fn place(n: u32) -> String {
-    format!("ptr %c, i64 {}\n", 8 * n)
+    format!("ptr %c, i64 {}\n", 8 * i64::from(n) - llvm::abi::CTX_BIAS as i64)
 }
 
 #[test]
@@ -2042,7 +2277,7 @@ fn a_host_function_that_looks_at_a_kept_register_or_never_returns_is_known_by_it
         let unit = |at: u64| std::fs::read_to_string(o.gen_dir.join(format!("lifted_{at:08x}.ll"))).unwrap();
         (unit(F0), unit(F1))
     };
-    let passed = format!("ptr %c, i64 {}", 19 * 8);
+    let passed = place(19);
     for (symbol, looks, returns) in [
         ("hosted", false, true),
         ("_ZN2nn2os13GetSystemTickEv", true, true),

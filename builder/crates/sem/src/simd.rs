@@ -134,21 +134,12 @@ impl Sem<'_> {
                     (true, true) => self.vread(rd, ty),
                     (true, false) => wide(self, rd, 0),
                 };
-                // (LLVM makes one byte shuffle of sixteen bytes of one vector at the bytes of another, and nothing but
-                // that. What it learns of an index or a result makes it take them apart, into as many loads from a copy
-                // on the stack: it learns nothing of either)
+                // The low four bits are always a valid index. The full byte selects the table, if any.
                 let low = self.splat_k(ty, 15);
                 let low = self.bin(BinOp::And, idx, low);
-                let low = self.un(UnOp::Opaque, low);
-                let at: Vec<Value> = (0..16).map(|i| self.op(Op::Extract(low, i))).collect();
                 let size = self.splat_k(ty, 16);
                 for (r, table) in (0..).zip(tables) {
-                    let mut bytes = self.splat_k(ty, 0);
-                    for (i, &at) in (0..).zip(&at) {
-                        let byte = self.op(Op::ExtractAt(table, at));
-                        bytes = self.op(Op::Insert(bytes, i, byte));
-                    }
-                    let bytes = self.un(UnOp::Opaque, bytes);
+                    let bytes = self.op(Op::ByteShuffle(table, low));
                     let first = self.splat_k(ty, 16 * r);
                     let within = self.bin(BinOp::Sub, idx, first);
                     let inside = self.cmp(Pred::Ult, within, size);

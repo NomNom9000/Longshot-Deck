@@ -939,7 +939,7 @@ static DWORD WINAPI thread_main(void *p) {
     }
     c->x[0] = t->arg;
     c->x[30] = 0;
-    f(c);
+    a64_enter(f, c);
     hook = im->thread_exit_hook ? G64(im->thread_exit_hook) : 0;
     if (hook) {
         c->x[0] = t->guest_tt;

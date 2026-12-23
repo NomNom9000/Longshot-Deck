@@ -1,5 +1,6 @@
 /* A fake game module for module.cpp: rt/a64.h's table with an image, a function, the marks and the
-   callee, shaped by -D: FAKE_ABI (the table's), FAKE_BASE (a64_config.h's base), FAKE_INCOMPLETE, FAKE_NO_ENTRY. */
+   callee, shaped by -D: FAKE_ABI (the table's), FAKE_BASE and FAKE_CTX_BIAS (a64_config.h's base and context bias),
+   FAKE_INCOMPLETE, FAKE_NO_ENTRY. */
 #include "a64.h"
 #include <string.h>
 
@@ -9,12 +10,15 @@
 #ifndef FAKE_BASE
 #define FAKE_BASE A64_HOST_BASE
 #endif
+#ifndef FAKE_CTX_BIAS
+#define FAKE_CTX_BIAS A64_CTX_BIAS
+#endif
 /* (the marks and their summary; an ABI-2 module's marks alone, as one built before the summary has them) */
 static uint8_t dirty[FAKE_ABI == 2 ? A64_DIRTY_PAGES : A64_DIRTY_BYTES], gpu_pages[A64_DIRTY_PAGES / 8];
 static _Thread_local uint64_t callee;
-static void fn(Ctx *A64_NOESC c) { c->x[0] = 42; }
+static void fn(A64CtxBiased *A64_NOESC c) { a64_ctx_unbias(c)->x[0] = 42; }
 static A64Fn lookup(uint64_t a) { return a == 0x80001000 ? fn : NULL; }
-static void icall(Ctx *A64_NOESC c, uint64_t t) { const A64Fn f = lookup(t); if (f) f(c); }
+static void icall(Ctx *A64_NOESC c, uint64_t t) { const A64Fn f = lookup(t); if (f) a64_enter(f, c); }
 static uint64_t callee_get(void) { return callee; }
 static void callee_set(uint64_t v) { callee = v; }
 static const uint64_t inits[] = {0x80000010ULL};
@@ -31,7 +35,7 @@ __attribute__((unused)) static const A64Module module = {
 #ifndef FAKE_INCOMPLETE
     .locations = locations,
 #endif
-    .host_base = FAKE_BASE, .dirty_pages = A64_DIRTY_PAGES,
+    .host_base = FAKE_BASE, .dirty_pages = A64_DIRTY_PAGES, .ctx_bias = FAKE_CTX_BIAS,
 };
 int fake_page_marked(void) { return dirty[3] == 1; }
 #ifndef FAKE_NO_ENTRY

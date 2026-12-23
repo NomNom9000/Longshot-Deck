@@ -127,6 +127,129 @@ fn another_entry_is_a_tail_call_and_a_call_needs_an_entry() {
     assert!(terms(&f1)[0].starts_with("trap"), "{f1}");
 }
 
+const B_FWD_4: u32 = 0x1400_0001; // b #4
+
+/// The functions `f` calls, in order.
+fn calls(f: &Function) -> Vec<u64> {
+    let insts = f.blocks().flat_map(|(_, b)| &b.insts);
+    insts.filter_map(|&v| if let Op::Call { target } = f.inst(v).op { Some(target) } else { None }).collect()
+}
+
+/// The functions the one at BASE calls.
+fn calls_of(img: &Image, p: &Plan, e: &Edits) -> Vec<u64> {
+    let f = Program::new(img, p, e).lift(BASE).unwrap().body;
+    f.verify().unwrap();
+    calls(&f)
+}
+
+#[test]
+fn a_call_of_a_thunk_calls_the_function_it_goes_to() {
+    let at = |i: u64| BASE + 4 * i;
+    // (f0: bl t; ret. t: b f. f: add x0, x0, #1; ret)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, ADD_X0_1, RET]);
+    let p = plan(&[(at(0), 2), (at(2), 1), (at(3), 2)]);
+    assert_eq!(calls_of(&img, &p, &NONE), [at(3)]);
+    // (the thunk is lifted still, for the ways to it that are no direct call)
+    let t = Program::new(&img, &p, &NONE).lift(at(2)).unwrap().body;
+    assert_eq!(terms(&t), vec![format!("jump tail f_{:08x}", at(3))]);
+    // (through a PLT stub the thunk goes to)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, RET, RET]);
+    let mut p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1), (at(4), 1)]);
+    p.plt.insert(at(3), cfg::plan::Plt { target: at(4), slot: BASE + 0x1000 });
+    assert_eq!(calls_of(&img, &p, &NONE), [at(4)]);
+}
+
+#[test]
+fn a_chain_of_thunks_is_followed_four_deep_and_a_ring_of_them_ends() {
+    let at = |i: u64| BASE + 4 * i;
+    // (five thunks, each to the next, the last to a function)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, B_FWD_4, B_FWD_4, B_FWD_4, B_FWD_4, RET]);
+    let p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1), (at(4), 1), (at(5), 1), (at(6), 1), (at(7), 1)]);
+    assert_eq!(calls_of(&img, &p, &NONE), [at(6)], "the fifth is called");
+    // (two that go to each other: the one before the first again; and one that goes to itself, which is no thunk)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, B_BACK_4]);
+    assert_eq!(calls_of(&img, &plan(&[(at(0), 2), (at(2), 1), (at(3), 1)]), &NONE), [at(3)]);
+    let img = image(&[BL_FWD_8, RET, 0x1400_0000]);
+    assert_eq!(calls_of(&img, &plan(&[(at(0), 2), (at(2), 1)]), &NONE), [at(2)]);
+}
+
+#[test]
+fn a_thunk_whose_own_code_must_run_is_called_itself() {
+    let at = |i: u64| BASE + 4 * i;
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, RET]);
+    let p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1)]);
+    assert_eq!(calls_of(&img, &p, &NONE), [at(3)]);
+    // (a hook at its entry; its target's own hook runs either way)
+    let hooked = |entry| {
+        let hook = site("t.entry", entry, Point::Entry { can_return: false }, Hook::Callback, vec![]);
+        calls_of(&img, &p, &edits_of(&img, &p, vec![hook], &[]))
+    };
+    assert_eq!(hooked(at(2)), [at(2)], "the thunk's hook is passed by");
+    assert_eq!(hooked(at(3)), [at(3)]);
+    // (one kept, by the thunk's entry alone)
+    for (kept, want) in [(at(2), at(2)), (at(3), at(3))] {
+        let kept = BTreeSet::from([kept]);
+        let f = Program::new(&img, &p, &NONE).keeping(&kept).lift(BASE).unwrap().body;
+        assert_eq!(calls(&f), [want]);
+    }
+    // (to or from a setjmp owner)
+    for owner in [at(2), at(3)] {
+        let mut p = p.clone();
+        p.setjmp_owners.insert(owner, vec![owner + 4]);
+        assert_eq!(Program::new(&img, &p, &NONE).called(at(2)), at(2), "{owner:x}");
+    }
+    // (a B to no entry, which stops the guest there; and a function with more than its B)
+    let mut q = p.clone();
+    q.entries.remove(&at(3));
+    assert_eq!(calls_of(&img, &q, &NONE), [at(2)]);
+    let img = image(&[BL_FWD_8, RET, ADD_X0_1, B_FWD_4, RET]);
+    assert_eq!(calls_of(&img, &plan(&[(at(0), 2), (at(2), 2), (at(4), 1)]), &NONE), [at(2)]);
+}
+
+#[test]
+fn a_stub_that_reads_its_slot_is_not_passed_by() {
+    let at = |i: u64| BASE + 4 * i;
+    // (f0: bl t; ret. t: b STUB. The stub's slot held f as the game was built; a mod may point it elsewhere)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, RET, RET]);
+    let mut p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1), (at(4), 1)]);
+    p.plt.insert(at(3), cfg::plan::Plt { target: at(4), slot: BASE + 0x1000 });
+    let live = Plan { live_slots: true, ..p.clone() };
+    assert_eq!(calls_of(&img, &p, &NONE), [at(4)]);
+    assert_eq!(calls_of(&img, &live, &NONE), [at(2)], "the thunk, whose jump goes to the stub");
+    let t = Program::new(&img, &live, &NONE).lift(at(2)).unwrap().body;
+    assert_eq!(terms(&t), vec![format!("jump tail f_{:08x}", at(3))]);
+    let inputs = |p: &Plan| Program::new(&img, p, &NONE).inputs(BASE);
+    assert_ne!(inputs(&live), inputs(&p));
+    // (called itself: the stub, not what it held, nor what a thunk it held goes to)
+    let img = image(&[BL_FWD_8, RET, RET, B_FWD_4, RET]);
+    let mut p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1), (at(4), 1)]);
+    p.plt.insert(at(2), cfg::plan::Plt { target: at(3), slot: BASE + 0x1000 });
+    assert_eq!(calls_of(&img, &p, &NONE), [at(4)]);
+    p.live_slots = true;
+    assert_eq!(calls_of(&img, &p, &NONE), [at(2)]);
+    // (a thunk to a function of the game's own is passed by as ever)
+    let img = image(&[BL_FWD_8, RET, B_FWD_4, RET]);
+    let p = Plan { live_slots: true, ..plan(&[(at(0), 2), (at(2), 1), (at(3), 1)]) };
+    assert_eq!(calls_of(&img, &p, &NONE), [at(3)]);
+}
+
+#[test]
+fn where_a_thunk_goes_is_in_its_callers_inputs() {
+    let at = |i: u64| BASE + 4 * i;
+    let p = plan(&[(at(0), 2), (at(2), 1), (at(3), 1), (at(4), 1)]);
+    let inputs = |thunk: u32, last: u32, e: &Edits| {
+        let img = image(&[BL_FWD_8, RET, thunk, RET, last]);
+        Program::new(&img, &p, e).inputs(BASE)
+    };
+    let before = inputs(B_FWD_4, RET, &NONE);
+    assert_ne!(inputs(B_FWD_8, RET, &NONE), before, "the thunk's B goes elsewhere");
+    assert_ne!(inputs(RET, RET, &NONE), before, "the thunk is one no more");
+    let mut e = Edits::new();
+    e.entry(at(2)).or_default().labels.insert(at(2));
+    assert_ne!(inputs(B_FWD_4, RET, &e), before, "the thunk has an edit");
+    assert_eq!(inputs(B_FWD_4, ADD_X0_1, &NONE), before, "another function's code");
+}
+
 #[test]
 fn an_uncovered_instruction_stops_the_guest_there() {
     // (the build goes on: the word traps at its address when the guest reaches it)
@@ -223,6 +346,12 @@ fn module_of<const N: usize>(
     (m.finish(), entries.iter().map(|e| format!("f_{e:x}")).collect())
 }
 
+/// C that gives a lifted function its context (rt/a64.h's `a64_ctx_bias`), for a harness that declares it with a
+/// `Ctx *`.
+fn biased_in() -> String {
+    format!("#define IN(c) ((Ctx *)((char *)(c) + {}))\n", llvm::abi::CTX_BIAS)
+}
+
 /// A folder of [`module_of`]'s text (f.ll) and of a C program (h.c) that calls its functions: FUNCTIONS in it stands for
 /// their declarations and `fns`, their table.
 struct Harness {
@@ -236,7 +365,7 @@ impl Harness {
         let dir = std::env::temp_dir().join(format!("longshot-builder-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
-        let table = format!("{decls}static void (*const fns[])(Ctx *) = {{{}}};", names.join(", "));
+        let table = format!("{}{decls}static void (*const fns[])(Ctx *) = {{{}}};", biased_in(), names.join(", "));
         std::fs::write(dir.join("f.ll"), llvm::for_clang(text.clone(), clang)).unwrap();
         std::fs::write(dir.join("h.c"), c.replace("FUNCTIONS", &table)).unwrap();
         Some(Harness { dir, clang })
@@ -317,7 +446,7 @@ int main(void) {
     c.x[0] = 1;
     c.vreg[1][0] = 2; c.vreg[1][1] = 3;
     c.vreg[8][0] = 4; c.vreg[8][1] = 5;
-    fns[0](&c);
+    fns[0](IN(&c));
     if (c.vreg[0][0] != 1 || c.vreg[0][1] != 3) {
         printf("returned Q0 = {%llu, %llu}, expected {1, 3}\n",
                (unsigned long long)c.vreg[0][0], (unsigned long long)c.vreg[0][1]);
@@ -412,7 +541,7 @@ fn a_return_site_wraps_the_body_and_hooks_after_it() {
     assert_eq!(w.name(), format!("f_{BASE:08x}"));
     assert!(w.wrapper);
     let text = w.to_string();
-    let body_call = text.find(&format!("host call f_1{BASE:08x}(ctx)")).expect("the body called");
+    let body_call = text.find(&format!("host call f_1{BASE:08x}(lifted ctx)")).expect("the body called");
     let hook = text.find("host call [hos_site_fn_t_done](ctx)").expect("the hook");
     assert!(body_call < hook, "{w}");
     assert_eq!(hooks(&l.body, "t_done"), (0, 0));
@@ -569,6 +698,7 @@ const SLOT_HARNESS: &str = r#"
 #include <string.h>
 #include <sys/mman.h>
 typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+#define IN(c) ((Ctx *)((char *)(c) + 128))   /* (a lifted function's argument: rt/a64.h a64_ctx_bias) */
 uint8_t a64_dirty[4096 + 4096 / 256];
 void f_80000000(Ctx *); void f_80000008(Ctx *); void f_8000000c(Ctx *); void f_80000014(Ctx *);
 void f_80000024(Ctx *); void f_80000040(Ctx *); void f_80000048(Ctx *); void f_80000054(Ctx *);
@@ -576,21 +706,32 @@ void *a64_lookup(uint64_t t) {
     return t == 0x80000014 ? (void *)f_80000014 : t == 0x80000024 ? (void *)f_80000024
          : t == 0x80000040 ? (void *)f_80000040 : t == 0x80000048 ? (void *)f_80000048 : (void *)0;
 }
-static void go(Ctx *c, uint64_t t) { ((void (*)(Ctx *))a64_lookup(t))(c); }
-void a64_icall_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; go(c, t); }
-void a64_ijump_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; go(c, t); }
+/* (a site's c is its lifted caller's own argument, handed on as it is) */
+static int misses;
+static void go(Ctx *c, uint64_t t, uint64_t *site) {
+    void *f = a64_lookup(t);
+    misses++;
+    *site = t << 32 | (uint32_t)((intptr_t)f - (intptr_t)&a64_lookup);   /* (rt/a64_rt.c: the site calls it itself next time) */
+    ((void (*)(Ctx *))f)(c);
+}
+void a64_icall_site(Ctx *c, uint64_t t, uint64_t *site) { go(c, t, site); }
+void a64_ijump_site(Ctx *c, uint64_t t, uint64_t *site) { go(c, t, site); }
 static int bad;
 static void check(const char *what, void (*f)(Ctx *), uint64_t want) {
     Ctx c; memset(&c, 0, sizeof c); c.x[8] = 0x80000014; c.x[16] = c.x[17] = 0xbad;   /* (the blr's register: the stub) */
-    f(&c);
+    f(IN(&c));
 #ifndef SLIM   /* (which leaves out a store that no one reads) */
     if (c.x[16] != 0x80000038) { printf("FAIL %s: x16 is not the slot\n", what); bad = 1; }
 #endif
     if (c.x[0] != want) { printf("FAIL %s: x0 %d, not %d\n", what, (int)c.x[0], (int)want); bad = 1; }
 }
 static void all(uint64_t want) {
-    check("bl", f_80000000, want); check("b", f_80000008, want); check("blr", f_8000000c, want);
-    check("the stub, through a pointer", f_80000014, want);
+    for (int again = 0; again < 2; again++) {
+        int before = misses;
+        check("bl", f_80000000, want); check("b", f_80000008, want); check("blr", f_8000000c, want);
+        check("the stub, through a pointer", f_80000014, want);
+        if (again && misses != before) { puts("FAIL the second time, a site asked again"); bad = 1; }
+    }
 }
 int main(void) {
     char *mem = mmap((void *)0x200080000000, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
@@ -601,7 +742,7 @@ int main(void) {
     *slot = 0x80000048; all(0x70); /* another of the mod's, which tells its slots apart by x16 (and reads x17) */
     /* (and reached through a veneer that sets x17 alone: the x16 is its caller's) */
     Ctx c; memset(&c, 0, sizeof c); c.x[16] = c.x[17] = 0xbad;
-    f_80000054(&c);
+    f_80000054(IN(&c));
     if (c.x[0] != 41 - 0x80000048ull + 0x80) { printf("FAIL a veneer: x0 %#llx\n", (unsigned long long)c.x[0]); bad = 1; }
     *slot = 0x80000024; all(1);    /* and put back */
     return bad;
@@ -684,9 +825,12 @@ fn with_a_mods_module_a_call_goes_where_the_import_slot_points() {
 }
 
 /// The functions at `entries` with the C program `c`, which finds nothing: as every register is stored where the state
-/// leaves a function, and as the build does it (LONGSHOT_SLIM's parts, with the functions' summaries).
+/// leaves a function, and as the build does it (LONGSHOT_SLIM's parts, with the functions' summaries), with no profile,
+/// as hot code made for size, as the busiest and as code that never ran.
 fn runs(img: &Image, p: &Plan, entries: &[u64], opts: llvm::Options, name: &str, c: &str) {
-    for slim in [llvm::Slim::default(), llvm::Slim::ON] {
+    let ways = ["plain", "slim", "small", "busiest", "cold"];
+    for (way, slim) in ways.map(|way| (way, if way == "plain" { llvm::Slim::default() } else { llvm::Slim::ON })) {
+        let hot = matches!(way, "small" | "busiest");
         let mut m = llvm::Module::new(llvm::Options { slim, ..opts });
         let made = |&e: &u64| {
             let mut f = lifted(img, p, &NONE, e).body;
@@ -699,9 +843,20 @@ fn runs(img: &Image, p: &Plan, entries: &[u64], opts: llvm::Options, name: &str,
             let shapes = made.iter().map(|f| (f.entry, llvm::Shape::of(f, true))).collect();
             m.set_summaries(llvm::summarize_all(&shapes, &BTreeMap::new()).into());
         }
-        made.iter().for_each(|f| m.add(f, llvm::Runs::default()));
+        if hot {
+            m.split_cold(BTreeSet::new());
+            m.share_helpers(true, 1 << 20, slim.cold_sites);
+        }
+        if way == "busiest" {
+            m.set_speed_hot(entries.iter().copied().collect());
+        }
+        for f in &made {
+            let blocks = f.blocks().filter(|(_, b)| b.guest_start).map(|(_, b)| (b.pc, 1000)).collect();
+            let counts = profile::Function { entries: 1000, blocks, ..Default::default() };
+            m.add(f, llvm::Runs { hash: 0, counts: hot.then_some(&counts), cold: way == "cold" });
+        }
         if cfg!(all(target_arch = "x86_64", target_os = "linux"))
-            && let Some(h) = Harness::new(&format!("{name}-{}", slim.summaries), c, &(m.finish(), Vec::new()))
+            && let Some(h) = Harness::new(&format!("{name}-{way}"), c, &(m.finish(), Vec::new()))
         {
             h.run(&["-O1", "-pthread", if slim.summaries { "-DSLIM" } else { "-DPLAIN" }]);
         }
@@ -721,6 +876,8 @@ const SETJMP_HARNESS: [&str; 2] = [
 #include <string.h>
 #include <sys/mman.h>
 typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
+#define IN(c) ((Ctx *)((char *)(c) + 128))   /* (a lifted function's argument: rt/a64.h a64_ctx_bias) */
+#define OUT(c) ((Ctx *)((char *)(c) - 128))
 typedef int32_t LONG;
 #define InterlockedIncrement(p) __atomic_add_fetch(p, 1, __ATOMIC_SEQ_CST)
 typedef pthread_rwlock_t SRWLOCK;
@@ -745,11 +902,11 @@ void *a64_lookup(uint64_t t) {
 }
 void a64_icall(Ctx *c, uint64_t t) {
     void (*f)(Ctx *) = (void (*)(Ctx *))a64_lookup(t);
-    if (f) { f(c); return; }
+    if (f) { f(IN(c)); return; }
     printf("FAIL a jump to %#llx\n", (unsigned long long)t); exit(1);
 }
-void a64_icall_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_icall(c, t); }
-void a64_ijump_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_ijump_hook(c, t); a64_icall(c, t); }
+void a64_icall_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_icall(OUT(c), t); }
+void a64_ijump_site(Ctx *c, uint64_t t, uint64_t *site) { (void)site; a64_ijump_hook(OUT(c), t); a64_icall(OUT(c), t); }
 static int traps, bad;
 void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) {
     (void)c;
@@ -758,7 +915,7 @@ void a64_trap(Ctx *c, uint64_t pc, uint32_t insn) {
 }
 static void check(const char *what, void (*f)(Ctx *), uint64_t want) {
     Ctx c; memset(&c, 0, sizeof c); c.x[1] = 0x80000100; c.x[8] = 0x80000014; c.x[19] = 5;
-    f(&c);
+    f(IN(&c));
     if (c.x[0] != want) { printf("FAIL %s: x0 %d, not %d\n", what, (int)c.x[0], (int)want); bad = 1; }
     if (hos_setjmp_depth(&c)) { printf("FAIL %s: a slot is left\n", what); bad = 1; }
 }
@@ -1091,6 +1248,7 @@ static int cb_set(Ctx *c) { calls++; c->x[0] = 100; return 0; }
 #define SITE(id, fn) volatile uint8_t hos_site_on_##id; int (*volatile hos_site_fn_##id)(Ctx *) = fn;
 SITE(t_skip, cb) SITE(t_may, cb) SITE(t_take, cb) SITE(t_swap, cb_set) SITE(t_jump, cb) SITE(t_ret, cb)
 volatile uint32_t hos_mul;
+#define IN(c) ((Ctx *)((char *)(c) + 128))   /* (a lifted function's argument: rt/a64.h a64_ctx_bias) */
 void f_80000000(Ctx *); void f_80000008(Ctx *); void f_80000014(Ctx *); void f_80000020(Ctx *);
 void f_80000028(Ctx *); void f_80000034(Ctx *); void f_8000003c(Ctx *);
 static int bad;
@@ -1099,7 +1257,7 @@ static uint64_t run(void (*f)(Ctx *), uint64_t x0, int on, int yes) {
     Ctx c; memset(&c, 0, sizeof c); c.x[0] = x0; calls = 0; answer = yes; seen = ~0ull;
     hos_site_on_t_skip = hos_site_on_t_may = hos_site_on_t_take = on;
     hos_site_on_t_swap = hos_site_on_t_jump = hos_site_on_t_ret = on;
-    f(&c); return c.x[0];
+    f(IN(&c)); return c.x[0];
 }
 int main(void) {
     /* entry, can_return: if (on && fn(c)) return; */
@@ -1127,9 +1285,9 @@ int main(void) {
     {
         Ctx c; memset(&c, 0, sizeof c); float three = 3.0f, two = 2.0f, out; uint32_t k;
         memcpy(&c.v[1][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &two, 4); hos_mul = k;
-        f_8000003c(&c); memcpy(&out, &c.v[0][0], 4);
+        f_8000003c(IN(&c)); memcpy(&out, &c.v[0][0], 4);
         CHECK("mul on", out == 6.0f && c.v[0][1] == 0 && (c.v[0][0] >> 32) == 0);
-        memset(&c, 0, sizeof c); c.v[0][0] = 0x1234; hos_mul = 0; f_8000003c(&c);
+        memset(&c, 0, sizeof c); c.v[0][0] = 0x1234; hos_mul = 0; f_8000003c(IN(&c));
         CHECK("mul off", c.v[0][0] == 0x1234);
     }
     return bad;
@@ -1225,7 +1383,7 @@ int main(void) {
         for (uint64_t x0 = 0; x0 < 9; x0++)
             for (uint64_t x1 = 0; x1 < 3; x1++) {
                 Ctx a, b; memset(&a, 0, sizeof a); a.x[0] = x0; a.x[1] = x1; a.x[3] = 100; b = a;
-                f_80000000(&a); splits[k](&b); a.piece = b.piece = 0;
+                f_80000000(IN(&a)); splits[k](IN(&b)); a.piece = b.piece = 0;
                 if (memcmp(&a, &b, sizeof a)) { printf("FAIL split %u x0=%llu x1=%llu\n", k, (unsigned long long)x0, (unsigned long long)x1); bad = 1; }
             }
     return bad;
@@ -1267,7 +1425,7 @@ fn a_split_function_runs_as_the_whole_one() {
     let text = m.finish();
     assert!(text.contains("define internal void @t_split1.p1(") && text.contains("musttail call void @t_split1.p"));
     let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
-    let table = format!("{decls}static void (*const splits[])(Ctx *) = {{{}}};", names.join(", "));
+    let table = format!("{}{decls}static void (*const splits[])(Ctx *) = {{{}}};", biased_in(), names.join(", "));
     let harness = SPLIT_HARNESS.replace("SPLITS", &table);
     let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
@@ -1326,7 +1484,7 @@ int main(void) {
             c.x[2] = n < 64 ? edge[n / 8] : next();
             c.x[0] = 0x5555;
             uint32_t want = crc_ref((uint32_t)c.x[1], bits == 64 ? c.x[2] : c.x[2] & ((1ull << bits) - 1), bits, poly);
-            crcs[k](&c);
+            crcs[k](IN(&c));
             if (c.x[0] != want) {
                 printf("FAIL crc32%s%c x1=%llx x2=%llx: %llx, not %x\n", k & 4 ? "c" : "", "bhwx"[k & 3],
                        (unsigned long long)c.x[1], (unsigned long long)c.x[2], (unsigned long long)c.x[0], want);
@@ -1364,8 +1522,8 @@ fn lowered_instructions_run_as_the_arm_arm_says() {
     assert_eq!(bit_steps.count(), 0, "a CRC32 step of a bit (an and with the polynomial) is left");
     let names: Vec<String> = entries.iter().map(|e| format!("f_{e:x}")).collect();
     let decls: String = names.iter().map(|n| format!("void {n}(Ctx *);\n")).collect();
-    let harness = LOWERED_HARNESS
-        .replace("FUNCTIONS", &format!("{decls}static void (*const crcs[])(Ctx *) = {{{}}};", names.join(", ")));
+    let table = format!("{}{decls}static void (*const crcs[])(Ctx *) = {{{}}};", biased_in(), names.join(", "));
+    let harness = LOWERED_HARNESS.replace("FUNCTIONS", &table);
     let Some(clang) = clang() else { return };
     if !(cfg!(target_arch = "x86_64") && cfg!(target_os = "linux")) {
         return;
@@ -1502,7 +1660,7 @@ int main(void) {
                 }
                 unsigned csr = _mm_getcsr();
                 if (native) _mm_setcsr(csr | 0x8040); /* FTZ and DAZ */
-                fns[f < KINDS ? f : f + 2](&c);
+                fns[f < KINDS ? f : f + 2](IN(&c));
                 _mm_setcsr(csr);
                 int wide = k == MAXD || k == CVTDS || k == RZD, failed = 0;
                 /* (the bits past the result are zero: a scalar's rest of the register, a narrowing's upper half) */
@@ -1698,7 +1856,7 @@ enum { N32 = sizeof e32 / sizeof *e32, N64 = sizeof e64 / sizeof *e64 };
 static void run(void (*fn)(Ctx *), Ctx *c, int fz) {
     unsigned csr = _mm_getcsr();
     _mm_setcsr(fz ? csr | 0x8040 : csr & ~0x8040u); /* FTZ and DAZ as FZ */
-    fn(c);
+    fn(IN(c));
     _mm_setcsr(csr);
 }
 int main(void) {
@@ -1788,7 +1946,7 @@ static int check(int k, int fz, const uint32_t *p, const uint32_t *q, const uint
     c.fpcr = (uint64_t)fz << 24; memcpy(c.v[1], p, 16); memcpy(c.v[2], q, 16);
     unsigned saved = _mm_getcsr();
     if (fz) _mm_setcsr(saved | 0x8040);
-    fns[k](&c);
+    fns[k](IN(&c));
     _mm_setcsr(saved);
     uint8_t all[16] = {0}; memcpy(all, want, bytes);
     if (!memcmp(c.v[0], all, 16)) return 0;
@@ -1853,6 +2011,52 @@ fn what_llvm_would_drop_is_flushed_as_the_arm_arm_s() {
     h.run(&["-O2", "-march=x86-64-v2"]);
     if avx2() {
         h.run(&["-O2", "-march=x86-64-v3"]);
+    }
+}
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn an_add_after_a_write_of_fpcr_runs_with_the_new_flush_mode() {
+    // fadd s2, s0, s1 / msr fpcr, x4 / fadd s3, s0, s1
+    let module = module_of(&[[0x1e21_2802, 0xd51b_4404, 0x1e21_2803]], true, |f| {
+        sem::native(f, false);
+        passes::simplify(f);
+    });
+    let harness = r#"
+#include <immintrin.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2], tpidr[2], fpcr; uint8_t rest[864 - 808]; } Ctx;
+uint8_t a64_dirty[4096 + 4096 / 256];
+void a64_poll_cur(void) {}
+void a64_fpn_mxcsr(uint64_t fpcr) {
+    _mm_setcsr((_mm_getcsr() & ~0x8040u) | (fpcr & (1u << 24) ? 0x8040u : 0));
+}
+FUNCTIONS
+int main(void) {
+    unsigned saved = _mm_getcsr();
+    for (unsigned fz = 0; fz < 2; fz++) {
+        Ctx c = {0};
+        c.fpcr = fz << 24;
+        c.x[4] = (1 - fz) << 24;
+        c.v[0][0] = c.v[1][0] = 1;   /* add the smallest positive single to itself */
+        a64_fpn_mxcsr(c.fpcr);
+        fns[0](IN(&c));
+        _mm_setcsr(saved);
+        if (c.v[2][0] != (fz ? 0 : 2) || c.v[3][0] != (fz ? 2 : 0) || c.fpcr != c.x[4]) {
+            printf("FZ %u: before %llx, after %llx\n", fz, (unsigned long long)c.v[2][0], (unsigned long long)c.v[3][0]);
+            return 1;
+        }
+    }
+    return 0;
+}
+"#;
+    let Some(h) = Harness::new("fpcr-add", harness, &module) else { return };
+    for level in ["-O1", "-O2"] {
+        h.run(&[level, "-march=x86-64-v2"]);
+        if avx2() {
+            h.run(&[level, "-march=x86-64-v3"]);
+        }
     }
 }
 
@@ -1925,12 +2129,34 @@ int main(void) {
             memcpy(c.v[5], idx, 16); memcpy(old, c.v[7], 16);
             for (int r = 0; r < regs; r++) memcpy(table + 16 * r, c.v[(30 + r) & 31], 16);
             for (int i = 0; i < l; i++) want[i] = idx[i] < 16 * regs ? table[idx[i]] : tbx ? old[i] : 0;
-            fns[k](&c);
+            fns[k](IN(&c));
             if (memcmp(c.v[7], want, 16)) { printf("FAIL %d registers, tbx %d, %d bytes\n", regs, tbx, l); return 1; }
         }
     return 0;
 }
 "#;
+
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn two_tables_with_the_same_indices_across_a_slow_path_are_two_shuffles() {
+    // tbl v7.8b, {v30.16b}, v5.8b / frecps v3.4s, v7.4s, v1.4s / tbl v9.8b, {v3.16b}, v5.8b
+    let img = image(&[0x0e05_03c7, 0x4e21_fce3, 0x0e05_0069, RET]);
+    let mut f = Program::new(&img, &plan(&[(BASE, 4)]), &NONE).lift(BASE).unwrap().body;
+    passes::simplify(&mut f);
+    f.verify().unwrap();
+    let mut m = llvm::Module::new(llvm::Options { slim: llvm::Slim::ON, ..llvm::Options::default() });
+    m.add(&f, llvm::Runs::default());
+    let module = (m.finish(), vec![f.name()]);
+    let Some(h) = Harness::new("tbl-reuse", "FUNCTIONS", &module) else { return };
+    for cpu in ["-march=x86-64-v2", "-march=x86-64-v3"] {
+        h.clang(&["-O2", cpu, "f.ll", "-S", "-o", "f.s"]);
+        let text = std::fs::read_to_string(h.dir.join("f.s")).unwrap();
+        let body = text.split_once(&format!("{}:", module.1[0])).expect("the function").1;
+        let body = &body[..body.find("ret").expect("its return")];
+        assert_eq!(body.matches("pshufb").count(), 2, "{cpu}:\n{body}");
+        assert!(!body.contains("pinsrb"), "{cpu}:\n{body}");
+    }
+}
 
 #[test]
 fn a_table_lookup_is_a_byte_shuffle_and_the_arm_arm_s() {
@@ -1974,10 +2200,11 @@ volatile uint32_t hos_scale;
 volatile uint64_t hos_note;
 volatile uint32_t hos_or;
 _Thread_local uint64_t hos_site_callee;
+#define IN(c) ((Ctx *)((char *)(c) + 128))   /* (a lifted function's argument: rt/a64.h a64_ctx_bias) */
 void f_80000000(Ctx *); void f_80000008(Ctx *); void f_80000010(Ctx *); void f_80000018(Ctx *);
 void f_80000020(Ctx *); void f_80000028(Ctx *); void f_80000034(Ctx *); void f_80000040(Ctx *);
 /* the replaced bl's callback: what it is told, then the call itself, as a callback makes it */
-static int cb_call(Ctx *c) { calls++; seen_callee = hos_site_callee; seen_lr = c->x[30]; f_80000020(c); return 0; }
+static int cb_call(Ctx *c) { calls++; seen_callee = hos_site_callee; seen_lr = c->x[30]; f_80000020(IN(c)); return 0; }
 static int cb_pre(Ctx *c) { (void)c; strcat(order, "p"); return 0; }
 static int cb_take(Ctx *c) { (void)c; strcat(order, "t"); return answer; }
 static int cb_flags(Ctx *c) { calls++; c->nzcv[1] = 1; return 0; }   /* (Z set: the b.eq after it is taken) */
@@ -1990,20 +2217,20 @@ static Ctx run(void (*f)(Ctx *), uint64_t x0, uint64_t x2, int on, int yes) {
     Ctx c; memset(&c, 0, sizeof c); c.x[0] = x0; c.x[2] = x2; calls = hook_calls = 0; answer = yes; order[0] = 0;
     seen_callee = seen_lr = ~0ull;
     hos_site_on_t_call = hos_site_on_t_pre = hos_site_on_t_take = hos_site_on_t_flags = on;
-    f(&c); return c;
+    f(IN(&c)); return c;
 }
 int main(void) {
     /* scale_f32 after the add: s0 *= value, unless the value is 0 or 1.0, when V0 keeps all of its 16 bytes */
     {
         Ctx c; memset(&c, 0, sizeof c); float three = 3.0f, two = 2.0f, one = 1.0f, out; uint32_t k;
         memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &two, 4); hos_scale = k;
-        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        f_80000000(IN(&c)); memcpy(&out, &c.v[0][0], 4);
         CHECK("scale on", out == 6.0f && c.v[0][1] == 0);
         memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; memcpy(&k, &one, 4); hos_scale = k;
-        f_80000000(&c); memcpy(&out, &c.v[0][0], 4);
+        f_80000000(IN(&c)); memcpy(&out, &c.v[0][0], 4);
         CHECK("scale 1.0 is off", out == 3.0f && c.v[0][1] == 7);
         memset(&c, 0, sizeof c); memcpy(&c.v[0][0], &three, 4); c.v[0][1] = 7; hos_scale = 0;
-        f_80000000(&c);
+        f_80000000(IN(&c));
         CHECK("scale 0 is off", c.v[0][1] == 7);
     }
     /* note_u64 after the add: the value noted is x0 after it */
@@ -2023,9 +2250,9 @@ int main(void) {
     { Ctx c = run(f_80000034, 5, 0, 0, 0); CHECK("callback off", calls == 0 && c.x[0] == 6); }
     /* or_u32 on w1 (x1's high half set) before x0 = x1 + 1: ORed into w1 as a W write, zero-extended, and the add
        reads it so; 0 leaves all of x1, and the add reads that */
-    { Ctx c; memset(&c, 0, sizeof c); c.x[1] = 0xffffffff00000004ull; hos_or = 3; f_80000040(&c);
+    { Ctx c; memset(&c, 0, sizeof c); c.x[1] = 0xffffffff00000004ull; hos_or = 3; f_80000040(IN(&c));
       CHECK("or on", c.x[1] == 7 && c.x[0] == 8); }
-    { Ctx c; memset(&c, 0, sizeof c); c.x[1] = 0xffffffff00000004ull; hos_or = 0; f_80000040(&c);
+    { Ctx c; memset(&c, 0, sizeof c); c.x[1] = 0xffffffff00000004ull; hos_or = 0; f_80000040(IN(&c));
       CHECK("or 0 is off", c.x[1] == 0xffffffff00000004ull && c.x[0] == 0xffffffff00000005ull); }
     return bad;
 }

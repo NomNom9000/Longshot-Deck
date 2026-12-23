@@ -188,7 +188,12 @@ fn wrapper(name: &str, a: u64, answer: Answer) -> String {
     // (the mark is saved and put back: a hook its own callback enters again, as a draw that draws through itself, keeps
     // its caller's mark)
     w += "  %outer = load i32, ptr @site_hooks_mark\n";
-    let _ = write!(w, "  store i32 0, ptr @site_hooks_mark\n  call void @f_{a:08x}(ptr %c)\n");
+    // (the harness gives the context itself, a lifted function takes it biased)
+    let bias = llvm::abi::CTX_BIAS;
+    let _ = write!(
+        w,
+        "  store i32 0, ptr @site_hooks_mark\n  %biased = getelementptr i8, ptr %c, i64 {bias}\n  call void @f_{a:08x}(ptr %biased)\n"
+    );
     w +=
         "  %m = load i32, ptr @site_hooks_mark\n  store i32 %outer, ptr @site_hooks_mark\n  %ran = icmp eq i32 %m, 1\n";
     match answer {

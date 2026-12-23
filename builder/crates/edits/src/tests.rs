@@ -137,6 +137,8 @@ fn return_sites_share_one_wrapper_in_order() {
     f.verify().unwrap();
     assert!(f.wrapper);
     assert_eq!(f.name(), format!("f_{BASE:08x}"));
+    let body = format!("host call f_1{BASE:08x}(lifted ctx)");
+    assert!(f.to_string().contains(&body), "the body gets the wrapper's own argument: {f}");
 }
 
 #[test]

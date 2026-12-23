@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 
 #define HOST_BASE 0x100000000000ULL
+#define CTX_BIAS 128   /* (a lifted function takes the context this far in: rt/a64_config.h A64_CTX_BIAS) */
 
 uint8_t a64_dirty[(1u << 27) + (1u << 19)];   /* (llvm::Options::default's dirty_pages, then their summary, a byte per 256
                                                  pages (rt/a64.h A64_DIRTY_BYTES): untouched pages cost nothing) */
@@ -45,11 +46,11 @@ void lifter_call(void (*fn)(void *), void *ctx, uint64_t fpcr, int native) {
 #if defined(__x86_64__) || defined(_M_X64)
     unsigned saved = __builtin_ia32_stmxcsr();
     if (native) a64_fpn_mxcsr(fpcr);
-    fn(ctx);
+    fn((uint8_t *)ctx + CTX_BIAS);
     __builtin_ia32_ldmxcsr(saved);
 #else
     (void)fpcr; (void)native;
-    fn(ctx);
+    fn((uint8_t *)ctx + CTX_BIAS);
 #endif
 }
 

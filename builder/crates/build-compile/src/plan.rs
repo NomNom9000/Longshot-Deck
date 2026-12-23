@@ -162,6 +162,9 @@ pub struct Plan {
     pub link_game: bool,
     /// Whether the lifted game is a module of its own ([`Module::GameModule`]), linked before the executable.
     pub split: bool,
+    /// What the link that takes the hot units adds (`RX_HOT_LTO`, [`hot_lto_link`]): the game module's with
+    /// [`Plan::split`], else the executable's. Empty: the hot units are plain objects.
+    pub hot_lto_link: Vec<String>,
     /// The log's lines about the plan.
     pub notes: Vec<String>,
 }
@@ -191,6 +194,10 @@ fn sorted_files(dir: &Path, keep: impl Fn(&str) -> bool) -> Vec<PathBuf> {
 fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
+
+/// The warnings of the host's C and the lift's: none, but a pointer of another type is an error (a lifted function given
+/// the context's start: rt/a64.h's A64CtxBiased).
+const C_WARNINGS: [&str; 2] = ["-Wno-everything", "-Werror=incompatible-pointer-types"];
 
 /// `flags` with the level `from` replaced by `to`.
 fn relevel(flags: &[String], from: Level, to: Level) -> Vec<String> {
@@ -263,7 +270,8 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     // (the lift's C: against gen/rt alone, the lift's choices in its a64_config.h, none on the command line)
     let mut lift_fl = base.clone();
     lift_fl.push(inc(&l.rt));
-    lift_fl.extend(s(&["-Wno-everything", "-fno-strict-aliasing"]));
+    lift_fl.extend(s(&C_WARNINGS));
+    lift_fl.push("-fno-strict-aliasing".into());
     lift_fl.extend(s(cx16()));
     lift_fl.extend(s(&["-O1", "-g0", "-ffunction-sections"]));
     let rt_fl = if st.a64_rt_o2 { relevel(&lift_fl, Level::O1, Level::O2) } else { lift_fl.clone() };
@@ -301,6 +309,18 @@ pub fn plan(i: &Inputs) -> Result<Plan> {
     // (the hot units with hot-cold splitting, the default; LONGSHOT_HOT_SPLIT=0, no flag)
     for u in p.units.iter_mut().filter(|u| u.kind == Kind::LiftedHotIr) {
         u.flags.extend(crate::hotsplit::flags(st.hot_split));
+    }
+    // (not the MSVC target's: its lld-link takes none of these options as the ELF and MinGW drivers do)
+    let lto_target =
+        (linux || tc.mingw.is_some()) && (tc.arch == "x86_64" || (tc.arch.is_empty() && cfg!(target_arch = "x86_64")));
+    if st.hot_lto && lto_target {
+        for u in p.units.iter_mut().filter(|u| u.kind == Kind::LiftedHotIr) {
+            if p.hot_lto_link.is_empty() {
+                p.hot_lto_link = hot_lto_link(&u.flags, &tc.native_features, &l.work.join(LTO_CACHE));
+                p.notes.push("the lifted game's hot units: ThinLTO (RX_HOT_LTO=0: off)".into());
+            }
+            u.flags.push("-flto=thin".into());
+        }
     }
     if with_lift {
         for rel in LIFT_C {
@@ -596,7 +616,8 @@ fn plan_host(
     // (the lift's headers: a64.h with the lift's choices in a64_config.h, so the host is built as the IR was written)
     hf.extend([inc(host), inc(&l.rt)]);
     // (the runtime's side of rt/a64.h: the game module's tables through the pointers its table gave, never by name)
-    hf.extend(s(&["-Wno-everything", "-O2", "-g0"]));
+    hf.extend(s(&C_WARNINGS));
+    hf.extend(s(&["-O2", "-g0"]));
     hf.extend(s(cx16()));
     hf.push("-DA64_RUNTIME".into());
     if st.tracy {
@@ -1055,6 +1076,27 @@ fn hot_budget(f: Vec<String>) -> Vec<String> {
     f.iter().map(|x| x.replace("-region-complexity-budget=1000", "-region-complexity-budget=4000")).collect()
 }
 
+/// The game link's ThinLTO cache, in the work folder. lld takes an entry as it is, so a damaged one fails every link
+/// until the folder goes: the driver removes it after a failed link of the game.
+pub const LTO_CACHE: &str = "lto";
+
+/// The link's flags for hot units compiled with `hot` and `-flto=thin`. Their code is generated at the link, and their IR
+/// names no CPU, so the link is given what their compile was: the CPU (else lld builds them for plain x86-64) and, for
+/// `native`, each of its `features` (the CPU's name alone brings back AVX where the OS or the BIOS has it off), the
+/// level, and every LLVM option (LLVM runs hot-cold splitting and register allocation there). A function of another
+/// unit is imported only when it is small (LLVM's own limit is 100 instructions). What the link makes is kept in
+/// `cache` (LLVM's own, its key every input and option; LLVM prunes it), so a link again compiles only what changed.
+fn hot_lto_link(hot: &[String], features: &[String], cache: &Path) -> Vec<String> {
+    let mut f = s(&["-flto=thin"]);
+    f.extend(hot.iter().filter(|x| x.starts_with("-march=") || x.starts_with("-O")).cloned());
+    // (clang's driver hands lld the CPU's name, not -mcx16 or a feature that is off)
+    f.extend(features.iter().map(|x| format!("-Wl,-mllvm,-mattr={x}")));
+    f.extend(["-Xlinker".into(), format!("--thinlto-cache-dir={}", cache.display())]);
+    f.extend(s(&["-Wl,-mllvm,-mattr=+cx16", "-Wl,-mllvm,-import-instr-limit=40"]));
+    f.extend(hot.windows(2).filter(|w| w[0] == "-mllvm").map(|w| format!("-Wl,-mllvm,{}", w[1])));
+    f
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1185,11 +1227,16 @@ mod tests {
     /// The plan of a game-only compile of the real tree with `RX_GAME_MODULE` set to `link` (or unset), a lift of one
     /// unit, a hot one and a stand-in FFmpeg; for Windows with `windows`.
     fn module_plan(link: Option<&str>, windows: bool) -> Result<Plan> {
+        game_plan(link, windows, None, "")
+    }
+
+    /// [`module_plan`] with `RX_HOT_LTO` set to `lto` (or unset) and `more` lines in units.txt.
+    fn game_plan(link: Option<&str>, windows: bool, lto: Option<&str>, more: &str) -> Result<Plan> {
         let d = crate::testdir(&format!("module-plan-{}-{windows}", link.unwrap_or("static")));
         let (gen_dir, ffmpeg) = (d.join("gen"), d.join("ffmpeg"));
         std::fs::create_dir_all(&gen_dir).unwrap();
-        std::fs::write(gen_dir.join("units.txt"), "lifted_80000000.ll 5 10 k s 3\nlifted_hot_80000010.ll 5 10 k s 3\n")
-            .unwrap();
+        let units = format!("lifted_80000000.ll 5 10 k s 3\nlifted_hot_80000010.ll 5 10 k s 3\n{more}");
+        std::fs::write(gen_dir.join("units.txt"), units).unwrap();
         for l in packages::FFMPEG_LIBS {
             for f in [ffmpeg.join("lib").join(format!("lib{l}.a")), ffmpeg.join(format!("include/lib{l}/{l}.h"))] {
                 std::fs::create_dir_all(f.parent().unwrap()).unwrap();
@@ -1203,14 +1250,15 @@ mod tests {
         let ffmpeg = ffmpeg.display().to_string();
         o.settings = crate::Settings::from_lookup(|n| match n {
             "RX_GAME_MODULE" => link.map(String::from),
+            "RX_HOT_LTO" => lto.map(String::from),
             "LONGSHOT_FFMPEG" => Some(ffmpeg.clone()),
             _ => None,
         });
         let tc = Toolchain {
             windows,
-            mingw: None,
+            mingw: windows.then(|| "llvm-mingw".into()),
             macos: false,
-            arch: String::new(),
+            arch: "x86_64".into(),
             cc: "clang".into(),
             cxx: "clang++".into(),
             cxx_mode: vec![],
@@ -1220,6 +1268,7 @@ mod tests {
             cpu: s(&["-march=x86-64-v3"]),
             third_party_cpu: s(&["-march=x86-64-v3"]),
             native_cpu: None,
+            native_features: vec![],
             nm: None,
         };
         let l = Layout::of(&o);
@@ -1280,6 +1329,100 @@ mod tests {
     }
 
     #[test]
+    fn hot_lto_is_the_hot_units_and_their_link_s_alone() {
+        for (link, windows) in [(None, false), (None, true), (Some("1"), false)] {
+            for (lto, on) in [(None, true), (Some("1"), true), (Some("0"), false), (Some(""), false)] {
+                let p = game_plan(link, windows, lto, "lifted_cold_80000020.ll 5 10 k s 3\n").unwrap();
+                for kind in [Kind::LiftedIr, Kind::LiftedHotIr, Kind::LiftedColdIr] {
+                    assert_eq!(p.units.iter().filter(|u| u.kind == kind).count(), 1, "{kind:?}");
+                }
+                for u in &p.units {
+                    let bitcode = u.flags.iter().any(|f| f.starts_with("-flto"));
+                    assert_eq!(bitcode, on && u.kind == Kind::LiftedHotIr, "{lto:?} {windows}: {}", u.name);
+                }
+                if !on {
+                    assert!(p.hot_lto_link.is_empty(), "{lto:?}: {:?}", p.hot_lto_link);
+                    continue;
+                }
+                // (the link generates the code: the hot compile's CPU, level and LLVM options are given to it)
+                for want in [
+                    "-flto=thin",
+                    "-march=x86-64-v3",
+                    "-O2",
+                    "-Wl,-mllvm,-mattr=+cx16",
+                    "-Wl,-mllvm,-import-instr-limit=40",
+                    "-Wl,-mllvm,-hot-cold-split=true",
+                    "-Wl,-mllvm,-grow-region-complexity-budget=4000",
+                ] {
+                    assert!(p.hot_lto_link.iter().any(|f| f == want), "{want}: {:?}", p.hot_lto_link);
+                }
+                assert!(p.hot_lto_link.iter().any(|f| f.starts_with("--thinlto-cache-dir=")), "{:?}", p.hot_lto_link);
+            }
+        }
+    }
+
+    /// The host's C and the lift's, as the build compiles them: a lifted function given the context's start (rt/a64.h's
+    /// A64CtxBiased) does not compile. (clang: as below)
+    #[test]
+    fn c_that_gives_a_lifted_function_a_plain_context_does_not_compile() {
+        let Some(cc) = crate::toolchain::which("clang") else {
+            assert!(std::env::var("LONGSHOT_NO_CLANG").as_deref() == Ok("1"), "no clang to compile with");
+            return;
+        };
+        let d = crate::testdir("biased-context");
+        let rt = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rt");
+        let p = game_plan(None, false, None, "lifted_cold_80000020.ll 5 10 k s 3\n").unwrap();
+        for name in ["hos_main.c", "nn_libc.c", "table.c", "a64_rt.c"] {
+            let unit = p.units.iter().find(|u| u.name == name).unwrap_or_else(|| panic!("{name}"));
+            let warnings: Vec<&String> = unit.flags.iter().filter(|f| f.starts_with("-W")).collect();
+            let compiles = |call: &str| {
+                let c = format!("#include \"a64.h\"\nvoid g(A64Fn f, Ctx *c) {{ {call}; }}\n");
+                std::fs::write(d.join("a.c"), c).unwrap();
+                let mut run = crate::toolchain::clang(&cc);
+                run.current_dir(&d).arg("-I").arg(&rt).args(&warnings).args(["-fsyntax-only", "a.c"]);
+                run.output().unwrap().status.success()
+            };
+            assert!(compiles("a64_enter(f, c)"), "{name}: {warnings:?}");
+            assert!(!compiles("f(c)"), "{name}: {warnings:?}");
+        }
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    /// A PC whose CPU has AVX by its name and has it off (the BIOS, a VM): the hot units' code, made at the link, has none.
+    /// With the PC's clang and lld, as tests/compile_link.rs (none: passed over only with LONGSHOT_NO_CLANG=1).
+    #[test]
+    fn hot_lto_code_uses_nothing_the_pc_has_off() {
+        let (Some(cc), Some(_)) = (crate::toolchain::which("clang"), crate::toolchain::which("ld.lld")) else {
+            let none = std::env::var("LONGSHOT_NO_CLANG").as_deref() == Ok("1");
+            assert!(none || cfg!(target_os = "macos"), "no clang and lld to link with");
+            return;
+        };
+        let d = crate::testdir("hot-lto-features");
+        let ir = "define <8 x float> @f(<8 x float> %x, <8 x float> %y) {\n  %z = fadd <8 x float> %x, %y\n  \
+                  ret <8 x float> %z\n}\n";
+        std::fs::write(d.join("a.ll"), ir).unwrap();
+        let hot = s(&["-march=skylake", "-O2"]);
+        // (a VEX vaddps: C5, a byte of registers, 58)
+        let avx = |out: &str, features: &[&str]| {
+            let target = ["--target=x86_64-unknown-linux-gnu", "-Wno-everything", "-nostdlib"];
+            let run = |args: &[String]| {
+                let done = crate::toolchain::clang(&cc).current_dir(&d).args(target).args(args).status().unwrap();
+                assert!(done.success(), "{args:?}");
+            };
+            run(&[hot.clone(), s(&["-mno-avx", "-flto=thin", "-c", "a.ll", "-o", "a.o"])].concat());
+            let link = hot_lto_link(&hot, &s(features), &d.join("lto"));
+            run(&[s(&["-shared", "-fuse-ld=lld", "a.o", "-o", out]), link].concat());
+            std::fs::read(d.join(out)).unwrap().windows(3).any(|w| w[0] == 0xc5 && w[2] == 0x58)
+        };
+        assert!(avx("name.so", &[]), "the CPU's name alone: AVX (else this check sees nothing)");
+        assert!(!avx("features.so", &["-avx2", "-avx"]), "AVX, which this PC has off");
+        // (one entry for each: the cache tells them apart; and a file the linker dates itself)
+        let kept = std::fs::read_dir(d.join("lto")).unwrap().flatten();
+        assert_eq!(kept.filter(|e| e.file_name().to_string_lossy().starts_with("llvmcache-")).count(), 2);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
     fn linux_x86_64_renderer_tlsdesc_preserves_third_party_flags() {
         let d = crate::testdir("plan-tlsdesc");
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
@@ -1299,6 +1442,7 @@ mod tests {
             cpu: s(&["-march=x86-64-v3"]),
             third_party_cpu: s(&["-march=x86-64-v3"]),
             native_cpu: None,
+            native_features: vec![],
             nm: None,
         };
         let l = Layout::of(&o);

@@ -6,8 +6,9 @@ use core::sync::atomic::AtomicU32;
 
 /// A guest thread's context, `GuestContext` (`Ctx`) of `builder/rt/a64.h`.
 ///
-/// The lifted code passes a `*mut Ctx` to every hook and host function. Its layout is the IR's (the builder's
-/// `llvm` crate names the offsets), so it is checked below at compile time; a change there must change this too.
+/// The lifted code passes a `*mut Ctx` to every hook and host function (its own functions take a [`CtxBiased`]). Its
+/// layout is the IR's (the builder's `llvm` crate names the offsets), so it is checked below at compile time; a change
+/// there must change this too.
 #[repr(C)]
 #[derive(Debug)]
 pub struct Ctx {
@@ -55,6 +56,28 @@ pub struct Ctx {
     pub piece: u32,
 }
 
+/// How far into its context a lifted function's context pointer is: `A64_CTX_BIAS` of `builder/rt/a64_config.h`.
+pub const CTX_BIAS: usize = 128;
+
+/// The context as a lifted function takes it, `A64CtxBiased` of `builder/rt/a64.h`: [`CTX_BIAS`] bytes past the start
+/// of the [`Ctx`]. A type of its own, so that a plain `*mut Ctx` does not reach a lifted function; nothing reads
+/// through it.
+#[repr(C)]
+#[derive(Debug)]
+pub struct CtxBiased {
+    _opaque: [u8; 0],
+}
+
+/// A lifted function called from the host with the context `c` (C's `a64_enter`).
+///
+/// # Safety
+///
+/// `f` a lifted function, and `c` the context of the guest thread this runs on.
+pub unsafe fn enter(f: unsafe extern "C" fn(c: *mut CtxBiased), c: *mut Ctx) {
+    // SAFETY: the caller's contract; the pointer stays inside the context, which is larger than the bias.
+    unsafe { f(c.wrapping_byte_add(CTX_BIAS).cast()) }
+}
+
 // The lifted code's context layout (builder/rt/a64.h's _Static_assert, and builder/crates/llvm's offsets).
 const _: () = {
     assert!(offset_of!(Ctx, vreg) == 272);
@@ -62,6 +85,7 @@ const _: () = {
     assert!(offset_of!(Ctx, poll) == 856);
     assert!(offset_of!(Ctx, piece) == 860);
     assert!(size_of::<Ctx>() == 864);
+    assert!(CTX_BIAS <= size_of::<Ctx>());
 };
 
 impl Ctx {
@@ -90,5 +114,25 @@ impl Ctx {
             poll: AtomicU32::new(0),
             piece: 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_lifted_function_is_entered_with_the_runtime_s_bias() {
+        let config = include_str!("../../../../builder/rt/a64_config.h");
+        assert!(config.contains(&format!("\n#define A64_CTX_BIAS {CTX_BIAS} ")), "{config}");
+        unsafe extern "C" fn lifted(c: *mut CtxBiased) {
+            // SAFETY: the test's own context, entered below.
+            unsafe { (*c.wrapping_byte_sub(CTX_BIAS).cast::<Ctx>()).x[0] += 1 };
+        }
+        let mut c = Ctx::zeroed();
+        c.x[0] = 41;
+        // SAFETY: `lifted` is this test's, and reads the context it is given.
+        unsafe { enter(lifted, &raw mut c) };
+        assert_eq!(c.x[0], 42);
     }
 }

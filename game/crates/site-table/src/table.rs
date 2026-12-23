@@ -763,7 +763,8 @@ pub struct CodeSite {
     pub can_return: bool,
     /// An inline rule, in place of a callback.
     pub rule: Option<RuleUse>,
-    /// A wrap site's host function (`wrapper`): `void wrapper(Ctx *, A64Fn body)`, which calls the body itself.
+    /// A wrap site's host function (`wrapper`): `void wrapper(Ctx *, A64Fn body)`, which calls the body itself (rt/a64.h
+    /// `a64_enter`).
     pub wrapper: Option<String>,
     /// The words that find the function.
     pub signature: Option<Signature>,

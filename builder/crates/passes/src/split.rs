@@ -54,7 +54,16 @@ impl Default for SplitOptions {
 /// `f` as the functions it is written as: itself when it is not over [`SplitOptions::over`], else its trampoline
 /// (its own symbol) and its pieces.
 pub fn split(f: Function, o: SplitOptions) -> Vec<Function> {
-    if o.over == 0 || f.block_count() < 2 || f.pieces.is_some() || cost(&f) <= o.over {
+    split_for_unit(f, o, false)
+}
+
+/// Like [`split`]. In hot code, avoid cuts that would add many context transfers.
+pub fn split_for_unit(f: Function, o: SplitOptions, hot: bool) -> Vec<Function> {
+    if o.over == 0 || f.block_count() < 2 || f.pieces.is_some() {
+        return vec![f];
+    }
+    let size = cost(&f);
+    if size <= o.over {
         return vec![f];
     }
     let order = order(&f);
@@ -86,14 +95,22 @@ pub fn split(f: Function, o: SplitOptions) -> Vec<Function> {
         }
     };
     let start = enter(f.start, &mut entries);
+    let mut crossings = 0usize;
     for (b, block) in f.blocks() {
         for e in block.term.as_ref().expect("a verified function").edges() {
             if let Dest::Block(t) = e.to
                 && piece_of[&t] != piece_of[&b]
             {
+                crossings += 1;
                 enter(t, &mut entries);
             }
         }
+    }
+    // Each crossing needs a spill, a tail call and a reload. Charge the same as a call. If the
+    // crossings alone cost half a piece (the smallest target), keep the graph intact. The largest
+    // functions still need cuts to bound the compiler's work.
+    if hot && size <= o.over.saturating_mul(2) && crossings.saturating_mul(SYNC_WEIGHT) >= o.piece.max(1).div_ceil(2) {
+        return vec![f];
     }
     let base = f.name();
     let mut out = Vec::with_capacity(count as usize + 1);
@@ -217,9 +234,7 @@ fn piece(
         let mut insts = Vec::with_capacity(old.insts.len());
         for &v in &old.insts {
             let mut op = f.inst(v).op.clone();
-            for x in op.operands_mut() {
-                *x = values[x];
-            }
+            op.for_each_operand_mut(|x| *x = values[x]);
             if let Op::Checked { helper, .. } = &mut op {
                 *helper = g.helper_named(&f.helper(*helper).name).expect("the helpers copied");
             }

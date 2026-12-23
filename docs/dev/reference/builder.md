@@ -330,7 +330,8 @@ All of it is in gen/:
 - Each function has a key of exactly what lifting it reads (`lift::Program::inputs`: its instructions and words, its
   labels and tables, and of each address its code goes to whether that is an entry, where a PLT stub leads (and
   that it is called through its slot, with a mod's code module; such a stub's, all the setjmp owners) and the setjmp owner
-  there; its edits' key, `FunctionEdits::key`; its profile counts; for a function the mods' switches
+  there, and the function called in place of a thunk (one B to another function: `lift::Program::called`); its edits' key,
+  `FunctionEdits::key`; its profile counts; for a function the mods' switches
   change, its switches and each version's inputs), and each unit a key of the lifter, the
   IR options and its functions' keys. A unit whose key is the one `units.txt` lists (with its file at its size, when
   the texts are kept) is not lifted again. A unit lifted again to the same text is not written again (its time kept), so the compile, which keys
@@ -395,14 +396,14 @@ writer: every unit lifted, only the units whose text changed written.
 
 ### Smaller lifted code
 
-`LONGSHOT_SLIM` ([build](build.md#the-lift-switches); on by default, `0` turns it off) has the IR writer (`llvm::Slim`) write five things
+`LONGSHOT_SLIM` ([build](build.md#the-lift-switches); on by default, `0` turns it off) has the IR writer (`llvm::Slim`) write ten things
 smaller. What the game sees is the same; the host's diagnostics may see a register stored earlier (below, `sync`):
 
 - `marks`: a page mark tests the bit of its first page alone. A mark spans 4 KB at most, so it ends on that page or the
   next, and the host sets the bits of each GPU mapping's guest pages, at whatever GPU address, and of the page before
   (`host/nvdrv.c` `map_add`, `host/mark_bitmap.c`): a mark that ends on a GPU page starts on a page whose bit is set
-  (`host/tests/marks/map_pages.c`). The marks are made in `@lifter.mark`, one internal function of each unit that keeps
-  every register. A function the profile saw never run calls it at every mark and leaves the test to it.
+  (`host/tests/marks/map_pages.c`). The marks are made in `@lifter.mark`, a function of the unit (with `compact_hot` of the lift) that
+  keeps every register. A function the profile saw never run calls it at every mark and leaves the test to it.
 - `slow`: an interrupt poll's call goes through `@lifter.poll`, its branch unlikely. On x86-64 that helper keeps every
   general register but RAX and the 128 bits of the vector ones (`coldcc`; on arm64 `preserve_allcc`), so what lives
   across a poll stays in registers. The float slow paths' helpers, which give a vector register back, keep the general
@@ -465,6 +466,23 @@ smaller. What the game sees is the same; the host's diagnostics may see a regist
   still on its way from (`passes::polls_on_cycles`). Every loop has one. Control may also come round through functions
   that jump to each other, so with this part a tail call of an entry at or below the function's own polls too, and every
   indirect jump. Guest values are the same, but a thread asked for its core gives it at another place of its code.
+- `mark_widths`: a mark of 1, 2, 4, 8, 16 or 32 bytes calls a helper of its width (`@lifter.mark.w8`), which takes the
+  address alone.
+- `cold_sites`: an indirect call or jump whose code never ran calls one function that looks in the site's cache
+  (`@lifter.a64_icall_site`, `@lifter.a64_ijump_site`), in place of the look-up written at each site.
+- `sparse_registers`: with a profile, a function that makes two calls or more keeps X0 to X7 and the vector registers a
+  call may change in the context, not in a variable, where loading one back after the calls is more than all its reads
+  and writes, both in the code and by the profile's counts.
+- `table_indices`: (x86-64) the indices of a TBL or TBX are tied to their table by an empty `asm`, so that LLVM does not
+  keep them for a second table over a slow path.
+- `compact_hot`: (x86-64) all of a lift's units share one copy of the helpers above, defined in the unit of the lowest
+  hot entry (`Module::share_helpers`; without a hot unit, or with `LONGSHOT_HOT_SPLIT=0`, each unit has its own); a guest
+  address that a block uses at two constants or more, or SP, has its host address worked out once; code that never ran
+  is made for size alone; and a hot function is made for size, its sites' and marks' checks in the helpers and its
+  argument registers in the context, unless it is one of the busiest. Those are the fewest hot functions that hold four
+  fifths of all hot functions' visits (`speed_hot`, builder/crates/lift/src/whole/mod.rs): they have every check inline,
+  because a call and its return at each cost more there than the bytes. A profile chooses where a check is, never
+  whether a store marks its page.
 
 ## Units
 
@@ -522,13 +540,13 @@ and only when its bytes change.
 |---|---|---|
 | `lifted_<entry>.ll`, `lifted_hot_<entry>.ll`, `lifted_cold_<entry>.ll` | (`LONGSHOT_KEEP_IR=1`, `longshot-builder dev lift`, an instrumented lift) The lifted functions, LLVM IR, `f_<entry>(ptr)` each (and beside a function the mods' switches change, a version for each other state of its switches, `f_<entry>__s<state>`: [switching a code mod](#switching-a-code-mod)); else not written, [made as the compile needs them](#the-units-texts) | each one object; hot ones at the hot code's level, cold ones at the cold code's |
 | `units.txt` | A line per unit, most costly first: `<file> <compile cost> <bytes> <key> <content sha1> <functions>` (the cost in bytes of IR, a function's size plus its square over 1.4 MB; `-` for the content key of a unit whose text is not made yet, its cost and size estimated) | read by the compile: its order, and the start of each object's key |
-| `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, a tail call of its host function | one object |
+| `table.c` | `a64_fn_count`, `a64_fn_addr[]`, `a64_fn_ptr[]`: every function and hooked address, ascending (what `a64_lookup` searches); each hooked address's `f_<address>`, which calls its host function with the context itself | one object |
 | `imports.c` | A stub for each hooked symbol `host/` does not define (it logs its first call and returns 0), and each NVN function routed to `nvn2_dispatch` | one object |
 | `image.c` | The boot constants `host/hos_main.c` reads (`a64_image`, an `A64Image`: the image's span, each module's segments as `svcQueryMemory` reports them, the modules' DT_INIT, the entry points, the main thread's stack, priority and core from `main.npdm`, and the thread hooks) | one object |
 | `locations.c` | `a64_locations_resolved` (the runtime's `hos_locations_resolved` asks it through the module's table): the build's named locations (`game/sites/sites.toml`'s `[[location]]` tables, each one's entry for the build), names in name order with their addresses; none (NULL) for a build whose tables name none ([named locations](hooks.md#named-locations)) | one object |
-| `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls. The config is the lift ABI's fixed choices (the window's base, the marks' table, the GPU page bitmap, polls; `builder/rt/a64_config.h`, a lift asked for others refused), which the host is compiled with: `-I gen/rt`, and none of them defined on the command line | included by `host/` and `gpu/` |
+| `rt/a64.h`, `rt/a64_config.h` | The guest model: the context, guest memory, the page marks, the runtime's calls. The config is the lift ABI's fixed choices (the window's base, the marks' table, the GPU page bitmap, polls, how far into its context a lifted function's pointer is; `builder/rt/a64_config.h`, a lift asked for others refused), which the host is compiled with: `-I gen/rt`, and none of them defined on the command line | included by `host/` and `gpu/` |
 | `rt/a64_rt.c`, `rt/a64_fp.c` | The runtime ([below](#the-runtime)) | an object each, at `-O2` |
-| `rt/a64_module.c` | The game module's one export, `ls_game_module(A64_MODULE_ABI)`: the table the runtime reads once at its start (`host/game_module.c`): the lookup, an indirect call, the page marks and the GPU page bitmap, the replace sites' callee, `a64_image` and the named locations. The runtime names nothing else of the lifted game ([the runtime](#the-runtime)) | one object |
+| `rt/a64_module.c` | The game module's one export, `ls_game_module(A64_MODULE_ABI)`: the table the runtime reads once at its start (`host/game_module.c`): the lookup, an indirect call, the page marks and the GPU page bitmap, the replace sites' callee, `a64_image`, the named locations and the lift ABI it was built with. The runtime names nothing else of the lifted game ([the runtime](#the-runtime)) | one object |
 | `functions.txt` | `<entry> <instructions> <unit>` a function | none: for tools (profiles, Tracy) |
 | `edits.txt` | `<entry> <edits' key> <what changes it>` a function the edits change | none: what the lift did |
 | `profile_map.txt` | (`--profile-generate` only) what each unit's counters count | read by `longshot-builder dev profile` and `scripts/re.py trace` ([reverse engineering](reverse-engineering.md)) |
@@ -723,10 +741,22 @@ game module built on a player's PC fits any runtime of the same ABI. A host func
 (a host call, seen from a game module apart from the runtime's executable) has no 32-bit offset for the call caches: it
 gets one of 512 module-local thunks that tail-call it, and the caches keep the thunk.
 
+A lifted function takes the context `A64_CTX_BIAS` (128) bytes in. x86-64 reaches 128 bytes either side of a pointer
+with a one-byte displacement and needs four bytes past that, so from there every X register and SP, the most used, has
+the short form; from the context's start only X0 to X15 would. In C that argument is an `A64CtxBiased *`, a type with no
+definition, and `A64Fn` takes one, so a `Ctx *` given to a lifted function does not compile (`plan.rs`'s `C_WARNINGS`). The host calls a lifted
+function through `a64_enter(f, c)`, the game's Rust through `host_sys::ctx::enter`. Lifted code hands its own argument on
+to other lifted code (a call, a tail call, a piece, a version, the site caches and `@lifter.poll`), so those calls cost
+nothing more. A C function (`a64_svc`, `a64_trap`, the monitor, the setjmp calls, a hook's callback, a wrap site's
+function) takes the context itself, which the writer makes at the call (`FnWriter::ctx_unbiased`). In the mid IR the two
+are `HostArg::LiftedCtx` and `HostArg::Ctx`. A host call the call caches keep (`a64_lookup_host`, `host/hos_hostcall.c`)
+is one of 1,024 functions that go back to the start and call the handler; a host call made after those is answered by
+`a64_call_miss` each time.
+
 The runtime (the host, the game's Rust) reaches the lifted game only through the module's table,
 `rt/a64_module.c`'s `ls_game_module`, which `host/game_module.c` reads first thing in `main`: linked into one executable it
 is called directly; with `LONGSHOT_GAME_MODULE=<path>` the module is loaded from that path, and with no game linked in
-from `game.so` (`game.dll`) beside the executable, and its `ls_game_module` looked up. A module of another table ABI (`A64_MODULE_ABI`) or lift ABI is refused with a sentence. The host's names for
+from `game.so` (`game.dll`) beside the executable, and its `ls_game_module` looked up. A module of another table ABI (`A64_MODULE_ABI`) or lift ABI (the base, the page count, the context bias) is refused with a sentence. The host's names for
 the image's constants (`hos_image_base`, the region table `query_memory` answers from ...) are copies taken at the load; the page marks are `A64_DIRTY` and
 `A64_GPU_PAGES`, which the host's C (compiled with `-DA64_RUNTIME`) reads through the table's pointers.
 

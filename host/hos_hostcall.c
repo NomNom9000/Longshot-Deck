@@ -57,10 +57,41 @@ const char *hos_hostcall_name(uint64_t addr) {
     return addr >= HOS_HOSTCALL_BASE && i < (uint64_t)ncalls ? calls[i].name : NULL;
 }
 
-/* rt/a64_rt.c a64_lookup: a host call without user data as a plain function, called as fn(c) (its user argument, which
-   such handlers do not read, is then whatever the register holds). Not with HOS_HOSTCALL_STATS or tracing (they count
-   in a64_call_miss) or HOS_HOSTCALL_SLOW=1. Not on the web: wasm checks an indirect call's type, and a HostFn
-   (two parameters) called as an A64Fn (one) traps with "function signature mismatch". */
+/* A host call without user data as an A64Fn: the lifted code calls one with its biased context, and a HostFn takes the
+   context itself, so each of the first 1024 host calls has a function of its own that goes back to the start and on.
+   One made after them is answered by a64_call_miss, as one with user data is: the same call, not kept by the call
+   caches (the NVN layer has 429 procs, plus any unknown names queried at startup). */
+#if A64_CTX_BIAS != 0
+#define HOST_TRAMP(i) \
+    static void host_tramp_##i(A64CtxBiased *A64_NOESC c) { calls[i].fn(a64_ctx_unbias(c), NULL); }
+#define HOST_TRAMP8(p) \
+    HOST_TRAMP(p##0) HOST_TRAMP(p##1) HOST_TRAMP(p##2) HOST_TRAMP(p##3) \
+    HOST_TRAMP(p##4) HOST_TRAMP(p##5) HOST_TRAMP(p##6) HOST_TRAMP(p##7)
+#define HOST_TRAMP64(p) \
+    HOST_TRAMP8(p##0) HOST_TRAMP8(p##1) HOST_TRAMP8(p##2) HOST_TRAMP8(p##3) \
+    HOST_TRAMP8(p##4) HOST_TRAMP8(p##5) HOST_TRAMP8(p##6) HOST_TRAMP8(p##7)
+#define HOST_TRAMP512(p) \
+    HOST_TRAMP64(p##0) HOST_TRAMP64(p##1) HOST_TRAMP64(p##2) HOST_TRAMP64(p##3) \
+    HOST_TRAMP64(p##4) HOST_TRAMP64(p##5) HOST_TRAMP64(p##6) HOST_TRAMP64(p##7)
+HOST_TRAMP512(00) HOST_TRAMP512(01)
+#define HOST_REF8(p) \
+    host_tramp_##p##0, host_tramp_##p##1, host_tramp_##p##2, host_tramp_##p##3, \
+    host_tramp_##p##4, host_tramp_##p##5, host_tramp_##p##6, host_tramp_##p##7,
+#define HOST_REF64(p) \
+    HOST_REF8(p##0) HOST_REF8(p##1) HOST_REF8(p##2) HOST_REF8(p##3) \
+    HOST_REF8(p##4) HOST_REF8(p##5) HOST_REF8(p##6) HOST_REF8(p##7)
+#define HOST_REF512(p) \
+    HOST_REF64(p##0) HOST_REF64(p##1) HOST_REF64(p##2) HOST_REF64(p##3) \
+    HOST_REF64(p##4) HOST_REF64(p##5) HOST_REF64(p##6) HOST_REF64(p##7)
+static const A64Fn host_tramp[1024] = {
+    HOST_REF512(00) HOST_REF512(01)
+};
+#endif
+
+/* rt/a64_rt.c a64_lookup: a host call without user data as a plain function, its trampoline above (its user argument,
+   which such handlers do not read, is NULL). Not with HOS_HOSTCALL_STATS or tracing (they count in a64_call_miss) or
+   HOS_HOSTCALL_SLOW=1. Not on the web: wasm checks an indirect call's type, and a HostFn (two parameters) called as an
+   A64Fn (one) traps with "function signature mismatch". */
 A64Fn a64_lookup_host(uint64_t addr) {
 #ifdef __EMSCRIPTEN__
     (void)addr;
@@ -71,7 +102,11 @@ A64Fn a64_lookup_host(uint64_t addr) {
     if (i >= (uint64_t)ncalls || calls[i].user) return NULL;
     static int slow = -1;
     if (slow < 0) slow = env_on("HOS_HOSTCALL_STATS") || hos_trace || hos_hle_stats || env_on("HOS_HOSTCALL_SLOW");
+#if A64_CTX_BIAS != 0
+    return slow || i >= sizeof host_tramp / sizeof host_tramp[0] ? NULL : host_tramp[i];
+#else
     return slow ? NULL : (A64Fn)(void *)calls[i].fn;
+#endif
 }
 
 /* The last host calls, for HOS_HOSTCALL_STATS: what a stalled thread was doing. */

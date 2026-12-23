@@ -1050,10 +1050,11 @@ winning over its variable. Every other variable here is a developer's or a test'
 | `RX_HOT_OPT=<level>` | The guest profile's hot units' level (`O2`; `O1` for a fast build, never measured) |
 | `RX_COLD_OPT=<level>` | The level of the units of the functions the guest profile saw never run (`O1`, as the rest; `O0` compiles them faster, to twice the code) |
 | `LONGSHOT_HOT_SPLIT=0` | The hot units' blocks the guest profile never saw run stay where LLVM puts them, as before the splitting. On by default (unset, `1` or any word but an off one), they move out of the hot code: the lift weights each branch of the hot units that ran but was never taken 0 (1 when it goes to a block that ran through another edge; else such a branch has no weights); the compile builds the hot units with LLVM's hot-cold splitting for those regions alone ([builder](builder.md#the-guest-profile)). `LONGSHOT_HOT_SPLIT_SKIP=<entries>` (hex, comma-separated) leaves functions out, as the functions the edits change always are: they get no new zero weights (their other weights are kept from a probability that would make a block that ran cold, as every function's in a hot unit). The compile's flags are a whole hot unit's, so LLVM can still move out such a function's region at a call of a cold helper (a float's slow path). Both are in the lift's key; a `longshot-builder dev compile` on its own refuses a lift made with the switch otherwise. At `0`, the IR, the compile's flags and every key are as without the splitting |
+| `RX_HOT_LTO=0` | The guest profile's hot units compiled each to an object, as the others. Default (unset, or any word but an off one; x86-64 Linux and llvm-mingw): ThinLTO bitcode, optimised together at the link of the executable (or of `game.so`), which is given their CPU, its features (what the PC has switched off stays off), level and LLVM options; a function of another unit is inlined there up to 40 instructions. The link keeps what it made in the work folder's `lto/`, which LLVM prunes, so a link again compiles only what changed; a failed link of the game empties it, as lld takes a damaged entry as it is |
 | `RX_A64_RT_O2=0` | The lift's runtime (`gen/rt`) at the lifted units' level instead of `-O2` |
 | `RX_GAME_MODULE=1\|runtime-libc` | (Linux, development) The lifted game linked apart as `game.so` beside the executable, the guest libc's hooks inside it (`1`) or left in the runtime (`runtime-libc`): [the game module's link](builder.md#the-runtime) |
 | `LONGSHOT_FP_NATIVE=0` | Every float add, subtract, multiply, divide, fused multiply-add and square root keeps its check for a NaN or a subnormal, as before the switch ([the lift](#the-lift-switches), below). On by default (unset, `1` or any word but an off one) |
-| `LONGSHOT_SLIM=0\|<parts>` | The lifted code not written smaller, as before ([the lift](#the-lift-switches), below); a list names the parts that are (`marks`, `slow`, `sync`, `summaries`, `loop_polls`, with commas between; any other word stops the lift). On by default (unset, `1` or any on word): `marks,slow,sync,summaries,loop_polls` |
+| `LONGSHOT_SLIM=0\|<parts>` | The lifted code not written smaller, as before ([the lift](#the-lift-switches), below); a list names the parts that are (`marks`, `slow`, `sync`, `summaries`, `loop_polls`, `mark_widths`, `cold_sites`, `sparse_registers`, `table_indices`, `compact_hot`, with commas between; any other word stops the lift). On by default (unset, `1` or any on word): all of them |
 | `LONGSHOT_WATCH_STORES=1` | (development) Every guest store the lift writes tests the write-watch's range, for the control bridge's `watch` ([reverse engineering](reverse-engineering.md#the-write-watch); `dev.py rt --re` sets it). Off (unset, or anything but `1`), the IR and every key are as without it. Never measured |
 | `RX_MARCH=<level>` | The game's CPU level ([building for another PC](#build-on-one-pc-for-another)). Default: this PC's CPU (`-march=native`); `cpu_unknown` when clang cannot say what that is. A release's build (its tools' `BUILD_ORIGIN` `release`) on a CPU without x86-64-v3 (as LLVM defines it: AVX, AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE, XSAVE and v2's) fails with `cpu_too_old`; a build from source (a checkout, `from-source`) on such a CPU is built at native, its third-party code too, without the prebuilt set. A build from source's carried game Rust (`from-source`) compiles the cloth's kernels at `RX_MARCH`'s level, else this PC's x86-64 level (`LONGSHOT_CLOTH_CPU`), fixed when the version folder is made: a later game build at a lower level, or the folder moved to an older PC, keeps them. `RX_MARCH` is not checked |
 | `RX_VK_PGO=gen\|<file>` | The renderer counts branches for a profile, or builds with this one. Default: `assets/profiles/longshot_vk.profdata.xz` ([recording one](../developing.md#record-the-renderers-play-profile)) |
@@ -1109,17 +1110,23 @@ the game's loop is 8 to 9 % shorter in the Market, Hyrule Field and Lake Hylia; 
 time a frame (#2235).
 `LONGSHOT_SLIM` has the lifted code written smaller, the same to the game, unless it is an off word (`0`, `off`, `no`,
 `false`, empty), which lifts it as before. Unset or an on word (`1`, `on`, `yes`, `true`) enables
-`marks,slow,sync,summaries,loop_polls`: `marks`, a page mark asks the GPU's page bitmap for its first page alone and is
+all its parts: `marks`, a page mark asks the GPU's page bitmap for its first page alone and is
 made out of line; `slow`, an interrupt poll's and a float slow path's calls keep the general registers; `sync`, a register written on some ways into a block is stored to the
 context on those ways, so that the others neither load nor store it; `summaries`, a direct call stores only the registers
 its callee (or what it runs) may read and those the caller may read after it; `loop_polls`, an interrupt is polled for
-only where control can come round again ([the builder](builder.md#smaller-lifted-code)). A list
-(`LONGSHOT_SLIM=marks,sync`) takes those parts alone. `LONGSHOT_SLIM=marks,slow,sync,summaries` is the default without
-`loop_polls`. The switch is in the lift's key and every function's: a change of it lifts every unit
+only where control can come round again; `mark_widths`, a mark of a common width passes its address alone;
+`cold_sites`, an indirect call or jump in code that never ran looks in its cache out of line; `sparse_registers`, a
+register that costs more to load back after calls than it is used stays in the context; `table_indices`, a table
+look-up's indices stay beside their table; `compact_hot`, hot functions but the busiest and code that never ran are made
+for size, and the units share one copy of the helpers ([the builder](builder.md#smaller-lifted-code)). A list
+(`LONGSHOT_SLIM=marks,sync`) takes those parts alone. `LONGSHOT_SLIM=marks,slow,sync,summaries,loop_polls`
+is the default without the last five. The switch is in the lift's key and every function's: a change of it lifts every unit
 again. `dev lift --slim <the same>` sets these parts for one lift. `dev words --slim <the same>` sets the parts that
 apply to straight-line code (`summaries` does not: it is made for a whole lift).
-A function of more than 60,000 mid IR instructions is split into pieces of
-about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split), and lifted units are
+A function of more than 60,000 mid IR instructions (a call counts as 40) is split into pieces of
+about 20,000 for the compiler (`longshot-builder dev lift --split-over N --split-piece N`; `0`: no split). With `summaries` on, a hot function
+of up to twice that size stays whole when its cuts would cost as much as half a piece (each a spill, a tail call and a
+reload), unless either number is given. Lifted units are
 compiled with two caps on LLVM's slowest passes (`-mllvm -cgpp-huge-func=1000 -grow-region-complexity-budget=1000`).
 On this PC they took the compile's CPU time from 2,172 s to 1,821 s, and the longest unit from 171.5 s to 13.4 s.
 The profile's hot units get a region budget of 4,000: the register allocator then keeps more values in registers in
@@ -1244,7 +1251,7 @@ using system defaults. Selecting a cache explicitly also selects its shader stor
 either choice, including `0` to disable the store.
 
 ```
-<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock
+<cache>/work/<game folder's name>-<hash>/    exefs/, image/, gen/, build/, lto/, finish/, prepare/, build_times.json, build.log, longshot-builder.lock
 <cache>/store/compile/v1/                    the object store
 <cache>/store/compile/v1/rust/               the game's Rust: its libraries and its shared cargo build
 <cache>/store/lifts/<key>/                   whole lifts
@@ -1433,7 +1440,7 @@ the build log, `build.log` in the work folder.
 | `compiler_missing`, `cpu_unknown`, `vulkan_headers_missing`, `ffmpeg_missing` | A tool or a package is missing | [Setup](../setup.md#3-set-up-the-compiler); `RX_MARCH` for `cpu_unknown` |
 | `cpu_too_old` | A release's build on a CPU without x86-64-v3 (AVX2, BMI1, BMI2, F16C, FMA, LZCNT, MOVBE or another of its features): the message names what it lacks | Build from source (the launcher's main or a pull request), which is built for this CPU; [requirements](../../user/requirements.md) |
 | `dlss_sdk_missing` | `--upscaler dlss` without NVIDIA's SDK (not downloaded, no `LONGSHOT_NGX_SDK`) | `--accept-licenses nvidia`, or build without DLSS |
-| `compile_failed`, `link_failed`, `renderer_link_failed` | A file did not compile, or a module did not link | Read `build.log`. The next build does not fail the same way at once: a lifted unit that failed is lifted again, a failed link's objects compiled again |
+| `compile_failed`, `link_failed`, `renderer_link_failed` | A file did not compile, or a module did not link | Read `build.log`. The next build does not fail the same way at once: a lifted unit that failed is lifted again, a failed link's objects compiled again, and the game link's `lto/` made again |
 | `image_missing`, `lift_missing` | `lift` or `compile` alone, before the stage before it | Run `image`, then `lift` |
 | `bad_jobs`, `bad_language`, `bad_upscaler`, `bad_compile_shaders` | An option's value | The text names what it takes |
 

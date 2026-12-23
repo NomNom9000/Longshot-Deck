@@ -173,10 +173,59 @@ fn count(f: &Function, pred: impl Fn(&Op) -> bool) -> usize {
 }
 
 #[test]
+fn float_conditions_combine_only_dead_flags_from_one_comparison() {
+    use mir::FPred;
+    const FCMP_S1_S2: u32 = 0x1e22_2020; // fcmp s1, s2
+    const CSET_X2_GE: u32 = 0x9a9f_b7e2; // cset x2, ge
+    const CSET_X2_GT: u32 = 0x9a9f_d7e2; // cset x2, gt
+    for (select, pred) in [(CSET_X2_GE, FPred::Oge), (CSET_X2_GT, FPred::Ogt)] {
+        for live in [false, true] {
+            let mut words = vec![Some(FCMP_S1_S2), Some(select)];
+            if !live {
+                words.push(Some(ADDS_X0_X0_1));
+            }
+            let mut f = lowered(&words);
+            simplify(&mut f);
+            f.verify().unwrap();
+            assert_eq!(count(&f, |op| matches!(op, Op::FCmp(..))), if live { 3 } else { 1 }, "{f}");
+            assert_eq!(count(&f, |op| matches!(op, Op::FCmp(p, ..) if *p == pred)), usize::from(!live), "{f}");
+        }
+    }
+
+    // Keep the flag values themselves across each barrier, bypassing location forwarding.
+    for case in 0..5 {
+        let mut f = Function::new(PC);
+        let b = f.start;
+        let x = f.push(b, Op::Const { ty: Type::I32, value: 1 });
+        let y = f.push(b, Op::Const { ty: Type::I32, value: 0 });
+        let a = f.push(b, Op::Bitcast(Type::F32, x));
+        let b0 = f.push(b, Op::Bitcast(Type::F32, y));
+        let n = f.push(b, Op::FCmp(FPred::Olt, a, b0));
+        let v = f.push(b, if case == 1 { Op::FCmp(FPred::Uno, b0, a) } else { Op::FCmp(FPred::Uno, a, b0) });
+        match case {
+            2 => {
+                let x = f.push(b, Op::Const { ty: Type::I64, value: 1 << 24 });
+                f.push(b, Op::Set(Loc::Fpcr, x));
+            }
+            3 => {
+                f.push(b, Op::Call { target: PC + 0x1000 });
+            }
+            4 => f.as_written = true,
+            _ => {}
+        }
+        let ge = f.push(b, Op::Cmp(mir::Pred::Eq, n, v));
+        f.push(b, Op::Set(Loc::Flag(mir::Flag::Z), ge));
+        f.terminate(b, Term::Return);
+        simplify(&mut f);
+        f.verify().unwrap();
+        assert_eq!(count(&f, |op| matches!(op, Op::FCmp(FPred::Oge, ..))), usize::from(case == 0), "{f}");
+    }
+}
+
+#[test]
 fn a_signed_condition_of_a_compare_in_its_block_is_the_operands_compared() {
     const CMP_X0_X1: u32 = 0xeb01_001f; // cmp x0, x1
     const CSET_X2_GE: u32 = 0x9a9f_b7e2; // cset x2, ge
-    const CCMP_X0_X1: u32 = 0xfa41_0000; // ccmp x0, x1, #0, eq
     let mut f = lowered(&[Some(CMP_X0_X1), Some(CSET_X2_GE)]);
     simplify(&mut f);
     f.verify().unwrap();
@@ -189,11 +238,11 @@ fn a_signed_condition_of_a_compare_in_its_block_is_the_operands_compared() {
         })
     };
     assert_eq!(sge(&f), 1, "{f}");
-    // (a CCMP's flags are chosen by its condition: its GE stays the flags' formula)
-    let mut f = lowered(&[Some(CMP_X0_X1), Some(CCMP_X0_X1), Some(CSET_X2_GE)]);
+    // (a CCMP's flags are chosen by its condition: a GE of the CMP's before it, then its own)
+    let mut f = lowered(&[Some(CMP_X0_X1), Some(CCMP_X0_X1_EQ | 0xa000), Some(CSET_X2_GE)]);
     simplify(&mut f);
     f.verify().unwrap();
-    assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
+    assert_eq!(sge(&f), 2, "{f}");
     // (the identity itself, for every pair of 8-bit operands: N == V of a - b is a >= b, signed; of a + k, a >= -k
     // but for the smallest k)
     for a in i8::MIN..=i8::MAX {
@@ -232,6 +281,223 @@ fn a_signed_condition_of_a_cmn_of_a_constant_is_the_operand_compared_with_its_ne
     simplify(&mut f);
     f.verify().unwrap();
     assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
+}
+
+// (each with its nzcv in the low four bits, and its condition in the four from bit 12)
+const CCMP_X0_X1_EQ: u32 = 0xfa41_0000; // ccmp x0, x1, #0, eq
+const CCMP_W0_W1_EQ: u32 = 0x7a41_0000; // ccmp w0, w1, #0, eq
+const FCCMP_S1_S2_EQ: u32 = 0x1e22_0420; // fccmp s1, s2, #0, eq
+const FCCMP_D1_D2_EQ: u32 = 0x1e62_0420; // fccmp d1, d2, #0, eq
+/// `cset x2, <condition>` of each signed condition, and whether it holds of N, Z and V.
+type Signed = (u32, fn(bool, bool, bool) -> bool);
+const SIGNED: [Signed; 4] = [
+    (0x9a9f_b7e2, |n, _, v| n == v),       // ge
+    (0x9a9f_a7e2, |n, _, v| n != v),       // lt
+    (0x9a9f_d7e2, |n, z, v| n == v && !z), // gt
+    (0x9a9f_c7e2, |n, z, v| n != v || z),  // le
+];
+
+/// X2 after `f`, one block of plain integer operations and float compares, from these locations (any other is 0).
+fn x2_after(f: &Function, start: &[(Loc, u128)]) -> u64 {
+    use mir::{Cast, FPred, Pred, UnOp};
+    let mut state: std::collections::HashMap<Loc, u128> = start.iter().copied().collect();
+    let mut values: std::collections::HashMap<Value, u128> = std::collections::HashMap::new();
+    for &at in &f.block(f.start).insts {
+        let signed = |v: Value| {
+            let above = 128 - f.ty(v).unwrap().bits();
+            ((values[&v] << above) as i128) >> above
+        };
+        let float = |v: Value| match f.ty(v).unwrap() {
+            Type::F32 => f64::from(f32::from_bits(values[&v] as u32)),
+            Type::F64 => f64::from_bits(values[&v] as u64),
+            ty => unreachable!("{ty}"),
+        };
+        let value = match f.inst(at).op {
+            Op::Get(loc) => state.get(&loc).copied().unwrap_or(0),
+            Op::Set(loc, v) => {
+                state.insert(loc, values[&v]);
+                continue;
+            }
+            Op::Const { value, .. } => value,
+            Op::Bin(op, a, b) => {
+                let (a, b) = (values[&a], values[&b]);
+                match op {
+                    BinOp::Add => a.wrapping_add(b),
+                    BinOp::Sub => a.wrapping_sub(b),
+                    BinOp::And => a & b,
+                    BinOp::Or => a | b,
+                    BinOp::Xor => a ^ b,
+                    BinOp::LShr => a >> b,
+                    _ => unreachable!("{op:?}"),
+                }
+            }
+            Op::Un(UnOp::Not, a) => !values[&a],
+            Op::Cmp(pred, a, b) => {
+                let ((a, b), (sa, sb)) = ((values[&a], values[&b]), (signed(a), signed(b)));
+                u128::from(match pred {
+                    Pred::Eq => a == b,
+                    Pred::Ne => a != b,
+                    Pred::Ult => a < b,
+                    Pred::Ule => a <= b,
+                    Pred::Ugt => a > b,
+                    Pred::Uge => a >= b,
+                    Pred::Slt => sa < sb,
+                    Pred::Sle => sa <= sb,
+                    Pred::Sgt => sa > sb,
+                    Pred::Sge => sa >= sb,
+                })
+            }
+            Op::FCmp(pred, a, b) => {
+                let (a, b) = (float(a), float(b));
+                u128::from(match pred {
+                    FPred::Oeq => a == b,
+                    FPred::Ogt => a > b,
+                    FPred::Oge => a >= b,
+                    FPred::Olt => a < b,
+                    FPred::Ole => a <= b,
+                    FPred::Uno => a.is_nan() || b.is_nan(),
+                })
+            }
+            Op::Select(c, a, b) => values[if values[&c] == 1 { &a } else { &b }],
+            Op::Cast(Cast::Sext, _, a) => signed(a) as u128,
+            Op::Cast(_, _, a) | Op::Bitcast(_, a) => values[&a],
+            Op::Extract(a, i) => values[&a] >> (u32::from(i) * f.ty(at).unwrap().bits()),
+            ref op => unreachable!("{op:?}"),
+        };
+        values.insert(at, value & f.ty(at).unwrap().mask());
+    }
+    state[&Loc::X(2)] as u64
+}
+
+/// `words` lowered, their flags forwarded, and the V that a condition compares with N chosen by another condition (C)
+/// than N is.
+fn with_another_condition(words: &[u32]) -> Function {
+    let mut f = Function::new(PC);
+    let b = f.start;
+    let other = f.push(b, Op::Get(Loc::Flag(mir::Flag::C)));
+    for (i, &w) in words.iter().enumerate() {
+        sem::lower(&mut f, b, PC + 4 * i as u64, &a64::decode(w).unwrap()).unwrap();
+    }
+    f.terminate(b, Term::Return);
+    forward(&mut f);
+    let v = f.block(b).insts.iter().find_map(|&v| match f.inst(v).op {
+        Op::Cmp(mir::Pred::Eq, n, v) if matches!(f.inst(n).op, Op::Select(..)) => Some(v),
+        _ => None,
+    });
+    let v = v.expect("N compared with V");
+    let Op::Select(_, holds, given) = f.inst(v).op else { panic!("V is chosen: {f}") };
+    *f.op_mut(v) = Op::Select(other, holds, given);
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn a_signed_condition_of_a_ccmp_is_its_operands_compared_or_what_its_nzcv_gives() {
+    let zf = Loc::Flag(mir::Flag::Z);
+    for (ccmp, bits) in [(CCMP_X0_X1_EQ, 64), (CCMP_W0_W1_EQ, 32)] {
+        let min = i64::MIN >> (64 - bits);
+        let edges = [0, 1, -1, min, !min];
+        for nzcv in 0..16 {
+            for (cset, holds) in SIGNED {
+                let before = lowered(&[Some(ccmp | nzcv), Some(cset)]);
+                let mut f = before.clone();
+                simplify(&mut f);
+                f.verify().unwrap();
+                assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 1, "{f}");
+                let given = holds(nzcv & 8 != 0, nzcv & 4 != 0, nzcv & 1 != 0);
+                for (a, b) in edges.iter().flat_map(|&a| edges.map(|b| (a, b))) {
+                    // (N and V of `a - b` without wrapping: its sign, and none)
+                    let compared = holds(a < b, a == b, false);
+                    for (z, want) in [(1, compared), (0, given)] {
+                        let start = [(Loc::X(0), a as u64 as u128), (Loc::X(1), b as u64 as u128), (zf, z)];
+                        let got = [&before, &f].map(|f| x2_after(f, &start));
+                        assert_eq!(got, [u64::from(want); 2], "{a} {b} #{nzcv} z={z} {cset:x}:\n{f}");
+                    }
+                }
+            }
+        }
+        // (N and V chosen by two conditions: no one choice is the same)
+        let mut f = with_another_condition(&[ccmp, SIGNED[0].0]);
+        simplify(&mut f);
+        f.verify().unwrap();
+        assert_eq!(count(&f, |op| matches!(op, Op::Cmp(mir::Pred::Sge, ..))), 0, "{f}");
+    }
+}
+
+#[test]
+fn a_signed_condition_of_a_ccmn_of_the_smallest_constant_stays_the_flags_formula() {
+    const CCMN_X0_3_EQ: u32 = 0xba43_0800; // ccmn x0, #3, #0, eq
+    const CCMN_W0_3_EQ: u32 = 0x3a43_0800; // ccmn w0, #3, #0, eq
+    for (ccmn, ty) in [(CCMN_X0_3_EQ, Type::I64), (CCMN_W0_3_EQ, Type::I32)] {
+        for smallest in [false, true] {
+            // (no immediate of a CCMN is its type's smallest value: put in its place)
+            let mut before = lowered(&[Some(ccmn), Some(SIGNED[0].0)]);
+            let k = if smallest { 1u128 << (ty.bits() - 1) } else { 3 };
+            let three = before.block(before.start).insts.iter().copied();
+            let three = three.filter(|&v| before.inst(v).op == Op::Const { ty, value: 3 }).collect::<Vec<_>>();
+            let [three] = three[..] else { panic!("one constant 3: {before}") };
+            *before.op_mut(three) = Op::Const { ty, value: k };
+            let mut f = before.clone();
+            simplify(&mut f);
+            f.verify().unwrap();
+            let negated = |v: Value| f.inst(v).op == Op::Const { ty, value: k.wrapping_neg() & ty.mask() };
+            let sge = count(&f, |op| matches!(*op, Op::Cmp(mir::Pred::Sge, _, b) if negated(b)));
+            assert_eq!(sge, usize::from(!smallest), "{f}");
+            let sign = 128 - ty.bits();
+            let signed = |v: u128| ((v << sign) as i128) >> sign;
+            for a in [0, 1, u128::from(u64::MAX), 1u128 << (ty.bits() - 1), (1u128 << (ty.bits() - 1)) - 1] {
+                let start = [(Loc::X(0), a), (Loc::Flag(mir::Flag::Z), 1)];
+                let want = u64::from(signed(a) + signed(k) >= 0);
+                assert_eq!([&before, &f].map(|f| x2_after(f, &start)), [want; 2], "{a:#x} + {k:#x}:\n{f}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_float_condition_of_an_fccmp_is_one_ordered_compare_or_what_its_nzcv_gives() {
+    use mir::FPred;
+    const MSR_FPCR_X3: u32 = 0xd51b_4403; // msr fpcr, x3
+    let ordered = |f: &Function| count(f, |op| matches!(op, Op::FCmp(FPred::Oge | FPred::Ogt, ..)));
+    let compares = |f: &Function| count(f, |op| matches!(op, Op::FCmp(..)));
+    let edges = [0.0, -0.0, 1.0, -1.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, f32::MIN_POSITIVE];
+    for (fccmp, double) in [(FCCMP_S1_S2_EQ, false), (FCCMP_D1_D2_EQ, true)] {
+        let bits = |x: f32| u128::from(if double { f64::from(x).to_bits() } else { u64::from(x.to_bits()) });
+        for (at, (cset, holds)) in SIGNED.into_iter().enumerate() {
+            for nzcv in 0..16 {
+                // (the ADDS writes the flags again: only the condition reads the FCCMP's)
+                let before = lowered(&[Some(fccmp | nzcv), Some(cset), Some(ADDS_X0_X0_1)]);
+                let mut f = before.clone();
+                simplify(&mut f);
+                f.verify().unwrap();
+                let pred = if at < 2 { FPred::Oge } else { FPred::Ogt };
+                assert_eq!(compares(&f), 1, "{f}");
+                assert_eq!(count(&f, |op| matches!(op, Op::FCmp(p, ..) if *p == pred)), 1, "{f}");
+                let given = holds(nzcv & 8 != 0, nzcv & 4 != 0, nzcv & 1 != 0);
+                for (a, b) in edges.iter().flat_map(|&a| edges.map(|b| (a, b))) {
+                    let compared = holds(a < b, a == b, a.is_nan() || b.is_nan());
+                    for (z, want) in [(1, compared), (0, given)] {
+                        let start = [(Loc::V(1), bits(a)), (Loc::V(2), bits(b)), (Loc::Flag(mir::Flag::Z), z)];
+                        let got = [&before, &f].map(|f| x2_after(f, &start));
+                        assert_eq!(got, [u64::from(want); 2], "{a} {b} #{nzcv} z={z} {cset:x}:\n{f}");
+                    }
+                }
+            }
+            // (an FPCR write in the block, or the flags read after it: the compares stay)
+            let kept: [&[u32]; 2] = [&[fccmp, MSR_FPCR_X3, cset, ADDS_X0_X0_1], &[fccmp, cset]];
+            for words in kept {
+                let mut f = lowered(&words.iter().copied().map(Some).collect::<Vec<_>>());
+                simplify(&mut f);
+                f.verify().unwrap();
+                assert!(ordered(&f) == 0 && compares(&f) > 1, "{f}");
+            }
+            // (and N and V chosen by two conditions)
+            let mut f = with_another_condition(&[fccmp, cset, ADDS_X0_X0_1]);
+            simplify(&mut f);
+            f.verify().unwrap();
+            assert_eq!(ordered(&f), 0, "{f}");
+        }
+    }
 }
 
 #[test]
@@ -528,6 +794,27 @@ fn a_location_read_after_its_write_is_the_written_value() {
 }
 
 #[test]
+fn the_jump_keeps_its_operands_when_another_use_dies() {
+    let mut f = Function::new(PC);
+    let b = f.start;
+    let unused = f.push(b, Op::Get(Loc::X(1)));
+    let x = f.push(b, Op::Get(Loc::X(0)));
+    let target = f.push(b, Op::Bin(BinOp::Add, x, x));
+    f.push(b, Op::Bin(BinOp::Add, target, unused));
+    f.terminate(b, Term::IndirectJump(target));
+
+    assert_eq!(dead_values(&mut f), 2);
+    f.verify().unwrap();
+    assert_eq!(f.block(b).insts, [x, target]);
+    // The target's index now falls outside the remaining instruction count.
+    assert_eq!(dead_values(&mut f), 0);
+
+    *f.term_mut(b).unwrap() = Term::IndirectJump(Value(u32::MAX));
+    simplify(&mut f);
+    assert!(f.verify().unwrap_err().what.contains("no instruction of this function"));
+}
+
+#[test]
 fn flags_written_again_before_any_read_are_dead() {
     let mut f = lowered(&[Some(ADDS_X0_X0_1), Some(ADDS_X0_X0_1)]);
     let st = simplify(&mut f);
@@ -615,6 +902,18 @@ fn chain(n: u32) -> Function {
     }
     f.verify().unwrap();
     f
+}
+
+#[test]
+fn only_keep_a_hot_function_whole_when_the_cuts_cost_half_a_piece() {
+    // At 120 there are two crossings, costing 80. At 186 only one. Cost 304 is twice 152.
+    let f = chain(101);
+    assert_eq!(cost(&f), 304);
+    let two = SplitOptions { over: 152, piece: 120 };
+    assert_eq!(split(f.clone(), two).len(), 4);
+    assert_eq!(split_for_unit(f.clone(), two, true), vec![f.clone()]);
+    assert_eq!(split_for_unit(f.clone(), SplitOptions { piece: 186, ..two }, true).len(), 3);
+    assert_eq!(split_for_unit(f, SplitOptions { over: 151, ..two }, true).len(), 4);
 }
 
 #[test]
@@ -818,6 +1117,66 @@ fn self_loop_invariant_mark_is_hoisted_to_exit_block() {
     let total_marks: usize =
         f.blocks().flat_map(|(_, blk)| blk.insts.iter()).filter(|&&v| matches!(f.inst(v).op, Op::Mark { .. })).count();
     assert_eq!(total_marks, 1, "hoisted mark should appear once in exit trampoline: {f}");
+}
+
+/// One block of these words that goes round to itself without a poll, or on to a return.
+fn self_loop(words: &[u32]) -> Function {
+    let mut f = Function::new(PC);
+    let b = f.start;
+    for (i, &w) in words.iter().enumerate() {
+        sem::lower(&mut f, b, PC + 4 * i as u64, &a64::decode(w).unwrap()).unwrap();
+    }
+    let done = f.add_block(PC + 4 * words.len() as u64);
+    let cond = f.push(b, Op::Get(Loc::Flag(mir::Flag::Z)));
+    let to = |b: BlockId| Edge::new(Dest::Block(b), false);
+    f.terminate(b, Term::Branch { cond, then: to(b), otherwise: to(done) });
+    f.terminate(done, Term::Return);
+    f.verify().unwrap();
+    f
+}
+
+#[test]
+fn a_pair_s_mark_is_hoisted_out_of_a_self_loop_its_base_does_not_change_in() {
+    const STP_X1_X2_X0_16: u32 = 0xa901_0801; // stp x1, x2, [x0, #16]
+    const STP_X1_X2_X0_POST: u32 = 0xa881_0801; // stp x1, x2, [x0], #16
+    let all = |f: &Function| count(f, |op| matches!(op, Op::Mark { .. }));
+    let mut f = self_loop(&[STP_X1_X2_X0_16]);
+    assert_eq!(marks(&f), [16]);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert!(marks(&f).is_empty(), "the pair's mark is still in the loop: {f}");
+    assert_eq!((all(&f), f.block_count()), (1, 3), "once, on the way out: {f}");
+    let (_, out) = f.blocks().last().unwrap();
+    let [base, k, addr, mark] = out.insts[..] else { panic!("the mark's address and the mark: {f}") };
+    assert_eq!(f.inst(base).op, Op::Get(Loc::X(0)), "{f}");
+    assert_eq!(f.inst(k).op, Op::Const { ty: Type::I64, value: 16 }, "{f}");
+    assert_eq!(f.inst(addr).op, Op::Bin(BinOp::Add, base, k), "{f}");
+    assert_eq!(f.inst(mark).op, Op::Mark { addr, bytes: 16 }, "{f}");
+
+    // (a base that moves, and an ordered store, alone or after the pair: every mark stays in the loop)
+    let kept: [(&[u32], &[u32]); 4] = [
+        (&[STP_X1_X2_X0_POST], &[16]),
+        (&[STP_X1_X2_X0_16, ADD_X0_1], &[16]),
+        (&[STLR_X1_X0], &[8]),
+        (&[STP_X1_X2_X0_16, STLR_X1_X0], &[16, 8]),
+    ];
+    for (words, want) in kept {
+        let mut f = self_loop(words);
+        share_marks(&mut f);
+        f.verify().unwrap();
+        assert_eq!((marks(&f).as_slice(), f.block_count()), (want, 2), "{f}");
+    }
+
+    // (a store, then something else than the pair's second store, then a mark at its address: no pair's)
+    let mut f = self_loop(&[STR_X1_X0]);
+    let mut insts = f.block(f.start).insts.clone();
+    let at = insts.iter().position(|&v| matches!(f.inst(v).op, Op::Mark { .. })).unwrap();
+    let Op::Mark { addr, .. } = f.inst(insts[at]).op else { unreachable!() };
+    insts.insert(at, f.detached(Op::Load { ty: Type::I64, addr, order: None }));
+    f.set_insts(f.start, insts);
+    share_marks(&mut f);
+    f.verify().unwrap();
+    assert_eq!((marks(&f), f.block_count()), (vec![8], 2), "{f}");
 }
 
 #[test]

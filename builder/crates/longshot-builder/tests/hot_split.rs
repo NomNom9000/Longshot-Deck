@@ -234,7 +234,8 @@ const HARNESS: &str = r#"
 #endif
 uint8_t a64_dirty[(1u << 27) + (1u << 19)];   /* (the marks and their summary: rt/a64.h A64_DIRTY_BYTES) */
 int calls;   /* (the guest call is in the region moved out alone: a call says that region ran) */
-void f_80002000(uint8_t *c) { uint64_t x0; memcpy(&x0, c, 8); x0 = x0 * 3 + 7; memcpy(c, &x0, 8); calls++; }
+/* (both take the context 128 bytes in, as lifted functions do: rt/a64_config.h A64_CTX_BIAS) */
+void f_80002000(uint8_t *c) { uint64_t x0; c -= 128; memcpy(&x0, c, 8); x0 = x0 * 3 + 7; memcpy(c, &x0, 8); calls++; }
 void f_80001000(uint8_t *c);
 int main(void) {
     const uint64_t guest = 0x20000000, size = 0x10000;
@@ -254,7 +255,7 @@ int main(void) {
         c[264 + 1] = (uint8_t)z;   /* (the context's flags: n, z, c, v from 264) */
         memset(want, 0, 0x200);   /* (the region walks the page by the values it loads: from zeros, by x0 a step) */
         calls = 0;
-        f_80001000(c);
+        f_80001000(c + 128);
         uint64_t h = 1469598103934665603ULL;
         for (int k = 0; k < 864; k++) h = (h ^ c[k]) * 1099511628211ULL;
         for (int k = 0; k < 0x200; k++) h = (h ^ want[k]) * 1099511628211ULL;

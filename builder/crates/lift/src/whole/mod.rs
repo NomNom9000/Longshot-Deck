@@ -102,6 +102,8 @@ pub struct LiftOptions {
     pub fp_native: bool,
     /// Which functions are split into pieces for the compiler, and how ([`passes::split`]).
     pub split: passes::SplitOptions,
+    /// Use the exact split settings even in hot code (`dev lift --split-over` or `--split-piece`).
+    pub fixed_split: bool,
     /// How big units are.
     pub sizing: Sizing,
     /// Workers lifting units side by side.
@@ -139,6 +141,7 @@ impl LiftOptions {
             no_simplify: false,
             fp_native: false,
             split: passes::SplitOptions::default(),
+            fixed_split: false,
             sizing: Sizing::default(),
             jobs: build_core::jobs::default_jobs(),
             store: None,
@@ -219,6 +222,7 @@ fn codegen(o: &LiftOptions) -> llvm::Options {
 /// beside `fp_native` keys as without it).
 fn codegen_text(o: &LiftOptions) -> String {
     let text = format!("{:?} mark_each={} no_simplify={} split={:?}", codegen(o), o.mark_each, o.no_simplify, o.split);
+    let text = if o.fixed_split { format!("{text} fixed_split") } else { text };
     // (the inline assembly's register constraint: a native arm64 builder's IR and a Rosetta x86-64 builder's, from the
     // same sources and options, never share a lift store's units)
     if llvm::ASM_ARCH == "x86_64" { text } else { format!("{text} asm={}", llvm::ASM_ARCH) }
@@ -598,6 +602,11 @@ pub struct Session {
     profile: Option<profile::Profile>,
     hashes: BTreeMap<u64, u64>,
     planned: Vec<Unit>,
+    /// The unit containing the lowest hot entry owns the helpers the units share ([`Session::shares_helpers`]).
+    mark_owner: Option<u64>,
+    mark_min_visits: u64,
+    /// The hot functions made for speed, not size ([`speed_hot`]).
+    speed_hot: BTreeSet<u64>,
     /// The whole lift's key.
     key: String,
     /// What [`sem::native`] did in the units made so far, and those units (cached ones are not; one
@@ -605,6 +614,8 @@ pub struct Session {
     fp_native: Mutex<(sem::NativeStats, BTreeSet<String>)>,
     /// The functions in which FPCR may change ([`fpcr_writers`]).
     fpcr_writers: BTreeSet<u64>,
+    /// The thunks a call of which stays one ([`kept_thunks`]).
+    kept_thunks: BTreeSet<u64>,
     /// The program's summaries ([`program_summaries`]) when the lift makes them (LONGSHOT_SLIM's `summaries`), and for each
     /// function the summaries of the functions it calls, as its key holds them.
     summaries: Option<(Arc<llvm::Summaries>, BTreeMap<u64, String>)>,
@@ -659,6 +670,47 @@ fn conditional_target(pc: u64, w: u32) -> Option<u64> {
     Some(pc.wrapping_add_signed(i64::from(words) * 4))
 }
 
+/// Every module's unwind spans, by start: where the compiler's unwind tables have a function.
+fn unwind_spans(image: &image::Image, modules: &[cfg::module::ModuleInfo]) -> Vec<Range<u64>> {
+    let mut spans: Vec<Range<u64>> = modules.iter().flat_map(|m| cfg::module::fde_spans(image, m)).collect();
+    spans.sort_by_key(|r| (r.start, r.end));
+    spans
+}
+
+/// The thunks a call of which stays a call of them ([`Program::keeping`]): one the mods' switches change, and one that
+/// [`cut_functions`] may cut or that goes to a label. That is worked out from the lifted functions, whose calls this
+/// decides, so here from the plan alone, and wider: the thunk or its target strictly inside an unwind span or where a
+/// mod's module jumps back to, or another function inside the thunk's own span.
+fn kept_thunks(
+    image: &image::Image,
+    plan: &cfg::plan::Plan,
+    edits: &::edits::Edits,
+    switched: &BTreeMap<u64, switches::Switched>,
+) -> BTreeSet<u64> {
+    let modules = cfg::entries::modules(image).unwrap_or_default();
+    let spans = unwind_spans(image, &modules);
+    // (the latest end of the spans up to each: they may nest)
+    let mut most = 0;
+    let ends: Vec<u64> = spans
+        .iter()
+        .map(|r| {
+            most = r.end.max(most);
+            most
+        })
+        .collect();
+    let before = |e: u64| spans.partition_point(|r| r.start < e);
+    let inside = |e: u64| before(e).checked_sub(1).is_some_and(|i| e < ends[i]);
+    let back = cfg::entries::mod_jump_targets(image, &modules);
+    let shares = |t: u64| {
+        let own = spans[before(t)..].iter().take_while(|r| r.start == t);
+        own.map(|r| r.end).max().is_some_and(|end| plan.functions.range(t + 4..end.max(t + 4)).next().is_some())
+    };
+    let label = |e: u64| inside(e) || back.contains(&e);
+    let program = Program::new(image, plan, edits);
+    let thunks = plan.functions.keys().filter_map(|&t| Some((t, program.single_jump(t)?)));
+    thunks.filter(|&(t, to)| switched.contains_key(&t) || label(t) || label(to) || shares(t)).map(|(t, _)| t).collect()
+}
+
 /// What the host's functions do that the calling convention does not say ([`llvm::summarize_all`]'s `host`): the one
 /// that looks at a register its caller keeps for itself, GetSystemTick (host/hos_thread.c), which the game's frame
 /// clock calls with its module in X19; and those that never return (host/nn_diag.c), after which a compiler puts
@@ -669,6 +721,19 @@ const HOST: [(&str, Option<mir::Loc>); 3] = [
     ("imp__ZN2nn6detail21UnexpectedDefaultImplEv", None),
 ];
 
+/// Consecutive functions can all be large. Give every worker a share of each address range.
+/// The address, never the worker or the order of completion, determines the order of the result.
+fn per_function<T: Send>(entries: &[u64], jobs: usize, f: impl Fn(u64) -> Option<T> + Sync) -> BTreeMap<u64, T> {
+    let workers = jobs.max(1).min(entries.len());
+    let one = |&e: &u64| f(e).map(|value| (e, value));
+    std::thread::scope(|sc| {
+        let parts: Vec<_> = (0..workers)
+            .map(|start| sc.spawn(move || entries[start..].iter().step_by(workers).filter_map(one).collect::<Vec<_>>()))
+            .collect();
+        parts.into_iter().flat_map(|h| h.join().expect("a lift worker panicked")).collect()
+    })
+}
+
 /// The summaries of the program's functions ([`llvm::summarize_all`]): each function lifted as a unit lifts it
 /// ([`Session::prepare`], before it is split) and its shape kept, of one with a wrapper, or one the mods' switches
 /// change, that of all the code a call of it may run. With them, for each function the text its key holds: its own
@@ -676,11 +741,9 @@ const HOST: [(&str, Option<mir::Loc>); 3] = [
 fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries, BTreeMap<u64, String>) {
     let program = s.program();
     let entries: Vec<u64> = s.plan.functions.keys().copied().collect();
-    let per = entries.len().div_ceil(jobs.max(1)).max(1);
     // (where the compiler's unwind tables have a function start)
     let modules = cfg::entries::modules(&s.image).unwrap_or_default();
-    let mut spans: Vec<Range<u64>> = modules.iter().flat_map(|m| cfg::module::fde_spans(&s.image, m)).collect();
-    spans.sort_by_key(|r| (r.start, r.end));
+    let spans = unwind_spans(&s.image, &modules);
     let starts: BTreeSet<u64> = spans.iter().map(|span| span.start).collect();
     let prepared = |f: &mut mir::Function| {
         s.prepare(f);
@@ -697,13 +760,7 @@ fn program_summaries(s: &Session, jobs: usize, r: &Reporter) -> (llvm::Summaries
         }
         Some(sh)
     };
-    let mut shapes: BTreeMap<u64, llvm::Shape> = std::thread::scope(|sc| {
-        let parts: Vec<_> = entries
-            .chunks(per)
-            .map(|c| sc.spawn(move || c.iter().filter_map(|&e| Some((e, shape(e)?))).collect::<Vec<_>>()))
-            .collect();
-        parts.into_iter().flat_map(|h| h.join().expect("a summary worker panicked")).collect()
-    });
+    let mut shapes = per_function(&entries, jobs, shape);
     let cut = cut_functions(s, &modules, &spans, &starts, &shapes);
     if !cut.is_empty() {
         r.log(format!("lift: {} functions keep every register: a jump may go into the middle of one", cut.len()));
@@ -818,7 +875,8 @@ impl Session {
             .map(|(&e, f)| (e, profile::code_hash(f.pcs().map(|pc| image.insn(pc).unwrap_or(0)))))
             .collect();
         let fpcr_writers = fpcr_writers(&plan, &image);
-        let (profile, hot) = match &o.profiling {
+        let kept_thunks = kept_thunks(&image, &plan, &edits.functions, &switched);
+        let (profile, hot, speed_hot, mark_min_visits) = match &o.profiling {
             Profiling::Use { path, share, max } => {
                 let p = profile::Profile::load(path).map_err(|e| Error::format("the guest profile", e.to_string()))?;
                 let kept = profile_hashes(&mut hashes, &p, &image, &plan, &switched, &o.switches);
@@ -828,10 +886,11 @@ impl Session {
                          game's own code)"
                     ));
                 }
-                let hot = hot_functions(&p, &plan, &|e| hashes[&e], *share, *max);
-                (Some(p), hot)
+                let (hot, speed, total) = hot_functions(&p, &plan, &|e| hashes[&e], *share, *max);
+                // Scale the frequency cut with the length of the matched profile.
+                (Some(p), hot, speed, total.div_ceil(32_768).max(1))
             }
-            _ => (None, BTreeSet::new()),
+            _ => (None, BTreeSet::new(), BTreeSet::new(), u64::MAX),
         };
         let mut s = Session {
             o: o.clone(),
@@ -843,9 +902,13 @@ impl Session {
             profile,
             hashes,
             planned: Vec::new(),
+            mark_owner: hot.first().copied(),
+            mark_min_visits,
+            speed_hot,
             key,
             fp_native: Mutex::new(Default::default()),
             fpcr_writers,
+            kept_thunks,
             summaries: None,
         };
         if o.codegen.slim.summaries && o.codegen.callee_saved {
@@ -865,7 +928,8 @@ impl Session {
                 }
             }
             // (a hot function's unit is made for hot-cold splitting with the switch: its key says so, and whether the
-            // skip list names it; the other units' texts, and so their keys, are the same either way)
+            // skip list names it. The other units' texts, and so their keys, are the same either way, but where they
+            // call the helpers of a hot one)
             // (LONGSHOT_FP_NATIVE changes every function with a float operation: in every key, so that no unit of a lift
             // without it is taken for one with it)
             if s.o.fp_native {
@@ -873,6 +937,18 @@ impl Session {
             }
             if let Some(skip) = s.o.hot_split.as_ref().filter(|_| hot.contains(&entry)) {
                 text.push_str(if skip.contains(&entry) { "\nhot_split left out" } else { "\nhot_split" });
+                // A profile change can move ownership or the cutoff with unchanged per-unit counts.
+                text.push_str(&format!("\nmark_min_visits {}", s.mark_min_visits));
+                if s.mark_owner == Some(entry) {
+                    text.push_str("\nmark owner");
+                }
+                // (and move the line between the busiest and the others)
+                if s.speed_hot.contains(&entry) {
+                    text.push_str("\nspeed_hot");
+                }
+            } else if s.shares_helpers() {
+                // A different hot unit can own the same symbols without changing any caller.
+                text.push_str("\nshared helpers");
             }
             // (with the summaries, a function's code depends on its callees' too)
             if let Some((_, texts)) = &s.summaries {
@@ -886,14 +962,7 @@ impl Session {
         // (each function's key on the lift's workers: what its lift reads, written out and hashed, for all 294,518
         // functions of the game, was most of an unchanged-unit lift's time on one thread)
         let entries: Vec<u64> = list.iter().map(|&(e, _)| e).collect();
-        let per = entries.len().div_ceil(o.jobs.max(1)).max(1);
-        let keys: BTreeMap<u64, String> = std::thread::scope(|sc| {
-            let parts: Vec<_> = entries
-                .chunks(per)
-                .map(|c| sc.spawn(|| c.iter().map(|&e| (e, key_of(e))).collect::<Vec<_>>()))
-                .collect();
-            parts.into_iter().flat_map(|h| h.join().expect("a key worker panicked")).collect()
-        });
+        let keys = per_function(&entries, o.jobs, |e| Some(key_of(e)));
         s.planned = units::plan(&list, &hot, &cold, o.sizing, &base, &|e| keys[&e].clone());
         Ok(s)
     }
@@ -904,7 +973,7 @@ impl Session {
     }
 
     fn program(&self) -> Program<'_> {
-        Program::new(&self.image, &self.plan, &self.edits.functions)
+        Program::new(&self.image, &self.plan, &self.edits.functions).keeping(&self.kept_thunks)
     }
 
     /// What the profile says of the function at `entry`.
@@ -920,6 +989,12 @@ impl Session {
             }
             None => llvm::Runs { hash, ..llvm::Runs::default() },
         }
+    }
+
+    /// Whether the units share one copy of the writer's helpers ([`llvm::Module::share_helpers`]). Only the hot split
+    /// guarantees a definition, in the owner's unit.
+    fn shares_helpers(&self) -> bool {
+        self.o.hot_split.is_some() && self.mark_owner.is_some() && self.o.codegen.compact()
     }
 
     fn instrument(&self) -> bool {
@@ -975,11 +1050,18 @@ impl Session {
         if let Some((sums, _)) = &self.summaries {
             m.set_summaries(sums.clone());
         }
-        if let Some(skip) = self.o.hot_split.as_ref().filter(|_| unit.name.starts_with("lifted_hot_")) {
+        let hot = unit.name.starts_with("lifted_hot_");
+        let keep_hot = hot && self.summaries.is_some() && !self.o.fixed_split && self.o.split == Default::default();
+        if let Some(skip) = self.o.hot_split.as_ref().filter(|_| hot) {
             // (left out: the skip list's functions and those the edits change: hook sites, patches, entry hooks)
             let left =
                 unit.functions.iter().copied().filter(|e| skip.contains(e) || self.edits.functions.contains_key(e));
             m.split_cold(left.collect());
+            m.set_speed_hot(unit.functions.iter().copied().filter(|e| self.speed_hot.contains(e)).collect());
+        }
+        if self.shares_helpers() {
+            let owner = self.mark_owner.is_some_and(|entry| unit.functions.contains(&entry));
+            m.share_helpers(owner, self.mark_min_visits, self.o.codegen.slim.cold_sites);
         }
         let mut sizes = Vec::new();
         let (mut marks, mut simplified) = (passes::MarkStats::default(), passes::SimplifyStats::default());
@@ -1024,7 +1106,7 @@ impl Session {
             let before = m.size();
             let runs = self.runs(entry);
             for f in std::iter::once(lifted.body).chain(versions) {
-                let mut body = passes::split(f, self.o.split);
+                let mut body = passes::split_for_unit(f, self.o.split, keep_hot);
                 if body.len() > 1 {
                     split += 1;
                     pieces += body.len() - 1;
@@ -1229,14 +1311,15 @@ fn profile_hashes(
 }
 
 /// The hot functions of a profile: those that ran most, hottest first, until they hold `share` of everything counted
-/// (at most `max`).
+/// (at most `max`); the busiest of them ([`speed_hot`]); and the visit count over all functions with a matching
+/// profile.
 fn hot_functions(
     profile: &profile::Profile,
     plan: &cfg::plan::Plan,
     hash_of: &dyn Fn(u64) -> u64,
     share: f64,
     max: usize,
-) -> BTreeSet<u64> {
+) -> (BTreeSet<u64>, BTreeSet<u64>, u64) {
     let mut ranked: Vec<(u64, u64)> = plan
         .functions
         .keys()
@@ -1253,7 +1336,25 @@ fn hot_functions(
         sum += w;
         hot.insert(e);
     }
-    hot
+    let speed = speed_hot(&ranked[..hot.len()]);
+    (hot, speed, total)
+}
+
+/// The busiest of the hot functions `ranked` (visits and entry, hottest first): those that hold four fifths of the
+/// visits of all of them, and every one that ran as often as the last of these, so that no order of equals decides.
+fn speed_hot(ranked: &[(u64, u64)]) -> BTreeSet<u64> {
+    let total: u64 = ranked.iter().map(|&(w, _)| w).sum();
+    let enough = total - total / 5;
+    let (mut sum, mut last) = (0u64, 0u64);
+    let mut speed = BTreeSet::new();
+    for &(w, e) in ranked {
+        if sum >= enough && w != last {
+            break;
+        }
+        (sum, last) = (sum + w, w);
+        speed.insert(e);
+    }
+    speed
 }
 
 /// The whole lift (see the module's docs). `r` hears its progress and log.

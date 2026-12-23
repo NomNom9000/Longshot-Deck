@@ -87,6 +87,10 @@ impl Sem<'_> {
     /// A register's low bits as a value of `ty` (8 to 128 bits).
     pub(crate) fn vread(&mut self, n: VReg, ty: Type) -> Value {
         let v = self.vget(n);
+        if ty == Type::F32 {
+            let lanes = self.cast_to(v, Type::Vec(4, Elem::F32));
+            return self.op(Op::Extract(lanes, 0));
+        }
         match ty.bits() {
             128 => self.cast_to(v, ty),
             bits => {

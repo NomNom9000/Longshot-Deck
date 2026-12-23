@@ -215,12 +215,16 @@ pub fn objects_at_fault(said: &str) -> bool {
 /// objects go when its link failed (a cached one may be what failed); a unit of the lift that did not compile is lifted
 /// again; when the game did not link for its objects' sake ([`objects_at_fault`]), the lift's key and the game's
 /// objects go (an object of another version, a lifted file another lift left), and for any other reason (the linker
-/// killed, a full disk) everything stays and the next build links again. A tree source that did not compile keeps
-/// everything: a typo in host/ costs no lift.
+/// killed, a full disk) they stay and the next build links again. The link's ThinLTO cache goes either way: lld takes
+/// a damaged entry as it is, and what it then says is not always about the entry. A tree source that did not compile
+/// keeps everything: a typo in host/ costs no lift.
 fn after_failure(f: &Failure, p: &Places, r: &Reporter) {
     let store = build_compile::store::Store::open(&p.stores.compile());
     let obj = p.work.build.join("obj");
     let key = p.work.gen_dir.join(lift::whole::KEY_FILE);
+    if f.stopped == Stopped::GameLink {
+        let _ = fsx::remove_tree(&p.work.dir.join(build_compile::LTO_CACHE));
+    }
     match f.stopped {
         Stopped::RendererLink => {
             store.forget(&f.objects);
@@ -1416,5 +1420,37 @@ echo '@@done shaders'
         assert!(!objects_at_fault("clang: error: unable to execute command: Killed"));
         assert!(!objects_at_fault("ld.lld: error: failed to write output 'longshot': No space left on device"));
         assert!(!objects_at_fault("clang: error: linker command failed due to signal (use -v to see invocation)"));
+    }
+
+    #[test]
+    fn a_failed_game_link_forgets_its_thinlto_cache_whatever_it_said() {
+        let root = crate::scratch("failed-link");
+        let places = Places {
+            root: root.join("tree"),
+            out: root.join("game"),
+            work: Work::at(root.join("work")),
+            stores: Stores { root: root.join("stores") },
+            cache: root.join("cache"),
+            jobs: 1,
+        };
+        let (cache, obj) = (places.work.dir.join(build_compile::LTO_CACHE), places.work.build.join("obj"));
+        // (a damaged entry shows as the functions it lacks, or as an object lld cannot read; a killed linker leaves the
+        // objects)
+        for (stopped, text, cache_stays, objects_stay) in [
+            (Stopped::GameLink, "ld.lld: error: undefined symbol: f_80000020", false, false),
+            (Stopped::GameLink, "clang: error: unable to execute command: Killed", false, true),
+            (Stopped::RendererLink, "ld.lld: error: undefined symbol: vk_draw", true, true),
+            (Stopped::Compile, "", true, true),
+        ] {
+            for d in [&cache, &obj] {
+                std::fs::create_dir_all(d).unwrap();
+                std::fs::write(d.join("llvmcache-1"), b"").unwrap();
+            }
+            let failure = Failure { stopped, units: Vec::new(), text: text.into(), objects: Vec::new() };
+            after_failure(&failure, &places, &Reporter::to(Format::Text, Box::new(std::io::sink())));
+            assert_eq!(cache.exists(), cache_stays, "{stopped:?}: {text}");
+            assert_eq!(obj.join("llvmcache-1").exists(), objects_stay, "{stopped:?}: {text}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

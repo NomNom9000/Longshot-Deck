@@ -35,6 +35,7 @@ RULES = [
 
     # (the Rust builder's helpers emitted into each lifted unit: lifter.fp.add.f32.f32.i64 and the like)
     (GAME_MODULES, None, r"^lifter\.fp\.", "runtime/float"),
+    (GAME_MODULES, None, r"^lifter\.a64_i(call|jump)_site", "runtime/indirect-calls"),
     (GAME_MODULES, None, r"^lifter\.", "runtime/other"),
 
     # ---- lifted game code (split further only by a local --guest-map) ----

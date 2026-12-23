@@ -490,8 +490,6 @@ pub enum UnOp {
     Ctpop,
     BitReverse,
     ByteSwap,
-    /// The value itself, of whose bits LLVM is to know nothing: it keeps the code that reads them in the shape given.
-    Opaque,
 }
 
 /// A comparison's predicate (signed or unsigned, as its name says).
@@ -665,21 +663,33 @@ impl Display for Callee {
 
 /// One argument of an [`Op::HostCall`].
 ///
-/// The contract: a host call given [`HostArg::Ctx`] syncs the guest state (it goes to the context before the call and
-/// comes back after); one without it syncs nothing, the state staying in the lifted function's slots, so its callee
-/// must neither read nor write the guest's registers nor run guest code (host/game_call.c's game_call refuses a call
-/// with no context, and a callee that needs to call the game is declared with the context).
+/// The contract: a host call given the context ([`HostArg::gives_state`]) syncs the guest state (it goes to the context
+/// before the call and comes back after); one without it syncs nothing, the state staying in the lifted function's
+/// slots, so its callee must neither read nor write the guest's registers nor run guest code (host/game_call.c's
+/// game_call refuses a call with no context, and a callee that needs to call the game is declared with the context).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum HostArg {
-    /// The guest context (`Ctx *`): the guest state goes to it before the call and comes back after.
+    /// The guest context (`Ctx *`), for a C function: the guest state goes to it before the call and comes back after.
     Ctx,
+    /// The guest context as a lifted function takes it (`A64CtxBiased *`, the caller's own argument), for a call of a
+    /// lifted body by its symbol: the guest state syncs as for `Ctx`. No C function that takes a `Ctx *` may get it.
+    LiftedCtx,
     /// A value of the function's (an integer or a float).
     Value(Value),
-    /// The address of a function of this C name (a `void (*)(Ctx *)`, as `A64Fn`).
+    /// The address of a lifted function of this C name (an `A64Fn`, a `void (*)(A64CtxBiased *)`: C calls it with
+    /// `a64_enter`).
     Function(String),
     /// A location the callee reads in the context (a register a hook site names for its callback): no argument of the
     /// C call. Its value is in the context there whoever wrote it, a direct caller of the function too.
     Reads(Loc),
+}
+
+impl HostArg {
+    /// Whether the callee gets the guest context by it, so that the guest state goes there before the call and comes
+    /// back after.
+    pub fn gives_state(&self) -> bool {
+        matches!(self, HostArg::Ctx | HostArg::LiftedCtx)
+    }
 }
 
 /// A BLR's usual target ([`Op::CallIndirect`]): the address its register holds when it goes there, and the function
@@ -751,8 +761,8 @@ pub enum Op {
     FCast(FCast, Type, Value),
     /// Element `.1` of the vector `.0`.
     Extract(Value, u8),
-    /// The element of the vector `.0` that the integer `.1` (below its lane count) says.
-    ExtractAt(Value, Value),
+    /// One 16-byte vector indexed by the bytes of another. Each index must be below 16.
+    ByteShuffle(Value, Value),
     /// The vector `.0` with element `.1` replaced by `.2`.
     Insert(Value, u8, Value),
     /// Elements of `a` (0 to n − 1) and `b` (n to 2n − 1) picked by the mask: a vector of the mask's length.
@@ -892,9 +902,9 @@ pub enum Op {
         /// What it writes.
         value: Value,
     },
-    /// A call of a host function by the C ABI: its value of `ret`, or none. With [`HostArg::Ctx`] among its arguments
-    /// the guest state goes to the context before it and comes back after, as across an SVC (the host may read and
-    /// write any location); without, it reads and writes no guest state.
+    /// A call of a host function by the C ABI: its value of `ret`, or none. With the context among its arguments
+    /// ([`HostArg::gives_state`]) the guest state goes to the context before it and comes back after, as across an SVC
+    /// (the host may read and write any location); without, it reads and writes no guest state.
     HostCall {
         /// What it calls.
         callee: Callee,
@@ -1019,10 +1029,11 @@ pub enum Term {
     },
 }
 
-impl Op {
-    /// The values it reads, for a pass to rewrite.
-    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
-        match self {
+// The operands and their order are the same for reading and rewriting. Match a borrowed op either way
+// so a pass need neither copy the instruction nor allocate a list for each visit.
+macro_rules! operand_fields {
+    ($op:expr, $each:ident) => {
+        match $op {
             Op::Const { .. }
             | Op::Get(_)
             | Op::Param { .. }
@@ -1033,15 +1044,16 @@ impl Op {
             | Op::SetjmpCall { .. }
             | Op::Svc { .. }
             | Op::HostLoad { .. }
-            | Op::HostAtomicLoad { .. } => Vec::new(),
-            Op::HostCall { args, .. } => args
-                .iter_mut()
-                .filter_map(|a| match a {
-                    HostArg::Value(v) => Some(v),
-                    HostArg::Ctx | HostArg::Function(_) | HostArg::Reads(_) => None,
-                })
-                .collect(),
-            Op::HostStore { value: v, .. } | Op::HostRmw { value: v, .. } => vec![v],
+            | Op::HostAtomicLoad { .. } => {}
+            Op::HostCall { args, .. } => {
+                for arg in args {
+                    match arg {
+                        HostArg::Value(v) => $each(v),
+                        HostArg::Ctx | HostArg::LiftedCtx | HostArg::Function(_) | HostArg::Reads(_) => {}
+                    }
+                }
+            }
+            Op::HostStore { value: v, .. } | Op::HostRmw { value: v, .. } => $each(v),
             Op::Set(_, v)
             | Op::Un(_, v)
             | Op::Cast(_, _, v)
@@ -1052,33 +1064,75 @@ impl Op {
             | Op::Splat(_, v)
             | Op::Reduce(_, v)
             | Op::Lookup(_, v)
-            | Op::FClass(_, v) => vec![v],
+            | Op::FClass(_, v) => $each(v),
             Op::Bin(_, a, b)
             | Op::Cmp(_, a, b)
             | Op::FBin(_, a, b)
             | Op::FCmp(_, a, b)
-            | Op::ExtractAt(a, b)
+            | Op::ByteShuffle(a, b)
             | Op::Insert(a, _, b)
-            | Op::Shuffle(a, b, _) => vec![a, b],
-            Op::Select(c, a, b) | Op::Fma(c, a, b) => vec![c, a, b],
-            Op::Load { addr, .. } | Op::Mark { addr, .. } | Op::Ldxr { addr, .. } | Op::Ldxp { addr, .. } => vec![addr],
-            Op::Store { addr, value, .. } | Op::AtomicRmw { addr, value, .. } | Op::Stxr { addr, value, .. } => {
-                vec![addr, value]
+            | Op::Shuffle(a, b, _) => {
+                $each(a);
+                $each(b);
             }
-            Op::CmpXchg { addr, expected, new } => vec![addr, expected, new],
-            Op::Stxp { addr, lo, hi, .. } => vec![addr, lo, hi],
-            Op::CallIndirect { target, .. } => vec![target],
+            Op::Select(c, a, b) | Op::Fma(c, a, b) => {
+                $each(c);
+                $each(a);
+                $each(b);
+            }
+            Op::Load { addr, .. } | Op::Mark { addr, .. } | Op::Ldxr { addr, .. } | Op::Ldxp { addr, .. } => {
+                $each(addr)
+            }
+            Op::Store { addr, value, .. } | Op::AtomicRmw { addr, value, .. } | Op::Stxr { addr, value, .. } => {
+                $each(addr);
+                $each(value);
+            }
+            Op::CmpXchg { addr, expected, new } => {
+                $each(addr);
+                $each(expected);
+                $each(new);
+            }
+            Op::Stxp { addr, lo, hi, .. } => {
+                $each(addr);
+                $each(lo);
+                $each(hi);
+            }
+            Op::CallIndirect { target, .. } => $each(target),
             Op::Checked { fast, slow, args, .. } => {
-                let mut all = vec![fast, slow];
-                all.extend(args.iter_mut());
-                all
+                $each(fast);
+                $each(slow);
+                for arg in args {
+                    $each(arg);
+                }
             }
         }
+    };
+}
+
+impl Op {
+    /// Visit each operand in order.
+    pub fn for_each_operand(&self, mut visit: impl FnMut(Value)) {
+        let mut read = |v: &Value| visit(*v);
+        operand_fields!(self, read);
+    }
+
+    /// Visit each operand in the same order, for a pass to rewrite.
+    pub fn for_each_operand_mut<'a>(&'a mut self, mut visit: impl FnMut(&'a mut Value)) {
+        operand_fields!(self, visit);
+    }
+
+    /// The values it reads, for a pass to rewrite.
+    pub fn operands_mut(&mut self) -> Vec<&mut Value> {
+        let mut out = Vec::new();
+        self.for_each_operand_mut(|v| out.push(v));
+        out
     }
 
     /// The values it reads.
     pub fn operands(&self) -> Vec<Value> {
-        self.clone().operands_mut().into_iter().map(|v| *v).collect()
+        let mut out = Vec::new();
+        self.for_each_operand(|v| out.push(v));
+        out
     }
 
     /// Whether it does nothing but make its value, so that a pass may drop it when nothing reads it: a pure op
@@ -1092,7 +1146,7 @@ impl Op {
     pub fn exposes_state(&self) -> bool {
         match self {
             Op::Call { .. } | Op::SetjmpCall { .. } | Op::CallIndirect { .. } | Op::Svc { .. } => true,
-            Op::HostCall { args, .. } => args.contains(&HostArg::Ctx),
+            Op::HostCall { args, .. } => args.iter().any(HostArg::gives_state),
             _ => false,
         }
     }
@@ -1257,6 +1311,11 @@ impl Function {
         self.blocks[b.0 as usize].guest_start = guest;
     }
 
+    /// One past the largest possible value index, including holes left by earlier passes.
+    pub fn value_bound(&self) -> usize {
+        self.insts.len()
+    }
+
     /// How many instructions its blocks hold.
     pub fn inst_count(&self) -> usize {
         self.blocks.iter().map(|b| b.insts.len()).sum()
@@ -1417,10 +1476,10 @@ impl Function {
             | Op::Splat(ty, _) => Some(*ty),
             Op::Get(loc) => Some(loc.ty()),
             Op::Bin(_, a, _) | Op::Un(_, a) | Op::FBin(_, a, _) | Op::FUn(_, a) | Op::Fma(a, ..) => of(a),
-            Op::Select(_, a, _) | Op::Insert(a, ..) => of(a),
+            Op::Select(_, a, _) | Op::Insert(a, ..) | Op::ByteShuffle(a, _) => of(a),
             Op::FCmp(_, a, _) | Op::FClass(_, a) => of(a).map(|t| t.with_elem(Type::I1)),
             Op::Checked { fast, .. } => of(fast),
-            Op::Extract(a, _) | Op::ExtractAt(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
+            Op::Extract(a, _) | Op::Reduce(_, a) => of(a).map(Type::elem),
             Op::Shuffle(a, _, mask) => {
                 of(a).and_then(|t| Some(Type::Vec(u8::try_from(mask.len()).ok()?, Elem::of(t.elem())?)))
             }
@@ -1480,7 +1539,7 @@ impl Op {
             | Op::FCmp(..)
             | Op::FCast(..)
             | Op::Extract(..)
-            | Op::ExtractAt(..)
+            | Op::ByteShuffle(..)
             | Op::Insert(..)
             | Op::Shuffle(..)
             | Op::Splat(..)
@@ -1540,7 +1599,7 @@ impl Display for Op {
             Op::FCmp(p, a, b) => write!(f, "fcmp {} {a}, {b}", format!("{p:?}").to_lowercase()),
             Op::FCast(c, ty, a) => write!(f, "f{} {a} to {ty}", format!("{c:?}").to_lowercase()),
             Op::Extract(a, i) => write!(f, "extract {a}[{i}]"),
-            Op::ExtractAt(a, i) => write!(f, "extract {a}[{i}]"),
+            Op::ByteShuffle(a, i) => write!(f, "byte_shuffle {a}, {i}"),
             Op::Insert(a, i, x) => write!(f, "insert {a}[{i}], {x}"),
             Op::Shuffle(a, b, m) => write!(f, "shuffle {a}, {b}, {m:?}"),
             Op::Splat(ty, a) => write!(f, "splat {a} to {ty}"),
@@ -1594,6 +1653,7 @@ impl Display for Op {
                     .iter()
                     .map(|a| match a {
                         HostArg::Ctx => "ctx".to_string(),
+                        HostArg::LiftedCtx => "lifted ctx".to_string(),
                         HostArg::Value(v) => v.to_string(),
                         HostArg::Function(n) => format!("@{n}"),
                         HostArg::Reads(l) => format!("reads {l}"),

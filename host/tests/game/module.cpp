@@ -16,7 +16,8 @@ TEST_CASE("each module, and game.so beside the runtime") {
     TempDir t;
     const std::pair<const char*, const char*> fakes[] = {{"good", ""}, {"abi", "-DFAKE_ABI=99"},
                                                          {"abi2", "-DFAKE_ABI=2"}, {"base", "-DFAKE_BASE=0x200000000000ULL"},
-                                                         {"incomplete", "-DFAKE_INCOMPLETE"}, {"noentry", "-DFAKE_NO_ENTRY"}};
+                                                         {"bias", "-DFAKE_CTX_BIAS=0"}, {"incomplete", "-DFAKE_INCOMPLETE"},
+                                                         {"noentry", "-DFAKE_NO_ENTRY"}};
     for (auto [n, d] : fakes)
         REQUIRE(run_command(std::string(LS_CC) + " -std=c11 -O1 -fPIC -shared -Wall -Werror -mcx16 " + d + " -I" + repo_path("builder/rt") +
                             " " + repo_path("host/tests/game/module_fake.c") + " -o " + (t / n) + ".so") == 0);
@@ -27,7 +28,7 @@ TEST_CASE("each module, and game.so beside the runtime") {
         // (abi2: a module of the ABI before the marks' summary, whose mark table ends at its marks: the summary walk would
         // read past it, so it must be refused, as any other ABI)
         {t / "abi2.so", "does not speak this runtime's module ABI"}, {t / "base.so", "another lift ABI"},
-        {t / "incomplete.so", "its table is incomplete"}, {"-", "has no game in it"}};
+        {t / "bias.so", "another lift ABI"}, {t / "incomplete.so", "its table is incomplete"}, {"-", "has no game in it"}};
     for (const auto& [m, expect] : cases) {
         CAPTURE(m);
         const SelfRun r = run_self(m + " " + expect);

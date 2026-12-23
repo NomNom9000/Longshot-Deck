@@ -35,6 +35,7 @@ pub mod toolchain;
 pub mod vk_profile;
 
 pub use options::{EarlyRenderer, GameLink, IrSource, IrText, Mode, Options, RendererReady, Settings};
+pub use plan::LTO_CACHE;
 
 use build_core::report::{Event, Reporter, UnitResult};
 use build_core::{Error, IoContext, Result};
@@ -262,6 +263,7 @@ mod prepare_tests {
             cpu: vec![],
             third_party_cpu: vec![],
             native_cpu: None,
+            native_features: vec![],
             nm: None,
         };
         let l = Layout::of(&o);
@@ -297,6 +299,7 @@ mod prepare_tests {
             cpu: vec![],
             third_party_cpu: vec![],
             native_cpu: None,
+            native_features: vec![],
             nm: None,
         };
         let p = plan::Plan { ffmpeg_linux_libs: vec!["libavcodec.a".into()], ..Default::default() };
@@ -357,6 +360,7 @@ mod prepare_tests {
             cpu: vec![],
             third_party_cpu: vec![],
             native_cpu: None,
+            native_features: vec![],
             nm: None,
         };
         let exe = d.join("driver");
@@ -1369,6 +1373,9 @@ fn links(
                 cmd.extend(tc.linker(&[format!("/implib:{}", l.out.join("longshot_tracy.lib").display())]));
             }
         }
+        if !p.split {
+            cmd.extend(p.hot_lto_link.iter().cloned());
+        }
         cmd.extend(threads.iter().cloned());
         let t = Instant::now();
         let res = link::run(&cmd, &exe, cc_id, &log)?;
@@ -1638,6 +1645,7 @@ fn link_game_module(
         format!("@{}", rsp.display()),
         "-lm".into(),
     ]);
+    cmd.extend(p.hot_lto_link.iter().cloned());
     cmd.extend(threads.iter().cloned());
     let t = Instant::now();
     let res = link::run(&cmd, so, cc_id, &log)?;

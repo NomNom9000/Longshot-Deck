@@ -51,7 +51,12 @@ static void hos_fatal(void*, const char* m) { puts(m), exit(3); }
 static int hos_self() { return 0; }
 static const char* hos_thread_name(int) { return "main"; }
 typedef struct { uint64_t x[31]; } Ctx;
-typedef void (*A64Fn)(Ctx* c);
+#define A64_NOESC
+#define A64_CTX_BIAS 128   // (builder/rt/a64.h's: a lifted function takes the context this far in)
+struct A64CtxBiased;
+typedef void (*A64Fn)(A64CtxBiased* c);
+static Ctx* a64_ctx_unbias(A64CtxBiased* c) { return (Ctx*)((uint8_t*)c - A64_CTX_BIAS); }
+static void a64_enter(A64Fn fn, Ctx* c) { fn((A64CtxBiased*)((uint8_t*)c + A64_CTX_BIAS)); }
 void hos_setjmp_return(Ctx*, uint64_t) {}
 int hos_trace;
 #include "cut/hle_macro.inc"
@@ -76,10 +81,10 @@ HLE(_ZN2nn2os11UnlockMutexEPNS0_9MutexTypeE) { c->x[0] += 2; }
 HLE(_ZN2nn5audio42SetI3dl2ReverbLateReverbDecayHighFrequencyRatioEPNS0_15I3dl2ReverbTypeEf) { c->x[0] += 4; }
 HLE(_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_9EventTypeE) { c->x[0] += 8; }
 HLE(_ZN2nn2os25InitializeMultiWaitHolderEPNS0_19MultiWaitHolderTypeEPNS0_10ThreadTypeE) { c->x[0] += 16; }
-enum { MANY = 200 };   // (host calls called once each: more rows than any fixed cap)
+enum { MANY = 1100 };   // (host calls called once each: more rows than any fixed cap, and than host_tramp has)
 
 static void call_host(Ctx* c, uint64_t addr) {   // (as lifted code: a64_lookup's direct function, else a64_call_miss)
-  if (const A64Fn direct = a64_lookup_host(addr)) direct(c);
+  if (const A64Fn direct = a64_lookup_host(addr)) a64_enter(direct, c);
   else a64_call_miss(c, addr);
 }
 
@@ -126,7 +131,7 @@ static int run_case(const char* name) {
   for (int i = 0; i < 3; i++) nvn2_dispatch(&c, "nvnQueueSubmit", k);
   for (int i = 0; i < MANY; i++) {
     char h[16];
-    snprintf(h, sizeof h, "h%03d", i);
+    snprintf(h, sizeof h, "h%04d", i);
     call_host(&c, hos_hostcall(h, submit, nullptr));
   }
   if (submits != 10 + MANY) return puts("FAIL: a host call did not run"), 1;
@@ -189,7 +194,7 @@ TEST_CASE("on: every call counted, each report the calls since the last") {
                                       {STR(OVERLOAD_A), 60}, {STR(OVERLOAD_B), 40}};
   for (int i = 0; i < MANY; i++) {
     char h[16];
-    snprintf(h, sizeof h, "h%03d", i);
+    snprintf(h, sizeof h, "h%04d", i);
     want[h] = 1;
   }
   CHECK(first.rows.size() == want.size());   // (every row printed: none merged, none capped)

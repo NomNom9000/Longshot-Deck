@@ -412,7 +412,8 @@ pub enum Wrap {
     /// The wrapper calls the body, then this code: a `return` site's hooks, after every way out of the body (a
     /// return, a tail call, an indirect jump all come back to the wrapper).
     Return(Vec<Stmt>),
-    /// The wrapper calls the host function `host(Ctx *, A64Fn body)`, which calls the body itself.
+    /// The wrapper calls the host function `host(Ctx *, A64Fn body)`, which calls the body itself (`a64_enter`, or
+    /// `host_sys::ctx::enter`: a lifted function's context pointer is not the context's start).
     Host {
         /// The host function.
         host: String,
@@ -437,7 +438,11 @@ impl Wrap {
             Wrap::Return(after) => {
                 w.f.push(
                     b,
-                    mir::Op::HostCall { callee: mir::Callee::Named(body), args: vec![mir::HostArg::Ctx], ret: None },
+                    mir::Op::HostCall {
+                        callee: mir::Callee::Named(body),
+                        args: vec![mir::HostArg::LiftedCtx],
+                        ret: None,
+                    },
                 );
                 let Ok(end) = emit(&mut w, b, after);
                 end

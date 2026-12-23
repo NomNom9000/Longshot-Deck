@@ -130,16 +130,25 @@ A64_INLINE void recomp_store64(GuestContext *c, uint64_t a, uint64_t v) { recomp
 A64_INLINE void a64_vset64(uint64_t *d, uint64_t v) { d[0] = v; d[1] = 0; }
 
 /* ---- control ------------------------------------------------------------------------------------------------- */
-typedef void (*A64Fn)(Ctx *A64_NOESC);
+/* The context as a lifted function takes it: A64_CTX_BIAS bytes past its start. A type of its own, never defined: C that
+   reads through one does not compile, and neither does a plain Ctx * given for one (plan.rs's C_WARNINGS). Host code calls a lifted
+   function through a64_enter; lifted code hands its own argument on as it is, and C it calls with a Ctx * the start */
+typedef struct A64CtxBiased A64CtxBiased;
+typedef void (*A64Fn)(A64CtxBiased *A64_NOESC);
+_Static_assert(A64_CTX_BIAS <= sizeof(GuestContext), "a biased context pointer stays in its context");
+A64_INLINE A64CtxBiased *a64_ctx_bias(Ctx *c) { return (A64CtxBiased *)((uint8_t *)c + A64_CTX_BIAS); }
+A64_INLINE Ctx *a64_ctx_unbias(A64CtxBiased *c) { return (Ctx *)((uint8_t *)c - A64_CTX_BIAS); }
+A64_INLINE void a64_enter(A64Fn fn, Ctx *c) { fn(a64_ctx_bias(c)); }
 #define TAILCALL(f) __attribute__((musttail)) return f(c)
 
 A64Fn a64_lookup(uint64_t addr);                                  /* the function at a guest address, or NULL */
 void a64_icall(Ctx *A64_NOESC c, uint64_t target);                /* a call through a register, uncached */
 void a64_ijump(Ctx *A64_NOESC c, uint64_t target);                /* a jump through a register (an indirect tail call) */
 /* BLR and BR in the lifted code: a cache of two targets per site (the guest address in the top 32 bits, the function
-   as an offset from a64_lookup in the low 32), the site's first slot tried inline, these on a miss */
-void a64_icall_site(Ctx *A64_NOESC c, uint64_t target, uint64_t *site);
-void a64_ijump_site(Ctx *A64_NOESC c, uint64_t target, uint64_t *site);
+   as an offset from a64_lookup in the low 32), the site's first slot tried inline, these on a miss (with the lifted
+   caller's own argument: biased) */
+void a64_icall_site(A64CtxBiased *A64_NOESC c, uint64_t target, uint64_t *site);
+void a64_ijump_site(A64CtxBiased *A64_NOESC c, uint64_t target, uint64_t *site);
 void a64_svc(Ctx *A64_NOESC c, uint32_t imm);                     /* SVC #imm: the OS layer's (host/hos_svc.c) */
 void a64_trap(Ctx *A64_NOESC c, uint64_t pc, uint32_t insn);      /* BRK, HLT, UDF, words that are no instruction */
 
@@ -186,9 +195,10 @@ typedef struct A64Image {
    runtime reads it once at load (host/game_module.c); nothing in it is hot. A64_MODULE_ABI changes with the table's
    layout and with anything else the runtime and the module must agree on that a64_config.h does not hold (A64Image's
    layout among it: the region table above). */
-#define A64_MODULE_ABI 6   /* (3: the marks' table holds their summary after them, A64_DIRTY_BYTES; 4: a guest call from
+#define A64_MODULE_ABI 7   /* (3: the marks' table holds their summary after them, A64_DIRTY_BYTES; 4: a guest call from
                               the host gives X19 to X28 and V8 to V15 back, hos_own, which the lifted code counts on;
-                              5: A64Image's bound_slot; 6: without it) */
+                              5: A64Image's bound_slot; 6: without it; 7: ctx_bias, and an A64Fn takes the biased
+                              context, A64CtxBiased) */
 typedef struct A64Module {
     uint32_t abi, size;                  /* A64_MODULE_ABI, sizeof(A64Module) */
     A64Fn (*lookup)(uint64_t addr);
@@ -198,7 +208,7 @@ typedef struct A64Module {
     void (*site_callee_set)(uint64_t callee);
     const A64Image *image;
     const char *const *(*locations)(const uint64_t **at);   /* gen/locations.c's names and addresses */
-    uint64_t host_base, dirty_pages;     /* (a64_config.h's, as the module was built: the runtime checks them) */
+    uint64_t host_base, dirty_pages, ctx_bias;   /* (a64_config.h's, as the module was built: the runtime checks them) */
 } A64Module;
 const A64Module *ls_game_module(uint32_t abi);
 

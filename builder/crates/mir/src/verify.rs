@@ -148,12 +148,10 @@ impl Checker<'_> {
                 }
             }
             Extract(x, lane) => lane_of(self.operand(b, pos, *x)?, *lane, v)?,
-            ExtractAt(x, i) => {
-                let t = self.operand(b, pos, *x)?;
-                let it = self.operand(b, pos, *i)?;
-                if !t.is_vector() || it.is_vector() || !it.is_int() || it == Type::I1 {
-                    return Err(format!("{v}: element {it} of {t}"));
-                }
+            ByteShuffle(x, i) => {
+                let t = Type::Vec(16, Elem::I8);
+                self.of(b, pos, *x, t, "the table")?;
+                self.of(b, pos, *i, t, "the indexes")?;
             }
             Insert(x, lane, e) => {
                 let t = self.operand(b, pos, *x)?;

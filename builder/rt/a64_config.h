@@ -10,4 +10,5 @@
 #define A64_WRITE_TRACK 1   /* (stores mark their pages: always) */
 #define A64_MARK_BITMAP 1   /* only stores whose first or last byte is on a GPU page mark */
 #define A64_POLLING 1   /* back edges poll for an interrupt */
+#define A64_CTX_BIAS 128   /* lifted functions take (uint8_t *)ctx + 128 so x[0..31] including SP fit in x86 disp8 */
 #endif

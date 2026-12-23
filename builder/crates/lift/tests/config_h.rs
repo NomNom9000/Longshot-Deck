@@ -10,5 +10,6 @@ fn stores_always_mark_their_pages_and_the_choices_are_fixed() {
     assert!(h.contains("\n#define A64_WRITE_TRACK 1 "), "{h}");
     assert!(h.contains("\n#define A64_POLLING 1 "), "{h}");
     assert!(h.contains("\n#define A64_MARK_BITMAP 1 "), "{h}");
+    assert!(h.contains("\n#define A64_CTX_BIAS 128 "), "{h}");
     assert!(!h.contains("WRITE_WATCH"), "{h}");
 }

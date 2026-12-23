@@ -17,18 +17,20 @@ int held = 1, kicked, logs, guest = 1;
 Ctx ctx;
 static Ctx seen;   /* the context as the callee was given it */
 static int callee_runs;
-static void callee(Ctx *c) {
+static void callee(A64CtxBiased *b) {
+    Ctx *const c = a64_ctx_unbias(b);
     step('F');
     callee_runs++;
     memcpy(&seen, c, sizeof seen);
     c->x[0] = 0x1234, c->x[1] = 99, c->x[19] = 7, c->x[30] = 0xdead, c->x[31] = 0x10;   /* (clobbers, as code does) */
     c->vreg[3][0] = 5, c->n = 1;
 }
-static void poll_callee(Ctx *c) { c->x[0] = 1, c->poll = 0; }   /* (its loop's poll took the request) */
-static void kicking_callee(Ctx *c) { c->x[0] = 2, __atomic_store_n(&c->poll, 1, __ATOMIC_RELAXED), kicked = 1; }
-static void float_callee(Ctx *c);
-static void own_callee(Ctx *c);
-static void vector_callee(Ctx *c) {   /* (four results in v0..v3, as a quaternion comes back) */
+static void poll_callee(A64CtxBiased *b) { Ctx *const c = a64_ctx_unbias(b); c->x[0] = 1, c->poll = 0; }   /* (its loop's poll took the request) */
+static void kicking_callee(A64CtxBiased *b) { Ctx *const c = a64_ctx_unbias(b); c->x[0] = 2, __atomic_store_n(&c->poll, 1, __ATOMIC_RELAXED), kicked = 1; }
+static void float_callee(A64CtxBiased *b);
+static void own_callee(A64CtxBiased *b);
+static void vector_callee(A64CtxBiased *b) {   /* (four results in v0..v3, as a quaternion comes back) */
+    Ctx *const c = a64_ctx_unbias(b);
     memcpy(&seen, c, sizeof seen);
     for (int i = 0; i < 4; i++) c->vreg[i][0] = 0x100 + (uint64_t)i, c->vreg[i][1] = 1;
 }
@@ -88,7 +90,8 @@ static void poll_case(void) {
     kicked = 0, ctx.poll = 0;
 }
 
-static void float_callee(Ctx *c) {   /* (a position in s0, s1, as the layout's pane position returns it) */
+static void float_callee(A64CtxBiased *b) {   /* (a position in s0, s1, as the layout's pane position returns it) */
+    Ctx *const c = a64_ctx_unbias(b);
     memcpy(&seen, c, sizeof seen);
     const float x = 1.5f, y = -2.25f;
     memcpy(&c->vreg[0][0], &x, 4), memcpy(&c->vreg[1][0], &y, 4);
@@ -143,7 +146,8 @@ static void vector_case(void) {
          "refuses 9 float arguments or none given");
 }
 
-static void own_callee(Ctx *c) {   /* (x18 to x29 and v7 to v16 written, as lifted code leaves its own in the context) */
+static void own_callee(A64CtxBiased *b) {   /* (x18 to x29 and v7 to v16 written, as lifted code leaves its own in the context) */
+    Ctx *const c = a64_ctx_unbias(b);
     for (int i = 18; i < 30; i++) c->x[i] = 7;
     for (int i = 7; i < 17; i++) c->vreg[i][0] = c->vreg[i][1] = 7;
 }

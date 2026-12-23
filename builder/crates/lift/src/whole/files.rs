@@ -97,15 +97,15 @@ fn build_ptrhash(fns: &[u32]) -> Option<(u32, u32, Vec<u8>, Vec<u32>)> {
 }
 
 /// `table.c`: every function's entry and code, ascending (a64_rt.c's `a64_lookup` searches it), a build-time
-/// PtrHash table for O(1) indirect call resolution, and each hooked address's `f_<address>`, a tail call of its host
-/// function.
+/// PtrHash table for O(1) indirect call resolution, and each hooked address's `f_<address>`, a call of its host
+/// function with the context itself.
 pub fn table_c(plan: &Plan) -> String {
     let fns: BTreeSet<u64> = plan.functions.keys().chain(plan.hooks.keys()).copied().collect();
     let fns32: Vec<u32> = fns.iter().filter_map(|&a| u32::try_from(a).ok().filter(|&x| x != 0)).collect();
     let mut s = String::with_capacity(fns.len() * 96);
     s.push_str("/* Written by longshot-builder: the function table, PtrHash index, and hooked addresses. */\n#include \"a64.h\"\n");
     for a in &fns {
-        let _ = writeln!(s, "void f_{a:08x}(Ctx *A64_NOESC);");
+        let _ = writeln!(s, "void f_{a:08x}(A64CtxBiased *A64_NOESC);");
     }
     let _ = writeln!(s, "const uint32_t a64_fn_count = {};", fns.len());
     s.push_str("const uint32_t a64_fn_addr[] = {\n");
@@ -159,7 +159,7 @@ pub fn table_c(plan: &Plan) -> String {
         let _ = writeln!(s, "void {n}(Ctx *A64_NOESC);");
     }
     for (a, n) in &plan.hooks {
-        let _ = writeln!(s, "void f_{a:08x}(Ctx *A64_NOESC c) {{ TAILCALL({n}); }}");
+        let _ = writeln!(s, "void f_{a:08x}(A64CtxBiased *A64_NOESC c) {{ {n}(a64_ctx_unbias(c)); }}");
     }
     s
 }

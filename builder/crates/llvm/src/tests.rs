@@ -3,6 +3,11 @@
 use super::*;
 use mir::{BlockId, Edge, Function};
 
+/// Where lifted code reaches the context's byte `offset` from: its pointer is [`abi::CTX_BIAS`] bytes in.
+fn disp(offset: u64) -> i64 {
+    offset as i64 - abi::CTX_BIAS as i64
+}
+
 /// A function with a loop, a call, a store, a BLR and a tail call: every path the writer has.
 fn sample() -> Function {
     let mut f = Function::new(0x8000_1000);
@@ -45,7 +50,8 @@ fn writes_the_abi_and_the_sync() {
     // (sync.rs: x1 is read in b1 alone, after the call: its field is read once, after the call, and never written.
     // x0 is read at entry, written before the call (dirty) and read again after the BLR, which the loop back to b0
     // reads it after; the tail call spills nothing, as nothing is dirty after the BLR. Z is read after the BLR alone)
-    let field = |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
+    let field =
+        |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", disp(offset))).count();
     assert_eq!(field(8), 1, "x1 read once, after the call:\n{text}");
     assert_eq!(field(0), 3, "x0 read at entry, spilled before the call, read after the BLR:\n{text}");
     assert_eq!(field(ctx::NZCV + 1), 1, "Z read after the BLR:\n{text}");
@@ -61,9 +67,416 @@ fn a_function_without_calls_reads_what_it_reads_and_writes_back_what_it_writes()
     let mut m = Module::new(Options::default());
     m.add(&f, Runs::default());
     let text = m.finish();
-    let field = |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
+    let field =
+        |offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", disp(offset))).count();
     assert_eq!((field(0), field(16)), (1, 1), "x0 read once, x2 written once:\n{text}");
     assert_eq!(text.matches("getelementptr inbounds i8, ptr %c").count(), 2, "nothing else synced:\n{text}");
+}
+
+#[test]
+fn the_profile_can_move_the_byte_test_but_never_remove_the_bit_test() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let f = sample();
+    for (hits, inline) in [(0, false), (9, false), (10, true), (12, true)] {
+        let mut counts = profile::Function { hash: 1, entries: hits, ..Default::default() };
+        counts.blocks.insert(f.entry, hits);
+        let mut m = Module::new(Options { slim: Slim::ON, ..Default::default() });
+        m.split_cold(BTreeSet::new());
+        m.share_helpers(false, 10, true);
+        m.add(&f, Runs { hash: 1, counts: Some(&counts), cold: false });
+        let ir = m.finish();
+        assert_eq!(ir.contains("call preserve_allcc void @lifter.mark.w8.check("), !inline);
+        assert_eq!(ir.contains("call preserve_allcc void @lifter.mark.w8("), inline);
+        assert_eq!(ir.contains("load atomic i8,"), inline);
+        if inline {
+            assert!(ir.contains("fence syncscope(\"singlethread\") seq_cst"));
+            assert!(ir.contains("monotonic, align 1"));
+            compiles(&ir);
+        }
+    }
+}
+
+/// The sample's counts: its first block's and its second's.
+fn sample_counts(entries: u64, second: u64) -> profile::Function {
+    let mut counts = profile::Function { hash: 1, entries, ..profile::Function::default() };
+    counts.blocks.extend([(0x8000_1000, entries), (0x8000_1004, second)].into_iter().filter(|&(_, n)| n > 0));
+    counts
+}
+
+#[test]
+fn one_unit_of_a_lift_defines_the_helpers_and_every_other_declares_those_it_calls() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let unit = |hot: bool, owner: bool| {
+        let mut m = Module::new(Options { slim: Slim::ON, ..Options::default() });
+        m.set_source_filename("lifted_80001000.ll");
+        if hot {
+            m.split_cold(BTreeSet::new());
+        }
+        m.share_helpers(owner, 10, true);
+        m
+    };
+    // (it calls none itself)
+    let owner = unit(true, true).finish();
+    assert_eq!(owner.matches("define hidden preserve_allcc void @lifter.mark").count(), 14, "{owner}");
+    assert_eq!(owner.matches("define hidden ").count(), 14 + 1 + 2, "and the poll's and the two sites':\n{owner}");
+    assert!(!owner.contains("internal"), "{owner}");
+    for used in ["a64_poll_cur()", "a64_icall_site(", "a64_ijump_site(", "a64_lookup("] {
+        let name = format!("@{used}");
+        assert!(owner.lines().any(|l| l.starts_with("declare ") && l.contains(&name)), "{used}:\n{owner}");
+    }
+    assert!(owner.contains("@a64_gpu_pages = external") && owner.contains("@a64_dirty = external"));
+    compiles(&owner);
+
+    let (ran, middle) = (sample_counts(1, 1), sample_counts(0, 5));
+    let (check, exact) = ("@lifter.mark.w8.check(", "@lifter.mark.w8(");
+    for (what, hot, runs, mark, site) in [
+        ("hot", true, Runs { counts: Some(&ran), ..Runs::default() }, check, true),
+        ("cold", false, Runs { cold: true, ..Runs::default() }, check, true),
+        ("entered in its middle", false, Runs { counts: Some(&middle), ..Runs::default() }, exact, false),
+        ("regular", false, Runs { counts: Some(&ran), ..Runs::default() }, exact, false),
+        ("no counts", false, Runs::default(), exact, false),
+    ] {
+        let mut m = unit(hot, false);
+        m.add(&sample(), runs);
+        let ir = m.finish();
+        // (with the definition's convention and attributes, and none it does not call)
+        let declared: Vec<&str> = ir.lines().filter_map(|l| l.strip_prefix("declare hidden ")).collect();
+        for d in &declared {
+            assert!(owner.contains(&format!("define hidden {d} {{\n")), "{what}: {d}\n{owner}");
+        }
+        let names = [Some(mark), Some("@lifter.poll("), site.then_some("@lifter.a64_icall_site(")];
+        for name in names.into_iter().flatten() {
+            assert_eq!(declared.iter().filter(|d| d.contains(name)).count(), 1, "{what}: {name}\n{ir}");
+            assert!(ir.lines().any(|l| l.contains("call ") && l.contains(name)), "{what}: {name}\n{ir}");
+        }
+        assert_eq!(declared.len(), names.into_iter().flatten().count(), "{what}: {declared:?}");
+        assert!(!ir.contains("define hidden") && !ir.contains("define internal"), "{what}:\n{ir}");
+        assert_eq!(ir.contains("declare void @a64_icall_site("), !site, "{what}: its own probe\n{ir}");
+        compiles(&ir);
+    }
+}
+
+#[test]
+fn a_unit_on_its_own_names_its_helpers_after_its_file() {
+    let text = |file: Option<&str>| {
+        let mut m = Module::new(Options { slim: Slim::ON, ..Options::default() });
+        if let Some(file) = file {
+            m.set_source_filename(file);
+        }
+        m.add(&sample(), Runs { cold: true, ..Runs::default() });
+        m.add(&checked_sample(0x8000_5000), Runs::default());
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let (plain, named) = (text(None), text(Some("lifted_80001000.ll")));
+    let own = |text: &str| -> Vec<String> {
+        text.lines().filter(|l| l.starts_with("define internal ")).map(String::from).collect()
+    };
+    // (the site's, the poll's, the mark's and a fast path's at least)
+    assert!(own(&named).len() >= 4 && own(&named).len() == own(&plain).len(), "{named}");
+    assert!(own(&named).iter().all(|l| l.contains(".lifted_80001000(")), "{:#?}", own(&named));
+    let bare = named.replace(".lifted_80001000(", "(");
+    assert_eq!(bare.replace("source_filename = \"lifted_80001000.ll\"\n", ""), plain);
+}
+
+#[test]
+fn the_busiest_hot_functions_are_not_made_for_size() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let f = sample();
+    let slot = format!("{} = alloca", loc_name(Loc::X(0)));
+    // (a block that ran often enough, 10 times, has the mark's byte test inline in the others too, after a fence)
+    for (speed, entries) in [(true, 1), (true, 10), (false, 1), (false, 10)] {
+        let counts = sample_counts(entries, 1);
+        let mut m = Module::new(Options { slim: Slim::ON, ..Options::default() });
+        m.split_cold(BTreeSet::new());
+        m.share_helpers(false, 10, true);
+        m.set_speed_hot(if speed { [f.entry].into() } else { [f.entry + 0x100].into() });
+        m.add(&f, Runs { hash: 1, counts: Some(&counts), cold: false });
+        let ir = m.finish();
+        let head = if speed { " #0 !prof" } else { " optsize #0 !prof" };
+        assert!(ir.contains(&format!("define void @f_80001000(ptr noalias nocapture %c){head}")), "{ir}");
+        assert_eq!(ir.contains(&slot), speed, "its argument in a register of the host's:\n{ir}");
+        // (the site: its cache read where the call is, or by the shared probe)
+        assert_eq!(ir.contains("load atomic i64, ptr @s.f_80001000.1 monotonic"), speed, "{ir}");
+        assert_eq!(ir.contains("call void @a64_icall_site(ptr %c, "), speed, "{ir}");
+        assert_eq!(ir.contains("@lifter.a64_icall_site("), !speed, "{ir}");
+        // (the mark: the page's byte tested where the store is, as in code that is not compact, or by the shared check)
+        let inline = speed || entries >= 10;
+        assert_eq!(ir.contains("load atomic i8, "), inline, "{ir}");
+        assert_eq!(ir.contains("call preserve_allcc void @lifter.mark.w8(i64 "), inline, "{ir}");
+        assert_eq!(ir.contains("@lifter.mark.w8.check("), !inline, "{ir}");
+        assert_eq!(ir.contains(" unordered, align 1"), speed, "{ir}");
+        assert_eq!(ir.contains(&format!(", {}\n", u64::MAX >> 12)), speed, "its page number needs no mask:\n{ir}");
+        assert_eq!(ir.contains("fence syncscope(\"singlethread\") seq_cst"), inline && !speed, "{ir}");
+        // (a poll's helper is every hot function's)
+        assert!(ir.contains(&format!("call {POLL_CC} void @lifter.poll(")), "{ir}");
+        compiles(&ir);
+    }
+    let counts = sample_counts(1, 1);
+    // (a piece of a split function has its entry)
+    let mut piece = sample();
+    piece.pieces = Some(mir::Pieces { base: "f_80001000".into(), index: 1 });
+    let mut m = Module::new(Options { slim: Slim::ON, ..Options::default() });
+    m.split_cold(BTreeSet::new());
+    m.set_speed_hot([f.entry].into());
+    m.add(&piece, Runs { hash: 1, counts: Some(&counts), cold: false });
+    assert!(!m.finish().contains(" optsize #0"));
+}
+
+#[test]
+fn code_that_never_ran_is_made_for_size_alone() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let small = "attributes #1 = { nounwind uwtable cold minsize optsize }";
+    let text = |f: &Function, slim: Slim, shared: bool, runs: Runs<'_>| {
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        if shared {
+            m.share_helpers(false, 10, true);
+        }
+        m.add(f, runs);
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    let f = sample();
+    let is = |text: &str, attrs: &str| text.contains(&format!("(ptr noalias nocapture %c) {attrs} "));
+    let cold = Runs { cold: true, ..Runs::default() };
+    let on = text(&f, Slim::ON, true, cold);
+    assert!(on.contains(small) && is(&on, "#1"), "{on}");
+    let off = text(&f, Slim { compact_hot: false, ..Slim::ON }, false, cold);
+    assert!(off.contains("attributes #1 = { nounwind uwtable cold }") && is(&off, "#1"), "{off}");
+    // (LLVM takes neither size attribute beside optnone, which a function that writes FPCR has)
+    let mut exact = sample();
+    exact.as_written = true;
+    let exact = text(&exact, Slim::ON, true, cold);
+    assert!(is(&exact, "#0 cold noinline optnone"), "{exact}");
+    // (its registers in the context too. One that ran, if only from its middle, is made as any other)
+    let (middle, ran) = (sample_counts(0, 5), sample_counts(1, 5));
+    let slot = format!("{} = alloca", loc_name(Loc::X(0)));
+    assert!(!on.contains(&slot), "{on}");
+    for counts in [&middle, &ran] {
+        let ir = text(&f, Slim::ON, true, Runs { counts: Some(counts), ..Runs::default() });
+        assert!(is(&ir, "#0") && ir.contains(&slot), "{ir}");
+    }
+}
+
+#[test]
+fn accesses_at_constants_from_one_address_share_its_host_address() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let k = |f: &mut Function, value: u128| f.push(b, Op::Const { ty: Type::I64, value });
+    let at = |f: &mut Function, base: Value, offset: u128| {
+        let k = k(f, offset);
+        f.push(b, Op::Bin(BinOp::Add, base, k))
+    };
+    let load = |f: &mut Function, addr: Value| f.push(b, Op::Load { ty: Type::I64, addr, order: None });
+    // (X1 twice, and a mark)
+    let x1 = f.push(b, Op::Get(Loc::X(1)));
+    let (first, second) = (at(&mut f, x1, 8), at(&mut f, x1, 16));
+    let value = load(&mut f, first);
+    f.push(b, Op::Store { addr: second, value, space: Space::Guest, order: None });
+    f.push(b, Op::Mark { addr: second, bytes: 8 });
+    // (X2 once; SP once; a loaded pointer twice, once through a move that is not written)
+    let x2 = f.push(b, Op::Get(Loc::X(2)));
+    let single = at(&mut f, x2, 24);
+    load(&mut f, single);
+    let sp = f.push(b, Op::Get(Loc::Sp));
+    let local = at(&mut f, sp, 32);
+    let pointer = load(&mut f, local);
+    let zero = k(&mut f, 0);
+    let moved = f.push(b, Op::Bin(BinOp::Or, zero, pointer));
+    load(&mut f, moved);
+    let field = at(&mut f, moved, 40);
+    load(&mut f, field);
+    // (a constant address twice, which is no value to add to; and an offset past 32 bits)
+    let page = k(&mut f, 0x84cc_e000);
+    load(&mut f, page);
+    let datum = at(&mut f, page, 48);
+    load(&mut f, datum);
+    let far = at(&mut f, x1, 1 << 40);
+    load(&mut f, far);
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+
+    let text = |compact_hot: bool, hot: bool, cold: bool| {
+        let mut m = Module::new(Options { slim: Slim { compact_hot, ..Slim::ON }, ..Options::default() });
+        if hot {
+            m.split_cold(BTreeSet::new());
+        }
+        m.add(&f, Runs { cold, ..Runs::default() });
+        let text = m.finish();
+        compiles(&text);
+        text
+    };
+    for (hot, cold) in [(true, false), (false, false), (false, true)] {
+        let ir = text(true, hot, cold);
+        for (root, offsets) in [(x1, &[8, 16][..]), (sp, &[32]), (pointer, &[0, 40])] {
+            let n = root.0;
+            let host = format!("%v{n}.host = add i64 %v{n}, {}\n", abi::MEMORY_BASE);
+            assert_eq!(ir.matches(&host).count(), 1, "%v{n}:\n{ir}");
+            for o in offsets {
+                assert!(ir.contains(&format!("getelementptr i8, ptr %v{n}.frame, i64 {o}\n")), "%v{n} + {o}:\n{ir}");
+            }
+            assert_eq!(ir.matches(&format!("ptr %v{n}.frame,")).count(), offsets.len(), "%v{n}:\n{ir}");
+        }
+        assert_eq!(ir.matches(".frame = inttoptr").count(), 3, "the others at their own address:\n{ir}");
+        for own in [format!("%v{}", single.0), format!("%v{}", far.0), 0x84cc_e000u64.to_string()] {
+            assert!(ir.contains(&format!("getelementptr i8, ptr %mem, i64 {own}\n")), "{own}:\n{ir}");
+        }
+        let marked = format!("(i64 %v{})", second.0);
+        let mark = |l: &str| l.contains("call preserve_allcc void @lifter.mark.w8") && l.ends_with(&marked);
+        assert!(ir.lines().any(mark), "the mark at the guest's address:\n{ir}");
+    }
+    assert!(!text(false, true, false).contains(".frame"));
+}
+
+#[test]
+fn compact_stack_address_keeps_the_guest_sum_for_marks() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let mut f = Function::new(0x8000_1000);
+    let b = f.start;
+    let sp = f.push(b, Op::Get(Loc::Sp));
+    let frame = f.push(b, Op::Const { ty: Type::I64, value: 64 });
+    let bottom = f.push(b, Op::Bin(BinOp::Sub, sp, frame));
+    let k = f.push(b, Op::Const { ty: Type::I64, value: 32 });
+    let addr = f.push(b, Op::Bin(BinOp::Add, bottom, k));
+    f.push(b, Op::Store { addr, value: sp, space: Space::Guest, order: None });
+    f.push(b, Op::Mark { addr, bytes: 8 });
+    f.terminate(b, Term::Return);
+    f.verify().unwrap();
+    let mut m = Module::new(Options { slim: Slim::ON, ..Options::default() });
+    m.split_cold(BTreeSet::new());
+    m.add(&f, Runs::default());
+    let ir = m.finish();
+    assert!(ir.contains(&format!("getelementptr i8, ptr %v{}.frame, i64 -32\n", sp.0)));
+    assert!(ir.contains(&format!("call preserve_allcc void @lifter.mark.w8.check(i64 %v{})", addr.0)));
+    compiles(&ir);
+}
+
+#[test]
+fn compact_hot_keeps_the_abi_and_the_unoptimized_exception() {
+    if ASM_ARCH != "x86_64" {
+        return;
+    }
+    let code = |compact_hot, split, as_written| {
+        let mut f = sample();
+        f.as_written = as_written;
+        let mut counts = profile::Function { hash: 1, entries: 1, ..profile::Function::default() };
+        counts.blocks.extend([(f.entry, 1), (f.entry + 4, 1)]);
+        let slim = Slim { compact_hot, ..Slim::ON };
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        if split {
+            m.split_cold(BTreeSet::new());
+        }
+        m.add(&f, Runs { hash: 1, counts: Some(&counts), cold: false });
+        m.finish()
+    };
+    let ir = code(true, true, false);
+    assert!(ir.contains("define void @f_80001000(ptr noalias nocapture %c) optsize #0"));
+    assert!(ir.contains("call void @lifter.a64_icall_site("));
+    assert_eq!(ir.matches("load atomic i8,").count(), 2);
+    assert!(ir.contains("call preserve_allcc void @lifter.mark.w8.check("));
+    assert!(ir.contains("musttail call preserve_allcc void @lifter.mark.w8(i64 %a)"));
+    let slot = format!("{} = alloca", loc_name(Loc::X(0)));
+    assert!(!ir.contains(&slot));
+    compiles(&ir);
+    for baseline in [code(false, true, false), code(true, false, false)] {
+        assert!(!baseline.contains(") optsize"));
+        assert!(!baseline.contains("lifter.mark.w8.check"));
+        assert!(baseline.contains("load atomic i64, ptr @s.f_"));
+        assert_eq!(baseline.matches("load atomic i8,").count(), 2);
+        assert!(baseline.contains(&slot));
+    }
+    let exact = code(true, true, true);
+    assert!(exact.contains("noinline optnone") && !exact.contains(") optsize"));
+    assert!(!exact.contains("lifter.mark.w8.check"));
+    assert!(exact.contains(&slot) && exact.contains("load atomic i64, ptr @s.f_"));
+    compiles(&exact);
+}
+
+#[test]
+fn cold_calls_share_the_probe_but_keep_their_own_caches_and_jump_hook() {
+    let code = |cold_sites, cold| {
+        let slim = Slim { cold_sites, ..Slim::default() };
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        let mut f = Function::new(0x8000_1000);
+        let b = f.start;
+        for i in [1, 2] {
+            let target = f.push(b, Op::Get(Loc::X(i)));
+            f.push(b, Op::CallIndirect { target, usual: None });
+        }
+        let target = f.push(b, Op::Get(Loc::X(3)));
+        f.terminate(b, Term::IndirectJump(target));
+        f.verify().unwrap();
+        m.add(&f, Runs { cold, ..Runs::default() });
+        m.finish()
+    };
+    let ir = code(true, true);
+    for (n, kind) in [(1, "icall"), (2, "icall"), (3, "ijump")] {
+        let cache = format!("@s.f_80001000.{n}");
+        assert!(ir.lines().any(|l| l.contains(&format!("call void @lifter.a64_{kind}_site(")) && l.contains(&cache)));
+    }
+    for kind in ["icall", "ijump"] {
+        assert_eq!(ir.matches(&format!("call void @a64_{kind}_site(ptr %c, i64 %target, ptr %site)")).count(), 1);
+    }
+    assert_eq!(ir.matches("load atomic i64, ptr %site monotonic").count(), 2);
+    compiles(&ir);
+    for inline in [code(false, true), code(true, false)] {
+        assert!(!inline.contains("@lifter.a64_"));
+        assert_eq!(inline.matches("load atomic i64, ptr @s.f_").count(), 3);
+    }
+}
+
+#[test]
+fn a_register_used_on_one_way_out_does_not_need_a_copy_after_every_call() {
+    let mut f = Function::new(0x8000_1000);
+    let more = f.add_block(0x8000_1010);
+    let read = f.add_block(0x8000_1020);
+    let done = f.add_block(0x8000_1030);
+    for (b, next) in [(f.start, more), (more, done)] {
+        f.push(b, Op::Call { target: 0x8000_2000 });
+        let cond = f.push(b, Op::Get(Loc::Flag(Flag::Z)));
+        let edge = |to| Edge::new(Dest::Block(to), false);
+        f.terminate(b, Term::Branch { cond, then: edge(read), otherwise: edge(next) });
+    }
+    for i in [0, 8, 16] {
+        let x = f.push(read, Op::Get(Loc::V(i)));
+        f.push(read, Op::Set(Loc::V(i + 1), x));
+        let x = f.push(read, Op::Get(Loc::X(i)));
+        f.push(read, Op::Set(Loc::X(i + 1), x));
+    }
+    f.terminate(read, Term::Return);
+    f.terminate(done, Term::Return);
+    f.verify().unwrap();
+    let code = |f: &Function, on, reads| {
+        let slim = Slim { sparse_registers: on, ..Slim::default() };
+        let mut m = Module::new(Options { slim, ..Options::default() });
+        let mut counts = profile::Function::default();
+        counts.blocks.extend([(f.entry, 100), (f.block(more).pc, 100 - reads), (f.block(read).pc, reads)]);
+        m.add(f, Runs { counts: Some(&counts), ..Runs::default() });
+        m.finish()
+    };
+    let sparse = code(&f, true, 1);
+    compiles(&sparse);
+    for loc in [Loc::X(0), Loc::X(8), Loc::X(16), Loc::V(0), Loc::V(8), Loc::V(16)] {
+        let slot = format!("{} = alloca", loc_name(loc));
+        assert_eq!(sparse.contains(&slot), matches!(loc, Loc::X(8 | 16) | Loc::V(8)), "{loc:?}");
+        assert!(code(&f, false, 1).contains(&slot));
+        assert!(code(&f, true, 100).contains(&slot));
+    }
 }
 
 #[test]
@@ -303,7 +716,7 @@ fn writes_vectors() {
     assert!(text.contains("<float 0x4000000000000000, float 0x4000000000000000"), "{text}");
     assert!(text.contains("@llvm.fptosi.sat.v4i32.v4f32"), "{text}");
     assert!(text.contains("@lifter.aes_sbox = private unnamed_addr constant [256 x i8] c\"\\63\\7C"), "{text}");
-    assert!(text.contains(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", ctx::VREG + 32)), "{text}");
+    assert!(text.contains(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", disp(ctx::VREG + 32))), "{text}");
 }
 
 #[test]
@@ -317,8 +730,9 @@ fn a_call_gives_back_the_callee_saved_registers() {
     let s = f.push(b, Op::Bin(BinOp::Add, x19, x0));
     f.push(b, Op::Set(Loc::X(1), s));
     f.terminate(b, Term::Return);
-    let field =
-        |text: &str, offset: u64| text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {offset}\n")).count();
+    let field = |text: &str, offset: u64| {
+        text.matches(&format!("getelementptr inbounds i8, ptr %c, i64 {}\n", disp(offset))).count()
+    };
     let mut m = Module::new(Options::default());
     m.add(&f, Runs::default());
     let text = m.finish();
@@ -652,7 +1066,8 @@ fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
     // (each of the lift's paths: without the GPU page bitmap; with it, every page a GPU page; and the smaller marks
     // (Slim), which test the first page alone)
     let (marks, off) = (Slim { marks: true, ..Slim::default() }, Slim::default());
-    for (n, (mark_bitmap, slim)) in [(false, off), (true, off), (true, marks)].into_iter().enumerate() {
+    let widths = Slim { mark_widths: true, ..marks };
+    for (n, (mark_bitmap, slim)) in [(false, off), (true, off), (true, marks), (true, widths)].into_iter().enumerate() {
         let opts = Options { polls: false, mark_bitmap, dirty_pages: 4096, slim, ..Options::default() };
         let mut m = Module::new(opts);
         for (entry, bytes) in [(0x8000_1000u64, 8u32), (0x8000_2000, 4097)] {
@@ -672,23 +1087,24 @@ fn a_mark_sets_its_pages_then_its_first_page_s_group_byte() {
 typedef struct { uint64_t x[32], pc; uint8_t nzcv[4]; int halted; uint64_t v[32][2]; uint8_t rest[864 - 784]; } Ctx;
 uint8_t a64_dirty[4096 + 16];
 uint8_t a64_gpu_pages[4096 / 8];
-void f_80001000(Ctx *);
-void f_80002000(Ctx *);
+#define IN(c) ((char *)(c) + 128)   /* (a lifted function's argument, A64_CTX_BIAS into the context) */
+void f_80001000(void *);
+void f_80002000(void *);
 static int set(void) { int n = 0; for (int i = 0; i < 4096 + 16; i++) n += a64_dirty[i] != 0; return n; }
 int main(void) {
     Ctx c;
     memset(&c, 0, sizeof c);
     memset(a64_gpu_pages, 0xff, sizeof a64_gpu_pages);   /* (with the bitmap: every page a GPU page; unread without it) */
     c.x[0] = 0x1ff010;   /* (8 bytes in page 0x1ff, group 1) */
-    f_80001000(&c);
+    f_80001000(IN(&c));
     if (!(a64_dirty[0x1ff] && a64_dirty[4096 + 1] && set() == 2)) return 1;
     memset(a64_dirty, 0, sizeof a64_dirty);
     c.x[0] = 0x1ff800;   /* (4 KB and a byte, the longest mark of two pages: page 0x1ff, group 1, and 0x200, group 2's first) */
-    f_80002000(&c);
+    f_80002000(IN(&c));
     if (!(a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[4096 + 1] && !a64_dirty[4096 + 2] && set() == 3)) return 2;
     memset(a64_dirty, 0, sizeof a64_dirty);
     c.x[0] = 0xfff010;   /* (page 0xfff, the last: group 15's byte, the summary's last) */
-    f_80001000(&c);
+    f_80001000(IN(&c));
     if (!(a64_dirty[0xfff] && a64_dirty[4096 + 15] && set() == 2)) return 3;
 #if BITMAP
     /* (the bitmap's gate: a mark of 0x1ff and 0x200 with one of them the GPU's marks both and the first page's group;
@@ -706,7 +1122,7 @@ int main(void) {
             a64_gpu_pages[0x207 >> 3] |= 0x80;   /* (page 0x207: bit 7 of 0x200's byte) */
         }
         c.x[0] = 0x1ff800;
-        f_80002000(&c);
+        f_80002000(IN(&c));
         if (only < 2 ? !(a64_dirty[0x1ff] && a64_dirty[0x200] && a64_dirty[4096 + 1] && set() == 3) : set() != 0) return 4 + only;
     }
 #endif
@@ -735,8 +1151,8 @@ int main(void) {
             Some(0),
             "the marks, then the first page's group's byte, bitmap {mark_bitmap}, {slim:?} (exit code: which case)"
         );
-        // (the order, which the bytes at the end do not show: in each function, or in the marks' one helper)
-        match text.split_once("@lifter.mark(i64 %a, i64 %last)") {
+        // (the order, which the bytes at the end do not show: in each function, or in each mark helper)
+        match text.split_once("define internal preserve_allcc void @lifter.mark") {
             Some((_, helper)) => summary_stored_last(&format!("define {helper}"), 4096),
             None => summary_stored_last(&text, 4096),
         }
@@ -850,6 +1266,88 @@ fn a_nan_constant_is_defined_with_its_payload() {
 }
 
 #[test]
+fn lifted_code_hands_its_own_pointer_to_lifted_code_and_the_context_to_c() {
+    // (one function with every call that takes the context, at the ABI's bias and with none: a lifted function, the
+    // site probes and the poll's helper get the function's own argument; the runtime and the host the context's start)
+    let mut f = Function::new(0x8000_1000);
+    let (b0, b1) = (f.start, f.add_block(0x8000_1040));
+    let at = f.push(b0, Op::Get(Loc::X(0)));
+    let sp = f.push(b0, Op::Get(Loc::Sp));
+    f.push(b0, Op::Set(Loc::X(16), sp));
+    f.push(b0, Op::Set(Loc::X(1), at));
+    let l = f.push(b0, Op::Ldxr { addr: at, bytes: 8 });
+    f.push(b0, Op::Stxr { addr: at, bytes: 8, value: l });
+    let p = f.push(b0, Op::Ldxp { addr: at, bytes: 8 });
+    let lo = f.push(b0, Op::Cast(mir::Cast::Trunc, Type::I64, p));
+    f.push(b0, Op::Stxp { addr: at, bytes: 8, lo, hi: lo });
+    f.push(b0, Op::Clrex);
+    f.push(b0, Op::Counter);
+    f.push(b0, Op::Svc { imm: 1 });
+    for (callee, args) in [
+        ("hos_test_hook", vec![HostArg::Ctx]),
+        ("hos_test_wrap", vec![HostArg::Ctx, HostArg::Function("f_180001000".into())]),
+        ("f_180001000", vec![HostArg::LiftedCtx]),
+    ] {
+        f.push(b0, Op::HostCall { callee: Callee::Named(callee.into()), args, ret: None });
+    }
+    f.push(b0, Op::Call { target: 0x8000_2000 });
+    f.push(b0, Op::SetjmpCall { target: 0x8000_2000, rets: [0x8000_1020, 0, 0, 0] });
+    f.push(b0, Op::CallIndirect { target: at, usual: None });
+    f.terminate(b0, Term::Jump(Edge::new(Dest::Block(b1), false)));
+    let z = f.push(b1, Op::Get(Loc::Flag(Flag::Z)));
+    f.terminate(
+        b1,
+        Term::Branch {
+            cond: z,
+            then: Edge::new(Dest::Tail(0x8000_3000), true),
+            otherwise: Edge::new(Dest::BadTarget(0x8000_0002), false),
+        },
+    );
+    f.verify().unwrap();
+    for bias in [abi::CTX_BIAS, 0] {
+        let mut m = Module::new(Options { ctx_bias: bias, slim: Slim::ON, ..Options::default() });
+        m.add(&f, Runs::default());
+        let text = m.finish();
+        let place =
+            |offset: u64| format!(" = getelementptr inbounds i8, ptr %c, i64 {}\n", offset as i64 - bias as i64);
+        for offset in [0, ctx::SP, 8 * 16, ctx::NZCV + 1, ctx::POLL] {
+            assert!(text.contains(&place(offset)), "the context's {offset} at {bias}:\n{text}");
+        }
+        // (the first operand of each call of `callee`)
+        let given = |callee: &str| -> Vec<&str> {
+            let call = format!(" @{callee}(ptr ");
+            let calls = text.lines().filter(|l| l.contains("call "));
+            calls.filter_map(|l| Some(l.split_once(&call)?.1.split([',', ')']).next().unwrap())).collect()
+        };
+        for callee in ["f_80002000", "f_80003000", "f_180001000", "a64_icall_site", "lifter.poll"] {
+            let given = given(callee);
+            assert!(!given.is_empty() && given.iter().all(|&p| p == "%c"), "{callee} at {bias}: {given:?}\n{text}");
+        }
+        for callee in [
+            "recomp_ldxr",
+            "recomp_stxr",
+            "recomp_ldxp",
+            "recomp_stxp",
+            "recomp_clrex",
+            "recomp_cntpct",
+            "recomp_sj_push",
+            "a64_icall",
+            "a64_svc",
+            "a64_trap",
+            "hos_test_hook",
+            "hos_test_wrap",
+        ] {
+            let [p] = given(callee)[..] else { panic!("{callee} called once at {bias}:\n{text}") };
+            let start = if bias == 0 { p == "%c" } else { text.contains(&format!("  {p}{}", place(0))) };
+            assert!(start, "{callee} at {bias} given {p}:\n{text}");
+        }
+        compiles(&text);
+    }
+    // (a call by the body's symbol gives it the state as one of a C function with the context does)
+    assert!(HostArg::LiftedCtx.gives_state() && !HostArg::Function("f".into()).gives_state());
+}
+
+#[test]
 fn the_abi_is_the_runtime_s_a64_config_h() {
     // (builder/rt/a64_config.h, which the runtime is built with: the IR's fixed choices are its values)
     let h = include_str!("../../../rt/a64_config.h");
@@ -864,11 +1362,14 @@ fn the_abi_is_the_runtime_s_a64_config_h() {
     assert_eq!(define("A64_HOST_BASE"), abi::MEMORY_BASE);
     assert_eq!(define("A64_DIRTY_PAGES"), abi::DIRTY_PAGES);
     assert_eq!(define("A64_DIRTY_SUM_SHIFT"), u64::from(abi::DIRTY_SUM_SHIFT));
+    assert_eq!(define("A64_CTX_BIAS"), abi::CTX_BIAS);
     assert_eq!(define("A64_MARK_BITMAP") == 1, abi::MARK_BITMAP);
     assert_eq!(define("A64_POLLING") == 1, abi::POLLS);
     assert!(Options::default().abi_differs().is_empty());
     let o = Options { polls: false, dirty_pages: 4096, ..Options::default() };
     assert_eq!(o.abi_differs(), ["polls", "the page marks' size"]);
+    let o = Options { ctx_bias: 0, ..Options::default() };
+    assert_eq!(o.abi_differs(), ["the context pointer's bias"]);
     let o = Options { callee_saved: false, count_checks: true, ..Options::default() };
     assert!(o.abi_differs().is_empty(), "the sync and the counters are no part of the ABI");
 }
@@ -1048,17 +1549,17 @@ fn each_ordered_op_is_written_with_its_ordering() {
     let (a, x, y) = (n(at), n(v), n(w));
     for bytes in [1, 2, 4, 8] {
         let l = f.push(b, Op::Ldxr { addr: at, bytes });
-        wants.push((format!("{} = call i64 @recomp_ldxr(ptr %c, i64 {a}, i32 {bytes})", n(l)), After::Nothing));
+        wants.push((format!("{} = call i64 @recomp_ldxr(ptr %_, i64 {a}, i32 {bytes})", n(l)), After::Nothing));
         let s = f.push(b, Op::Stxr { addr: at, bytes, value: v });
-        let shape = format!("{} = call i32 @recomp_stxr(ptr %c, i64 {a}, i32 {bytes}, i64 {x})", n(s));
+        let shape = format!("{} = call i32 @recomp_stxr(ptr %_, i64 {a}, i32 {bytes}, i64 {x})", n(s));
         wants.push((shape, After::Nothing));
     }
     for bytes in [4, 8] {
         f.push(b, Op::Ldxp { addr: at, bytes });
-        let shape = format!("call void @recomp_ldxp(ptr %c, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)");
+        let shape = format!("call void @recomp_ldxp(ptr %_, i64 {a}, i32 {bytes}, ptr %x.lo, ptr %x.hi)");
         wants.push((shape, After::Halves));
         let s = f.push(b, Op::Stxp { addr: at, bytes, lo: v, hi: w });
-        let shape = format!("{} = call i32 @recomp_stxp(ptr %c, i64 {a}, i32 {bytes}, i64 {x}, i64 {y})", n(s));
+        let shape = format!("{} = call i32 @recomp_stxp(ptr %_, i64 {a}, i32 {bytes}, i64 {x}, i64 {y})", n(s));
         wants.push((shape, After::Nothing));
     }
     // (last: a mark may branch, on the GPU's pages)
@@ -1102,7 +1603,11 @@ fn each_ordered_op_is_written_with_its_ordering() {
     assert_eq!(named.len(), wanted, "{:#?}\n{text}", named.iter().map(|&i| lines[i]).collect::<Vec<_>>());
     for (&i, (shape, after)) in named.iter().zip(&wants) {
         let names = shaped(lines[i], shape).unwrap_or_else(|| panic!("{:?} is not {shape:?}:\n{text}", lines[i]));
-        if shape.contains("ptr %_") {
+        if shape.contains("@recomp_") {
+            // (the monitor is in the context itself, not where the function's own pointer is)
+            let start = format!("{} = getelementptr inbounds i8, ptr %c, i64 -128", names[0]);
+            assert!(lines[..i].contains(&start.as_str()), "{:?}: not the context:\n{text}", lines[i]);
+        } else if shape.contains("ptr %_") {
             assert!(guest.contains(names.last().unwrap()), "{:?}: not a guest pointer:\n{text}", lines[i]);
         }
         match after {
@@ -1345,7 +1850,7 @@ fn each_ordered_op_is_written_with_its_ordering() {
         // (its address: a GEP of the window at the access's own, or the monitor's argument)
         let own = match lines[at].split_once("ptr %") {
             _ if k == 9 => true,
-            _ if (5..9).contains(&k) => lines[at].contains(&format!("(ptr %c, i64 {a}, ")),
+            _ if (5..9).contains(&k) => lines[at].contains(&format!(", i64 {a}, ")),
             Some((_, p)) => {
                 let p = format!("%{}", &p[..p.find([' ', ',']).unwrap_or(p.len())]);
                 lines.contains(&format!("{p} = getelementptr i8, ptr %mem, i64 {a}").as_str())
@@ -1471,12 +1976,12 @@ fn a_location_written_on_one_way_into_a_join_is_stored_on_that_way_and_not_loade
         compiles(&text);
         text
     };
-    let x9 = |text: &str| text.matches("getelementptr inbounds i8, ptr %c, i64 72\n").count();
+    let x9 = |text: &str| text.matches("getelementptr inbounds i8, ptr %c, i64 -56\n").count();
     assert_eq!(x9(&text(false)), 2, "loaded after the first call, stored before the second");
     let slim = text(true);
     assert_eq!(x9(&slim), 1, "stored alone:\n{slim}");
     let way = slim.split("\nb1:").nth(1).unwrap().split("\nb2:").next().unwrap();
-    assert!(way.contains("ptr %c, i64 72\n"), "on its way: {way}");
+    assert!(way.contains("ptr %c, i64 -56\n"), "on its way: {way}");
 }
 
 #[test]
@@ -1524,12 +2029,12 @@ fn a_function_that_never_ran_has_its_registers_in_the_context_alone() {
     let cold = text(Slim::ON, true);
     assert!(!cold.contains("%r.x0") && !cold.contains("%r.x1 "), "no slot:\n{cold}");
     // (read once in each function, written once in each: no copies beside)
-    assert_eq!(count(&cold, "getelementptr inbounds i8, ptr %c, i64 0\n"), 4, "{cold}");
+    assert_eq!(count(&cold, "getelementptr inbounds i8, ptr %c, i64 -128\n"), 4, "{cold}");
     // (a callee leaves anything in the context's X19; a flag is a byte there)
     assert!(cold.contains("%r.x19 = alloca i64") && cold.contains(" = alloca i1"), "{cold}");
     let (functions, _) = cold.split_once("define internal").unwrap();
     assert!(!functions.contains("ptr @a64_gpu_pages"), "the mark's test is the helper's:\n{cold}");
-    assert_eq!(count(functions, "call preserve_allcc void @lifter.mark("), 1, "{cold}");
+    assert_eq!(count(functions, "call preserve_allcc void @lifter.mark.w8("), 1, "{cold}");
 }
 
 #[test]
@@ -1632,13 +2137,18 @@ fn the_smaller_marks_ask_for_the_first_page_alone_and_only_when_asked() {
     assert_eq!(before.matches("@a64_gpu_pages, i64").count(), 1, "one page's byte:\n{on}");
     // (inline, the byte's test alone; the helper tests the page's own bit)
     assert!(before.contains(" = icmp ne i8 ") && !before.contains(" = and i8 "), "the byte, not its bit:\n{on}");
-    let mark = on.split_once("@lifter.mark(i64 %a, i64 %last)").unwrap().1;
+    let mark = on.split_once("@lifter.mark.w8(i64 %a)").unwrap().1;
+    assert!(mark.contains("%e = add i64 %a, 7\n"), "{on}");
+    let generic = text(Slim { mark_widths: false, ..Slim::ON });
+    assert!(generic.contains("@lifter.mark(i64 %a, i64 %last)") && !generic.contains("@lifter.mark.w"));
     assert!(mark.contains("%s3 = and i8 %s, 7\n") && mark.contains("br i1 %on, label %yes, label %no"), "{on}");
     assert!(!before.contains("ptr @a64_dirty, i64"), "no mark inline:\n{on}");
-    assert_eq!(before.matches("call preserve_allcc void @lifter.mark(i64 ").count(), 1, "{on}");
+    assert_eq!(before.matches("call preserve_allcc void @lifter.mark.w8(i64 ").count(), 1, "{on}");
     assert_eq!(helpers.matches("ptr @a64_dirty, i64").count(), 3, "two pages and the group:\n{on}");
     // (no helper that calls or computes keeps whole vectors: LLVM clears the upper halves it gave back)
     assert_eq!(on.matches("preserve_allcc void @lifter.mark").count(), 2, "its call and its definition:\n{on}");
+    assert!(before.contains(&format!("call {POLL_CC} void @lifter.poll(ptr %c)")));
+    assert!(helpers.contains(&format!("%p = getelementptr inbounds i8, ptr %c, i64 {}\n", disp(ctx::POLL))));
     let polls = on.matches(&format!("{POLL_CC} void @lifter.poll")).count();
     assert!(
         polls >= 2 && polls == on.matches("void @lifter.poll").count(),
@@ -1692,7 +2202,7 @@ define <4 x i64> @across(ptr %p, i64 %a, i64 %b, i64 %c, i64 %d, <4 x i64> %x, <
   %k10 = call i64 asm sideeffect "", "=r,0"(i64 %e10)
   %lo = shufflevector <4 x i64> %x1, <4 x i64> poison, <2 x i32> <i32 0, i32 1>
   %w = call <2 x i64> asm sideeffect "", "=x,0"(<2 x i64> %lo)
-  call preserve_allcc void @lifter.mark(i64 %a, i64 7)
+  call preserve_allcc void @lifter.mark.w8(i64 %a)
   call coldcc void @lifter.poll(ptr %p)
   %wide = shufflevector <2 x i64> %w, <2 x i64> zeroinitializer, <4 x i32> <i32 0, i32 1, i32 2, i32 3>
   %s1 = add i64 %k1, %k2
@@ -1730,23 +2240,24 @@ void a64_poll_cur(void) {
                      "ymm11", "ymm12", "ymm13", "ymm14", "ymm15", "rax", "rcx", "rdx", "rsi", "rdi", "r8", "r9",
                      "r10", "r11");
 }
-void plain_poll(int *p) { *p = 0; a64_poll_cur(); }
+typedef struct { uint8_t pad[POLL_OFFSET]; int flag; } State;
+void plain_poll(State *p) { p->flag = 0; a64_poll_cur(); }
 void a64_icall_site(void *c, uint64_t t, uint64_t *s) { (void)c; (void)t; (void)s; }
 void f_80002000(void *c) { (void)c; }
 void f_80003000(void *c) { (void)c; }
 void *a64_lookup(uint64_t a) { (void)a; return 0; }
-v4 across(int *p, uint64_t a, uint64_t b, uint64_t c, uint64_t d, v4 x, v4 y);
+v4 across(State *p, uint64_t a, uint64_t b, uint64_t c, uint64_t d, v4 x, v4 y);
 int main(void) {
-    int flag = 1;
+    State context = {.pad = {7}, .flag = 1};
     a64_gpu_pages[0] = 1 << 5; /* (0x5008's page the GPU's: the mark marks) */
     const v4 x = {1, 2, 3, 4}, y = {50, 60, 70, 80};
-    const v4 r = across(&flag, 0x5008, 7, 9, 32, x, y);
+    const v4 r = across(&context, 0x5008, 7, 9, 32, x, y);
     const uint64_t a = 0x5008, b = 7, c = 9, d = 32;
     const uint64_t s = (a + b) + (c ^ d) + a * 3 + b * 5 + c * 7 + d * 11 + (a ^ d) + (b ^ c) + (a + c) + (b + d);
     const v4 want = (x + y) + (x ^ y) + (v4){51, 62, 0, (long long)s};
     for (int i = 0; i < 4; i++)
         if (r[i] != want[i]) return 1 + i;
-    return flag != 0 || polls != 1 || !a64_dirty[5] || !a64_dirty[4096] ? 9 : 0;
+    return context.pad[0] != 7 || context.flag != 0 || polls != 1 || !a64_dirty[5] || !a64_dirty[4096] ? 9 : 0;
 }
 "#;
     let run = |text: &str, name: &str| {
@@ -1756,6 +2267,7 @@ int main(void) {
         std::fs::write(dir.join("h.c"), harness).unwrap();
         let built = std::process::Command::new(clang)
             .args(["-O2", "-march=x86-64-v3", "-Wno-override-module"])
+            .arg(format!("-DPOLL_OFFSET={}", disp(ctx::POLL))) // (the helper's, from the biased pointer)
             .arg(dir.join("h.c"))
             .arg(dir.join("f.ll"))
             .arg("-o")
@@ -2151,7 +2663,8 @@ fn a_function_of_several_codes_reads_what_any_of_them_does() {
     let reads = Loc::X(1).bit() | Loc::X(3).bit() | Loc::X(10).bit();
     assert_eq!((both[&F].reads, both[&MAIN].reads), (reads, reads));
     assert_eq!(both[&LEAF].returns, sync::returned() | Loc::X(10).bit(), "the version reads x10 after it");
-    let call = Op::HostCall { callee: mir::Callee::Named("body".into()), args: vec![mir::HostArg::Ctx], ret: None };
+    let args = vec![mir::HostArg::LiftedCtx];
+    let call = Op::HostCall { callee: mir::Callee::Named("body".into()), args, ret: None };
     let wrapped = sums(of(&body).or(of(&straight(F, &[], &[], Some(call), &[], None))));
     assert_eq!(wrapped[&MAIN].reads, sync::passed());
     assert_eq!(wrapped[&MAIN].returns, sync::returned(), "nothing its caller may not pass it");

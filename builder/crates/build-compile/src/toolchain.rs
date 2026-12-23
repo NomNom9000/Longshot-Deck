@@ -68,6 +68,9 @@ pub struct Toolchain {
     pub third_party_cpu: Vec<String>,
     /// What `-march=native` is on this PC (`<cpu>_<tune>_<features' hash>`), when the game is built for it.
     pub native_cpu: Option<String>,
+    /// That CPU's features as clang names them (`+avx2`, `-avx512f`), for a link that generates code: clang's driver
+    /// hands lld a CPU's name alone, which turns on what this PC (or its OS) has switched off.
+    pub native_features: Vec<String>,
     /// `llvm-nm` (or `nm`), for the renderer's symbol check.
     pub nm: Option<PathBuf>,
 }
@@ -358,7 +361,8 @@ impl Toolchain {
         } else {
             vec![]
         };
-        let (cpu, third_party_cpu, native_cpu) = cpu_flags(&cc, &target, s, build, log)?;
+        let (cpu, third_party_cpu, native) = cpu_flags(&cc, &target, s, build, log)?;
+        let (native_cpu, native_features) = native.map(|c| (c.name, c.features)).unzip();
         let nm = which("llvm-nm").or_else(|| which("nm"));
         Ok(Toolchain {
             windows: s.windows,
@@ -374,6 +378,7 @@ impl Toolchain {
             cpu,
             third_party_cpu,
             native_cpu,
+            native_features: native_features.unwrap_or_default(),
             nm,
         })
     }
@@ -447,12 +452,13 @@ fn place_lld_link(lld: &Path, dir: &Path) -> Result<()> {
 /// CPU, both are built for the level `/proc/cpuinfo` shows (x86-64-v2 or x86-64), never an unnamed native. `RX_MARCH`
 /// chooses instead (a developer's own level, not checked). No contraction: a C expression is rounded as written (the
 /// exact bodies and FPX1's proofs assume it).
-type CpuFlags = (Vec<String>, Vec<String>, Option<String>);
+type CpuFlags = (Vec<String>, Vec<String>, Option<Cpu>);
 
-/// What clang says this CPU is: its name ([`native_name`]) and the features of [`V3`] it lacks.
+/// What clang says this CPU is: its name ([`native_name`]), its features and those of [`V3`] it lacks.
 #[derive(Clone, Debug)]
 struct Cpu {
     name: String,
+    features: Vec<String>,
     missing: Vec<&'static str>,
 }
 
@@ -495,6 +501,7 @@ fn cpu_flags(cc: &Path, target: &[String], s: &Settings, build: Build, log: &dyn
         probe(cc, &f).map(|(c, t, feats)| Cpu {
             name: native_name(&c, &t, &feats),
             missing: missing_v3(false, |w| feats.iter().any(|f| f == &format!("+{w}"))),
+            features: feats,
         })
     };
     choose(s.march.as_deref(), build, probed, missing_v3_of_cpuinfo, log)
@@ -555,7 +562,7 @@ fn choose(
         ));
         cpu.clone()
     };
-    Ok((cpu, third, probed.map(|c| c.name)))
+    Ok((cpu, third, probed))
 }
 
 #[cfg(test)]
@@ -564,7 +571,11 @@ mod tests {
 
     /// A probed CPU lacking `missing` (players' names), for [`choose`].
     fn cpu(missing: &[&'static str]) -> Option<Cpu> {
-        Some(Cpu { name: "ivybridge_ivybridge_0123456789".into(), missing: missing.to_vec() })
+        Some(Cpu {
+            name: "ivybridge_ivybridge_0123456789".into(),
+            features: vec!["-avx2".into()],
+            missing: missing.to_vec(),
+        })
     }
 
     fn choose_for(build: Build, probed: Option<Cpu>, cpuinfo: &[&'static str]) -> Result<CpuFlags> {
@@ -603,7 +614,11 @@ mod tests {
             assert!(game.iter().any(|g| g == f) && third.iter().any(|t| t == f), "{f}: {game:?} {third:?}");
         }
         assert!(!third.iter().any(|f| f == "-march=x86-64-v3"), "the prebuilt set would be taken: {third:?}");
-        assert_eq!(name.as_deref(), Some("ivybridge_ivybridge_0123456789"));
+        let native = name.unwrap();
+        assert_eq!(
+            (native.name.as_str(), &native.features[..]),
+            ("ivybridge_ivybridge_0123456789", &["-avx2".to_string()][..])
+        );
         // (clang could not name it: the level cpuinfo shows, never an unnamed native)
         let (game, third, _) = choose_for(Build::Source, None, &["AVX2"]).unwrap();
         assert_eq!((game[0].as_str(), third[0].as_str()), ("-march=x86-64-v2", "-march=x86-64-v2"));
