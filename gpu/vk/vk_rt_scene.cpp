@@ -98,6 +98,7 @@
 #include "vk_shader.h"
 #include "vk_temporal.h"   // (longshot, #1449: temporal_capture_program, the motion capture's programs kept at their translation)
 #include "vk_texture.h"
+#include "gpu_clock.h"
 
 #include "shaders/rt_scene_debug_comp_spv.h"
 #include "shaders/rt_scene_debug_full_comp_spv.h"
@@ -153,8 +154,14 @@ std::atomic<uint64_t> sent_at_present[64];   // (the timeline value sent when ea
 /// RX_VK_RT over the Graphics tab's Ray tracing rows (the game's settings rt_*, as the game holds them now: the rows change while
 /// the game runs). Before the game's first snapshot: 0. And 0, whatever either says, on a device without ray tracing
 /// (scene_supported): no part of it does anything there
+inline bool deck_ultra_wanted() {
+    return dev.policy.deck_ultra ||
+           (dev.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU &&
+            gpu_clock::deck_apu(dev.props.deviceName));
+}
 int live_mode() {
     if (!scene_supported()) return 0;
+    if (deck_ultra_wanted()) return 0;
     static const int env = getenv("RX_VK_RT") ? atoi(getenv("RX_VK_RT")) : -1;
     int m = env;
     if (env < 0) {
@@ -2835,6 +2842,10 @@ void scene_device_extensions(std::vector<const char*>& want, const std::vector<V
         }
     // (asked whenever the device has them and RX_VK_RT does not say 0: the rows change while the game runs, and the extensions
     // are chosen once, with the device)
+    if (deck_ultra_wanted()) {
+        logf("vk: rt: disabled for Steam Deck Ultra Performance");
+        return;
+    }
     if (const char* e = getenv("RX_VK_RT"); e && atoi(e) == 0) return;
     const char* const names[3] = {VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME, VK_KHR_RAY_QUERY_EXTENSION_NAME,
                                   VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME};

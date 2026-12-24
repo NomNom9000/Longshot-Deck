@@ -62,6 +62,7 @@ struct Choice {
 constexpr int GAME = static_cast<int>(mkwvk::upscaler_spec::Upscaler::Game);
 constexpr int DLSS = static_cast<int>(mkwvk::upscaler_spec::Upscaler::Dlss);
 constexpr int FSR4 = static_cast<int>(mkwvk::upscaler_spec::Upscaler::Fsr4);
+constexpr int SGSR2 = static_cast<int>(mkwvk::upscaler_spec::Upscaler::Sgsr2);
 constexpr int OFF = static_cast<int>(mkwvk::upscaler_spec::Upscaler::Off);
 // (RES_FULL is the Render resolution's 100%: canonical twelfths 4..=12)
 enum { RES_FULL = 12, RES_QUALITY = 8, RES_BALANCED = 7, RES_PERFORMANCE = 6, RES_ULTRA_PERFORMANCE = 4 };
@@ -148,10 +149,11 @@ inline Choice choose(const Hardware& h) {
     // its model or its reported name: another handheld keeps Minimum's own, which has not been measured here)
     if (h.deck != gpu_clock::kNotDeck) {
         c.deck = h.deck;
-        c.resolution = RES_FULL;   // (the menu's 100%: twelfth 12, which its own arm below pins)
+        c.upscaler = SGSR2;
+        c.resolution = RES_PERFORMANCE;   // (50%: canonical twelfth 6 for the Steam Deck Ultra Performance profile)
         add(c, h.deck == gpu_clock::kDeckOled
-                   ? "Steam Deck OLED: 100% of its Output resolution, its panel's 1280x800 at its own screen"
-                   : "Steam Deck LCD: 100% of its Output resolution, its panel's 1280x800 at its own screen");
+                   ? "Steam Deck OLED: SGSR2 at 50% of its Output resolution"
+                   : "Steam Deck LCD: SGSR2 at 50% of its Output resolution");
     }
     return c;
 }

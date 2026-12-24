@@ -38,6 +38,7 @@
 #include "fallback_size_policy.h"
 #include "gpu_arch.h"
 #include "gpu_clock.h"
+#include "deck_ultra.h"
 #include "intel_compiles.h"
 #include "mesh_mode.h"
 #include "mirror_budget.h"
@@ -760,6 +761,9 @@ struct DevicePolicy {
     bool fsr4_compact_builds = false;
     // Auto uses Balanced on the Deck's APU on Linux. Keep the policy flag's existing name.
     bool gpu_clock_adapt = false;
+    // The Steam Deck Ultra Performance profile: fixed 50% render scale, SGSR2, and
+    // the renderer-side reductions below. Pure hardware policy, no guest C changes.
+    bool deck_ultra = false;
     // The Steam Deck and the handhelds Steam runs as one (auto_profile's hw.handheld): a CPU read of GPU results whose writer
     // is the newest submission handed out is read without its wait, a frame late (readback_late.h `newest`), on top of the
     // culling camera block every PC reads late: on a Steam Deck OLED 24.3 -> 30.1 fps on a heavy view, 21.9 -> 26.4 in the
@@ -1008,6 +1012,7 @@ inline DevicePolicy device_policy(const DeviceFacts& f) {
     p.fsr4_postpass_wave64 = amd_win_llpc;
     p.fsr4_compact_builds = amd_prop_compiler || amd_win_llpc;
     p.gpu_clock_adapt = !f.windows && f.amd() && f.deck_apu();
+    p.deck_ultra = f.integrated() && f.radv() && f.rdna2() && f.deck_apu();
     p.readback_late_newest = f.handheld();
     p.acquire_ahead = true;   // (every driver; not under frame generation or FIFO: vk_replay.cpp acquire_ahead_wanted)
     p.present_gate = !f.windows && f.driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
@@ -1321,6 +1326,7 @@ template <class Line> void device_policy_log(const DevicePolicy& p, const Device
         l.flag("fsr4_postpass_wave64", p.fsr4_postpass_wave64);
         l.flag("fsr4_compact_builds", p.fsr4_compact_builds);
         l.flag("gpu_clock_adapt", p.gpu_clock_adapt);
+        l.flag("deck_ultra", p.deck_ultra);
         l.flag("readback_late_newest", p.readback_late_newest);
         l.flag("acquire_ahead", p.acquire_ahead, p.set(Sw::acquire_ahead));
         l.flag("present_gate", p.present_gate, p.set(Sw::present_gate));

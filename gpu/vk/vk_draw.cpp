@@ -5828,7 +5828,10 @@ VkSampler sampler_make(int id, bool compare, bool one_level) {
         }
     }
     ci.addressModeU = wrap(p.ws), ci.addressModeV = wrap(p.wt), ci.addressModeW = wrap(p.wr);
-    ci.mipLodBias = std::clamp(p.lod_bias + up_bias, -dev.props.limits.maxSamplerLodBias, dev.props.limits.maxSamplerLodBias);
+    const float lod_bias = dev.policy.deck_ultra && p.lod_bias < 0.0f
+                               ? 1.75f
+                               : p.lod_bias + up_bias;
+    ci.mipLodBias = std::clamp(lod_bias, -dev.props.limits.maxSamplerLodBias, dev.props.limits.maxSamplerLodBias);
     float aniso = p.aniso;
     {   // (what the game asks for is told once for each anisotropy, filter, LOD bias and one level or not, 16 at most: not known
         // otherwise. one_level is in the key: a sampler kind first bound with an image of one level would else tell 0 for all)
