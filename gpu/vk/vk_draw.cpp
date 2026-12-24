@@ -15771,12 +15771,11 @@ bool fallback_overlap_able() {
     }();
     return able;
 }
-/// The draws a batch takes as the switch asks: 16 on Steam Deck, 8 elsewhere when every mesh draw takes the fallback,
-/// else 0 (HOS_AB may change it)
+/// The draws a batch takes as the switch asks: 8 where every mesh draw takes the fallback, else 0 (HOS_AB may change it)
 int fallback_overlap_asked() {
     static const int asked = std::clamp(
         env_int("RX_VK_FALLBACK_OVERLAP",
-                !dev.mesh_shader && dev.mesh_fallback ? (dev.policy.deck_ultra ? 16 : 8) : 0),
+                !dev.mesh_shader && dev.mesh_fallback ? 8 : 0),
         0, 16);
     return asked;
 }
