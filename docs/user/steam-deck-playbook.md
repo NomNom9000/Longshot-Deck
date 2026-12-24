@@ -107,24 +107,13 @@ knows a clock the player set is the player's, not its own to override.
 
 ## The game already knows it's on a Deck
 
-On a Deck the game sets itself up: the **Auto (this PC)** quality preset, when it chooses (a new install, a profile back at
-its first-start state, or the preset picked again), picks Minimum's memory trimming and the game's own upscaler, and sets the **Render
-resolution** to 100% instead of Minimum's 50%, which on a Deck is 640x400 and is what Deck players report as blurry. That
-50% is the preset's floor, not a guess about your Deck: on an integrated GPU or an old card a frame usually pays for its
-pixels, half of each side is a quarter of them, and Auto starts low on a PC it has never seen and raises the row once it has
-measured the machine in play. Neither half of that reasoning fits a Deck, which has one known graphics chip, one fixed
-1280x800 panel and 16 GB of memory, so the row starts at the panel instead and the raising is not needed. At
-the Deck's own screen the Output resolution is the panel, so that 100% is 1280x800 on the LCD and the OLED alike. Started
-docked, the Output resolution starts at the smaller of the display's size and the game's docked start size of 2560x1440: dock
-to a 1080p TV and it starts at 1920x1080, and an Output resolution you saved there stays, including back at the Deck's own
-screen. 100% is a share of whatever that size turns out to be: this row is never a cap on the display you chose, which makes
-a big TV the place where this row is worth setting by hand. That row **holds**, because the preset's in-play
-stepping of the Render resolution does not run on a Deck (from the size Auto gave it there is one way for it to go, and
-that way is back to the blur). Measured on an LCD Deck in Kokiri Forest's turn and move cell, the scene that runs worst on
-that Deck, 100% costs about 18% of the frame rate against 50% (44 fps against 35, clocks pinned, no frame over 60 ms in
-either arm), so a player who wants the frames more than the sharpness can set the row by hand; the game then leaves it
-where they put it. The Output resolution starts at your own screen's size, 1280x800 on a Deck at its screen; the
-frame-rate cap is its own row, 60 by default.
+On a Deck the game sets itself up: the **Auto (this PC)** quality preset chooses Minimum's memory trimming, Snapdragon
+GSR 2, and a fixed **Render resolution** of 50%. This profile targets 60 FPS on the Deck's RDNA2 APU and disables
+ray-traced lighting parts, aggressive mip sampling, and fixed Maximum GPU clock control on the Deck only. At the Deck's
+own screen 50% renders 640x400 and GSR 2 presents it to 1280x800. Started docked, the 50% share is of the docked Output
+resolution. The player can move the resolution row by hand, in which case the game leaves the choice where they put it.
+The Output resolution starts at the display's own size, 1280x800 on a Deck at its panel; the frame-rate cap is 60 by
+default.
 
 **Graphics → Global → GPU performance** is for the Steam Deck (LCD and OLED) only; other systems lock the row and
 their clocks stay with the driver. It applies after a restart. On SteamOS, leave your own manual clock in place
