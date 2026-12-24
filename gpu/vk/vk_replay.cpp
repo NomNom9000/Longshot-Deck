@@ -50,6 +50,7 @@
 #endif
 #include "vk_antilag.h"
 #include "vk_draw.h"
+#include "lost_advice.h"   // (what a lost GPU's FATAL line tells the player to do)
 #include "mesh_conv.h"   // (RX_VK_MESH_CONV=2: the indirect mesh draws after a barrier of the game's, scanned there)
 #include "vk_dump.h"
 #include "shot_publish.h"
@@ -6875,11 +6876,12 @@ uint64_t vk_retirement_value() {
     // (the presents on a queue of their own: once an RTX 4090 on NVIDIA's 621.14 had a black screen with them, Hookshot issue
     // 1161: the way back named where a player reads it. A local array: device_lost can run on several threads at once, and
     // replay_fatal uses the text before it ends the process)
-    char lost[400];
-    std::snprintf(lost, sizeof lost, "%s%s",
+    char lost[512];
+    std::snprintf(lost, sizeof lost, "%s%s%s",
                   why ? why
                       : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
-                        "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)",
+                        "to it runs any more",
+                  lost_advice::text(lost_advice::kHere),
                   !dev.present_queue_supported ? ""
                   : dev.present_family == dev.queue_family
                       ? ". The presents were on a queue of their own, the present gate's: RX_VK_PRESENT_GATE=0 turns it off; please "
@@ -6926,7 +6928,7 @@ void gpu_hang_watch_start() {
             if (limit && still >= limit) {
                 static char why[256];
                 std::snprintf(why, sizeof why, "the GPU hung: no submission finished in %d s, and the driver never reported the "
-                              "device lost (on Linux, dmesg or journalctl -k around this time names the fault, an Xid on NVIDIA)", still);
+                              "device lost", still);
                 logf("vk: GPU hang: the timeline at %llu, %llu sent", (unsigned long long)done, (unsigned long long)sent);
                 device_lost(why);
             }

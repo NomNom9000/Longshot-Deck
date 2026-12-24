@@ -14,6 +14,23 @@ parts = [
   { block = "static void wait_rec_seq(uint64_t seq, uint64_t timeout_ns, int* ok) {" },
 ]
 
+[hang_reason]
+source = "gpu/vk/vk_replay.cpp"
+between = ["                static char why[256];", "                logf(\"vk: GPU hang: the timeline at"]
+
+[lost_line]
+source = "gpu/vk/vk_replay.cpp"
+between = ["    char lost[", "    replay_fatal(lost);"]
+replace = [["lost_advice::kHere", "os"]]
+
+[[lost_line.mutant]]
+name = "the line without what helps"
+replace = [["lost_advice::text(os)", "\"\""]]
+
+[[lost_line.mutant]]
+name = "a line too short for its longest reason"
+replace = [["char lost[512]", "char lost[320]"]]
+
 [rnh_head]
 source = "gpu/vk/vk_main.cpp"
 between = [

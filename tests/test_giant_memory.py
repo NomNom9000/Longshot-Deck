@@ -220,6 +220,7 @@ FIXTURE_LOST = r"""
 #include <mutex>
 #include <string>
 #include <thread>
+#include "lost_advice.h"
 #include "system_memory.h"
 static std::chrono::steady_clock::time_point t0;
 static std::string said;

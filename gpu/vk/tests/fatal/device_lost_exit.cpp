@@ -21,9 +21,7 @@ void device_fault_report() { /* stub: vk_draw.cpp checkpoints_report calls this 
 [[noreturn]] void device_lost(const char* why = nullptr) {
     static int once_flag = 0;
     if (!once_flag) { checkpoints_report(); once_flag = 1; }
-    replay_fatal(why ? why
-                     : "the GPU device was lost (VK_ERROR_DEVICE_LOST): the driver stopped or reset the GPU, and nothing sent "
-                       "to it runs any more (on Linux, dmesg or journalctl -k around this time names the reset)");
+    replay_fatal(why ? why : "the GPU device was lost");   // (the real line: lost_advice.cpp)
 }
 static int run_case(const char*) {
     device_lost();
