@@ -32,7 +32,9 @@ thread_local! {
     /// The PlayerStatus screen owns its item text calculations on this thread.
     static PLAYER_STATUS: Cell<bool> = const { Cell::new(false) };
     /// Placement overrides for the duration of a screen's update.
-    static SCOPE: Cell<Scope> = const { Cell::new(Scope { map: MapMode::Unscoped, minimap: IDENTITY, pause_fit: None }) };
+    static SCOPE: Cell<Scope> = const {
+        Cell::new(Scope { map: MapMode::Unscoped, minimap: IDENTITY, pause_fit: None, captured: false })
+    };
     /// The map screens this thread updated last, and the map each drew (`refresh_map_mode`'s ring).
     static SEEN: Cell<([(u64, MapMode); 4], usize)> = const { Cell::new(([(0, MapMode::Unscoped); 4], 0)) };
 }
@@ -165,7 +167,7 @@ pub fn hud_update_begin(screen: u64) -> HudUpdate {
     let previous = scope();
     refresh_map_mode(screen, mode);
     let minimap = if mini && packed != DEFAULT_PLACEMENT { placed } else { IDENTITY };
-    SCOPE.with(|c| c.set(Scope { map: mode, minimap, pause_fit: None }));
+    SCOPE.with(|c| c.set(Scope { map: mode, minimap, pause_fit: None, captured: false }));
     u.previous = Some(previous);
     if mini && (hidden || by_a_mod) {
         u.collapsed = collapse_projection(screen).map(|saved| (screen, saved));
@@ -186,8 +188,6 @@ pub fn hud_update_end(u: HudUpdate) {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
-
     use game_core::layout::pause as lp;
     use game_core::locations::{Location, fake as locations};
     use game_core::lock;
@@ -196,9 +196,7 @@ mod tests {
 
     use super::*;
     use crate::layout;
-
-    /// Held by the tests that read or set whether the mod runs: the switch is the process's.
-    static MOD_SWITCH: Mutex<()> = Mutex::new(());
+    use crate::state::MOD_SWITCH;
 
     const MAP: u64 = 0x9100_0000;
     /// UIMapMenuScreen's vtable, as the location `minimap.class` names it in these tests.
@@ -521,7 +519,7 @@ mod tests {
         let u = hud_update_begin(0x9000_0000);
         assert!(u.collapsed.is_none() && u.previous.is_none());
         hud_update_end(u);
-        assert_eq!(scope(), Scope { map: MapMode::Unscoped, minimap: IDENTITY, pause_fit: None });
+        assert_eq!(scope(), Scope { map: MapMode::Unscoped, minimap: IDENTITY, pause_fit: None, captured: false });
         assert!(!toggle_hud(), "no toggle while off");
     }
 

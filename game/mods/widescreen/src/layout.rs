@@ -123,6 +123,8 @@ pub const PANE_TEXT: u32 = 2;
 pub const DIRTY_RECT: u32 = 4;
 /// `ui.paneParent` (after `ldr w8, [x0, #0x30]`): the parent pane (x0).
 pub const PARENT_REG: usize = 0;
+/// `ui.paneNoParent` (after `ldp q0, q1, [sp, #0x40]`): the capture pane the pane is in (x0; no pane when it is in none).
+pub const CAPTURE_REG: usize = 0;
 /// `ui.panePlaced` (after `stur d3, [x19, #0x4c]`): the pane whose translation was just stored (x19).
 pub const PLACED_REG: usize = 19;
 /// `ui.paneSize` (after `ldp s0, s1, [x0, #0x58]`, f_8154ac30): the pane (x0), its drawn width in s0 and height in

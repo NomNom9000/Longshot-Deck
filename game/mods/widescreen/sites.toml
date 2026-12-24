@@ -194,12 +194,12 @@ builds.e0f3ccfa = { fn = "f_8154a730", offset = 0x0 }
 [[site]]
 name = "ui.paneNoParent"
 engine = "hos_site_ui_pane_no_parent"
-doc = "A pane's transform is being made with no parent (ldp q0, q1, [sp, #0x40], where every such path joins)"
+doc = "A pane's transform is being made with no parent (ldp q0, q1, [sp, #0x40], where every such path joins; x0 the capture pane it is in, when it is in one)"
 at = "after"
 shape = "event"
 thread = "worker"
 hot = true
-args = []
+args = ["x0:u64:capture"]
 signature_offset = 0x2f8
 signature = "ad4207e0 ad430fe2"   # (ldp q0, q1, [sp, #0x40]; ldp q2, q3, [sp, #0x60])
 builds.e0f3ccfa = { fn = "f_8154caa0", offset = 0x2f8 }

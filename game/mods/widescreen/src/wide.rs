@@ -392,6 +392,14 @@ pub fn site_parent(g: &GuestCtx<'_>) -> Pane {
     Pane(g.x(layout::PARENT_REG))
 }
 
+/// `ui.paneNoParent`: whether the pane has no parent because it is in a capture (x0, else null or -1): the game makes
+/// it in the space of the capture's own texture then, not on the canvas.
+#[must_use]
+pub fn site_captured(g: &GuestCtx<'_>) -> bool {
+    let capture = g.x(layout::CAPTURE_REG);
+    capture.is_multiple_of(8) && Pane(capture).kind() == Some(PaneKind::Capture)
+}
+
 /// `ui.panePlaced`: the pane whose translation was just stored (x19).
 #[must_use]
 pub fn site_placed(g: &GuestCtx<'_>) -> Pane {

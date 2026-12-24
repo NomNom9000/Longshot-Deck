@@ -135,7 +135,7 @@ impl PaneMem for GameMem {
     }
 }
 
-/// Placement specific to the screen being updated on this thread ([`crate::screen`]).
+/// Placement specific to the screen being updated on this thread ([`crate::screen`]), and to where the pane is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Scope {
     /// The map that draws (Unscoped outside the map screen's update).
@@ -144,6 +144,8 @@ pub struct Scope {
     pub minimap: HudTransform,
     /// Width fit for this pause screen's projection, which can outlive a change of HUD layout.
     pub pause_fit: Option<f32>,
+    /// The pane is one of a capture's own: with no parent, but drawn into the capture's texture and not on the canvas.
+    pub captured: bool,
 }
 
 impl Scope {
@@ -366,6 +368,7 @@ impl Ui {
         let fit = scope.pause_fit.unwrap_or(shape.fit);
         if parent == 0
             && (!n.class.hud || map_page)
+            && !scope.captured
             && !fitted_inside
             && !n.class.unfitted
             && !whole
@@ -373,7 +376,9 @@ impl Ui {
             && fit != 1.0
         {
             // (a menu's root on a narrower screen: smaller to fit its width, about the canvas's middle; what is in it
-            // is made from it)
+            // is made from it. Not what a capture holds: it is drawn into the capture's texture at the game's size, and
+            // the picture showing that, made from the root, is fitted. Fitted too, it was drawn smaller twice, a save
+            // card's plate, hearts and Autosave tag inside its frame, #4078)
             mem.scale_transform(pane, 9, fit);
             mem.set_x(pane, mem.x(pane) * fit);
             mem.set_y(pane, mem.y(pane) * fit);

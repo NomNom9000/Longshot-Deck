@@ -35,6 +35,9 @@ static QY: AtomicU32 = AtomicU32::new(0);
 static TOLD_SIDE: AtomicI32 = AtomicI32::new(0);
 /// The mod runs.
 pub(crate) static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Held by the tests that read or set whether the mod runs: the switch is the process's.
+#[cfg(test)]
+pub(crate) static MOD_SWITCH: Mutex<()> = Mutex::new(());
 /// The shape changed at a present: the main thread's next frame marks the noted layouts' panes ([`remake_changed`]).
 static REMAKE: AtomicBool = AtomicBool::new(false);
 /// The HUD layout row.

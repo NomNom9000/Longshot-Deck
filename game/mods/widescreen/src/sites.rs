@@ -14,7 +14,7 @@ use crate::layout as at;
 use crate::wide;
 use game_sites::{SiteCx, SiteFn};
 
-use crate::panes::{GameMem, PaneMem};
+use crate::panes::{GameMem, PaneMem, Scope};
 use crate::state::{PANES_PLANNED, RUNNING, forced, ui_scales, with_ui};
 use crate::{bg, picture, screen, title};
 
@@ -22,6 +22,8 @@ thread_local! {
     /// The parent the pane whose transform this thread is making multiplies by (0: none), from `ui.paneParent` or
     /// `ui.paneNoParent` to `ui.panePlaced` in the same function.
     static PARENT: Cell<u64> = const { Cell::new(0) };
+    /// Whether that pane has no parent because it is in a capture ([`wide::site_captured`]).
+    static CAPTURED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// `wide.outSize`, `wide.outSizeOther`: the picture's size.
@@ -117,9 +119,10 @@ fn pane_dirty(cx: &mut SiteCx<'_, '_>) -> i32 {
     cx.next()
 }
 
-/// `ui.paneNoParent`: the transform being made has no parent.
+/// `ui.paneNoParent`: the transform being made has no parent, or is made in a capture's own space.
 pub(crate) fn pane_no_parent(cx: &mut SiteCx<'_, '_>) -> i32 {
     PARENT.with(|p| p.set(0));
+    CAPTURED.with(|c| c.set(wide::site_captured(cx.guest())));
     cx.next()
 }
 
@@ -152,8 +155,9 @@ fn fit_guide(pane: wide::Pane, half: f32) {
 pub(crate) fn pane_placed(cx: &mut SiteCx<'_, '_>) -> i32 {
     let pane = wide::site_placed(cx.guest()).0;
     let parent = PARENT.with(|p| p.replace(0));
+    let captured = CAPTURED.with(|c| c.replace(false));
     let extra = if RUNNING.load(Ordering::Acquire) {
-        let scope = screen::scope();
+        let scope = Scope { captured, ..screen::scope() };
         if let Some(half) = scope.pause_half_height() {
             fit_guide(wide::Pane(pane), half);
         }
@@ -293,6 +297,80 @@ mod tests {
             assert!((top + 960.0 * 0.84375).abs() < 0.001);
             assert!((top - h + 1080.0 * 0.84375).abs() < 0.001);
         }
+        fake::reset();
+    }
+
+    #[test]
+    fn below_16_9_what_a_menu_draws_into_a_capture_is_drawn_at_the_games_size() {
+        // (a save card on the Load screen: its plate is drawn into a capture's texture, and a picture in the card shows
+        // that. The game makes the plate with no parent, in the capture's own space. Taken for a layout's root there, it
+        // was drawn smaller to fit, and smaller again with the picture, inside its frame, Longshot #4078)
+        use crate::state::MOD_SWITCH;
+        use crate::ui::{TickIn, Ui};
+        use game_sites::{Handler, SiteId};
+        use host_sys::fake;
+
+        const LAYOUT: u64 = 0x9000_0000;
+        const ROOT: u64 = LAYOUT + 0x600;
+        const CARD: u64 = ROOT + at::PANE_SIZE;
+        const CAPTURE: u64 = CARD + at::PANE_SIZE;
+        const PLATE: u64 = CAPTURE + at::PANE_SIZE;
+        let run = |site: &str, register: usize, value: u64| {
+            let handler = crate::hooks::ENGINE_CALLBACKS.iter().find(|&&(name, _)| name == site).unwrap().1;
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[register] = value;
+            Handler::Fn(handler).run_for_test(SiteId::by_name(site).unwrap(), &mut raw);
+        };
+        let _switch = game_core::lock(&MOD_SWITCH);
+        fake::reset();
+        fake::map(LAYOUT, 0x1000);
+        let (res, name) = (LAYOUT + 0x200, LAYOUT + 0x300);
+        assert!(at::LAYOUT_RES.write(LAYOUT, res) && at::LAYOUT_PANES.write(LAYOUT, ROOT));
+        assert!(at::LAYOUT_COUNT.write(LAYOUT, 4) && at::RES_NAME.write(res, name));
+        fake::write(name, b"SaveLoad_00\0");
+        for (pane, kind) in [(ROOT, 0), (CARD, 0), (CAPTURE, crate::ui::TYPE_CAPTURE), (PLATE, 1)] {
+            assert!(at::PANE_LAYOUT.write(pane, LAYOUT) && at::PANE_FLAGS.write(pane, kind << at::PANE_TYPE_SHIFT));
+        }
+        // (a pane as the game has just made it, at the game's size 100 across, then the sites: its fit)
+        let made = |pane: u64, site: &str, x0: u64| {
+            assert!(at::PANE_XX.write(pane, 1.0) && at::PANE_YY.write(pane, 1.0) && at::PANE_X.write(pane, 100.0));
+            run(site, 0, x0);
+            run("ui.panePlaced", at::PLACED_REG, pane);
+            let pane = wide::Pane(pane);
+            (pane.xx().unwrap(), pane.yy().unwrap(), pane.x().unwrap())
+        };
+        for ratio in [16.0 / 10.0, 4.0 / 3.0] {
+            let fit = with_ui(|ui| {
+                *ui = Ui::new();
+                let shape = TickIn {
+                    ratio,
+                    hud_layout: 0,
+                    menus_extended: false,
+                    keep_mask: 0,
+                    keep_forced: false,
+                    placements: [crate::hud::DEFAULT_PLACEMENT; 3],
+                    hud_area: picture::HudArea::WHOLE,
+                };
+                ui.tick(&shape, &GameMem);
+                ui.shape().fit
+            });
+            assert!(fit < 1.0);
+            RUNNING.store(true, Ordering::Release);
+            PANES_PLANNED.store(true, Ordering::Release);
+            // (the root: null, or the -1 the game's look for a parent answers)
+            let roots = [0, 0xffff_ffff].map(|none| made(ROOT, "ui.paneNoParent", none));
+            let card = made(CARD, "ui.paneParent", ROOT);
+            let plate = made(PLATE, "ui.paneNoParent", CAPTURE);
+            let root_after = made(ROOT, "ui.paneNoParent", 0);
+            RUNNING.store(false, Ordering::Release);
+            PANES_PLANNED.store(false, Ordering::Release);
+            for root in [roots[0], roots[1], root_after] {
+                assert_eq!(root, (fit, fit, 100.0 * fit), "{ratio}: the menu's root, drawn smaller to fit");
+            }
+            assert_eq!(card, (1.0, 1.0, 100.0), "{ratio}: a pane in it is made from it: not fitted by itself");
+            assert_eq!(plate, (1.0, 1.0, 100.0), "{ratio}: what the capture holds, at the game's size and place");
+        }
+        with_ui(|ui| *ui = Ui::new());
         fake::reset();
     }
 

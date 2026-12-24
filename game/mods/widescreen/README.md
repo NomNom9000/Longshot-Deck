@@ -33,6 +33,11 @@ A picture of another shape always shows the whole 16:9 frame: a wider one more a
 more above and below. The mod gives the cameras the picture's ratio at its sites and tells the core's lens that ratio
 (`game_core::camera::lens::set_picture`), which opens the angle on a narrower picture. The rule is Metal Goose Solid's.
 
+On a narrower picture the menus are drawn smaller to fit its width: each layout's root is, and what is in it is made
+from it. What a menu draws into a capture (a texture a picture beside it shows, as a save card's plate) has no parent but
+is no root: it stays at the game's size in the texture, and only the picture is fitted (`src/panes.rs`'s
+`Scope::captured`). The Game Over screen is not fitted at all (`src/names.rs`'s `UNFITTED_LAYOUTS`).
+
 A picture stops at 5:4 and needs a shape wider than square. With the VR Headset row on as the run starts, it may be
 narrower, to 3:4: an eye is about square (`game/crates/wide-size`'s `Ratio::clamp_for` and `Ratio::shaped_for`, which
 the host's C takes too). Every shape from 5:4 up is the same either way.
