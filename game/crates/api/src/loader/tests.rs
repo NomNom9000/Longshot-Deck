@@ -4003,6 +4003,49 @@ fn a_file_a_mod_above_makes_from_another_is_read_and_listed() {
     }
 }
 
+/// Files made one from another, up to the most the merge follows and one past it: the view makes those the merge makes,
+/// in whatever order they are read or listed. (The view kept the files made last, and made the one past the end from the
+/// one before it once that had been read.)
+#[test]
+fn a_chain_of_new_files_ends_where_the_merges_does_whatever_was_read_before() {
+    use crate::services::served::Served as _;
+    let most = content::patch::FROM_MAX;
+    let link = |n: usize| if n == 0 { ACTOR_INFO.to_owned() } else { format!("RSDB/New/Link{n:02}.rstbl.byml.zs") };
+    let disk = Arc::new(MemDisk::new());
+    files_mod(&disk, "a");
+    for n in 1..=most + 1 {
+        let target = format!("\"target\": \"{}\", \"from\": \"{}\"", link(n), link(n - 1));
+        let size = i64::try_from(n).unwrap();
+        let text = size_patch("Enemy_Octorok", size).replace(&format!("\"target\": \"{ACTOR_INFO}\""), &target);
+        disk.put(format!("/p/mods/a/patches/{n:02}.json"), text);
+    }
+    disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/a\",\"on\":true}]}");
+    let rom = boots_game(&disk);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let sources = l.layer_sources();
+    let (last, past) = (link(most), link(most + 1));
+    let merged = served(&layers, &disk, &last).expect("the merge makes the last");
+    assert!(served(&layers, &disk, &past).is_none(), "and not the one past it");
+    for order in [[&last, &past], [&past, &last]] {
+        for listed_first in [false, true] {
+            let view = super::view::StageView::new(rom.stage(), Arc::clone(&disk) as Arc<dyn Disk>, &sources);
+            let list = || view.folder("RSDB/New").map_or(0, |l| l.len());
+            if listed_first {
+                assert_eq!(list(), most);
+            }
+            for rel in order {
+                let want = (*rel == last).then_some(&merged);
+                assert_eq!(view.file(rel).as_deref(), want, "{rel}, read in the order {order:?}");
+                assert_eq!(view.exists(rel), want.is_some(), "{rel}");
+            }
+            assert_eq!(list(), most, "the folder lists what the merge makes");
+        }
+    }
+}
+
 /// A kept plan is not taken on another game build, though every file it read keeps its size: a game update reads
 /// otherwise with no game file read.
 #[test]

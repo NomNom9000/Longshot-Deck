@@ -183,7 +183,9 @@ The mod as the game would take it, without running it:
   it (a file under `node_modules`, which a package leaves out, as a warning); in an
   [event flow patch](files.md#event-flows), a warning for an op that names an id only a later op gives (the ops apply in
   order, so the game leaves it out unless the flow has an event of that name). What needs the game's own file (its
-  keys, a flow's events) the game checks as it applies the patch;
+  keys, a flow's events) the game checks as it applies the patch. A patch the content module makes by a call
+  ([`patch`](content.md#typed-patches)) is not checked here, as nothing of the mod runs: [`test`](#test) and the game
+  check it at the call;
 - that it holds no [`data`](#data) output;
 - with `--types`: the API's types written (as `types` writes them) and TypeScript 7's `tsgo --noEmit -p <folder>` run,
   the mod's own (`node_modules/.bin`) else the PATH's. Without tsgo it says so and exits 77.

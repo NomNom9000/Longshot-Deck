@@ -346,7 +346,9 @@ the list were on.
   hold them all), and a table is indexed once and kept for the module's run. A copy that cannot be read serves nothing,
   as in the merge (`patch_file`: its patches are not applied, the layers serve the copy). Not in the view: `romfs_ext/`
   (IPS patches and stubs), and member files, archives several mods ship whole, what a whole pack changes in other packs
-  and new packs, which change archives the sync reads do not read. `Banc/`'s folders and `RSDB/`'s tables are the game's
+  and new packs, which change archives the sync reads do not read; and the event rows' completion (`content::evrows`,
+  the merge's last step: the flows a talk can reach, added to its `SubFlowList`), so `rowSync` of `GameAnalyzedEventInfo`
+  gives the list as the mods above wrote it. `Banc/`'s folders and `RSDB/`'s tables are the game's
   and those the layers above add, found by `served::banc_folders` and `served::table_files` over the reader's
   `Served::folder`, as the game's reader finds them over the served layers (a new table a mod adds is read by both). A
   file is there where the merge serves one: a whole copy, the game's own file (an asset patch alone makes none, and

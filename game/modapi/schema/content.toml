@@ -464,7 +464,7 @@ export type ContentAlias = {
 /** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch.
  *  `from`: the file the target is made from, as the mods' patches leave it, when neither the game nor a mod has the
  *  target (a new file, the game's left as it is): an event flow of the mod's own, made from one of the game's (not with
- *  `texts`). */
+ *  `texts`). For it, require `content.patch.from` in the manifest. */
 export type ContentPatch = { readonly target: string; readonly from?: string; readonly description?: string } & (
   | { readonly ops: readonly ContentPatchKeyOp[] }
   | { readonly rows: readonly ContentPatchRowOp[]; readonly column?: string }
@@ -545,7 +545,9 @@ export type ContentPatchFlagOp = {
   readonly saved?: true;
 };
 /** An event flow's new event, or new values for an event's params (docs/modding/files.md#event-flows): `id` the mod's
- *  own name for a new event; events named as the flow names them ("Event171") or by an earlier op's id. */
+ *  own name for a new event; events named as the flow names them ("Event171") or by an earlier op's id. For `switch`,
+ *  `subflow`, `entry` or `actor`, or a content flag's id in an `action`'s or a `params` op's values, require
+ *  `content.patch.flowCalls` in the manifest. */
 export type ContentPatchFlowOp =
   /** An action of an actor, its params, then `next` (none: its branch ends there). An actor the flow lacks is added to
    *  it: `create: false` leaves it out while it is not in the scene, where the game would make it. `instance` names one
@@ -561,7 +563,7 @@ export type ContentPatchFlowOp =
    *  The game's flag by its name, or a content flag by its id (`":Sung"`, `"owner/name:Sung"`). */
   | { readonly op: "branch"; readonly id: string; readonly before: string; readonly flag: string; readonly then: string }
   /** New values for params `event` has (an action's, a switch's query's, a subflow's), each by its name and of the
-   *  param's own type; its other params kept. */
+   *  param's own type; its other params kept. A flag's name or a content flag's id, as in an action's. */
   | { readonly op: "params"; readonly event: string; readonly set: { readonly [name: string]: boolean | number | string } }
   /** A query's answer choosing the next event: the query of an actor the flow has, its params, and the event each
    *  answer goes to (`cases`, answer 0 first, 2 to 8): the game's two-way question is a switch on `GameSystemActor`'s
@@ -892,7 +894,7 @@ returns = { type = "string", doc = "The placement's id, `0x` and 16 hex digits."
 
 [[function]]
 name = "patch"
-features = ["content.patch.flowActor"]
+features = ["content.patch.flowActor", "content.patch.flowCalls", "content.patch.from"]
 since = "0.1"
 permission = "content.patch"
 contexts = ["content"]

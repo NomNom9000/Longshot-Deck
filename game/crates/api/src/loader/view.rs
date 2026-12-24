@@ -362,6 +362,17 @@ impl StageView {
         patches.iter().filter(|p| p.get().makes).find_map(|p| p.get().patch()?.from.clone())
     }
 
+    /// Whether `rel` would be made through more new files, one from another, than the merge follows
+    /// ([`content::patch::FROM_MAX`]; files that name each other too): it makes no such file.
+    fn too_deep(&self, rel: &str) -> bool {
+        let mut at = rel.to_owned();
+        for _ in 0..=content::patch::FROM_MAX {
+            let Some(from) = self.source_of(&at) else { return false };
+            at = from;
+        }
+        true
+    }
+
     /// Whether the patches above make a new file at `rel` (one that is made, not only asked for).
     fn makes(&self, rel: &str) -> bool {
         self.source_of(rel).is_some() && self.made(rel).is_some()
@@ -470,11 +481,6 @@ impl StageView {
 
     /// `rel` as this view serves it, decompressed: made, or one of the [`RECENT`] made last.
     fn made(&self, rel: &str) -> Option<Rc<Vec<u8>>> {
-        self.made_of(rel, content::patch::FROM_MAX)
-    }
-
-    /// [`StageView::made`], through at most `left` new files made one from another.
-    fn made_of(&self, rel: &str, left: usize) -> Option<Rc<Vec<u8>>> {
         let key = content::layers::key(rel);
         {
             let mut recent = self.recent.borrow_mut();
@@ -508,11 +514,12 @@ impl StageView {
             from = t.layer();
             break;
         }
-        // (a new file: made of the file a patch names, as this view serves it)
+        // (a new file: made of the file a patch names, as this view serves it. How far it is from a file that is there
+        // is asked first: a file of the chain kept from an earlier read must not make it one the merge refuses)
         let source = if from == 0 { self.source_of(rel) } else { None };
         let base = match &source {
-            Some(_) if left == 0 => None,
-            Some(source) => self.made_of(source, left - 1).map(Rc::unwrap_or_clone),
+            Some(_) if self.too_deep(rel) => None,
+            Some(source) => self.made(source).map(Rc::unwrap_or_clone),
             None if from == 0 => self.rom.game(rel),
             None => base,
         };
@@ -530,10 +537,6 @@ impl StageView {
             // (a new file none of whose changes applies is not made)
             made.or_else(|| source.is_none().then_some(base)).map(Rc::new)
         });
-        if made.is_none() && left < content::patch::FROM_MAX {
-            // (not made this far down a chain: it may be when it is asked for itself)
-            return None;
-        }
         let mut recent = self.recent.borrow_mut();
         if recent.len() >= RECENT {
             recent.pop_front();

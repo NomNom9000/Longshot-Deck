@@ -11013,6 +11013,8 @@ A field's feature is the path of the function returning its record (or a list of
 | `content.particleLimit` | function |
 | `content.patch` | function |
 | `content.patch.flowActor` | option |
+| `content.patch.flowCalls` | option |
+| `content.patch.from` | option |
 | `content.path` | function |
 | `content.patrol` | function |
 | `content.place` | function |

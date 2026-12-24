@@ -1001,7 +1001,8 @@ patch({ target: "Life/LifeParameters/Enemy_Octorok.game__life__LifeParameters.bg
 
 Any [patch file](files.md#typed-patches-changing-keys-not-whole-files) a mod's `patches/` folder can hold, as a call: keys of a parameter file
 (`ops`), rows of a table (`rows`), placements of a map (`placements`), its rails (`rails`), texts of a message file
-(`texts`, with `file`; `create` for a file the archive lacks), new flags (`flags`). The content stage writes it as such a file of your mod, so
+(`texts`, with `file`; `create` for a file the archive lacks), new flags (`flags`), events of an event flow (`flow`);
+and `from`, to make a new file of another. The content stage writes it as such a file of your mod, so
 it applies, conflicts and is logged exactly as the file would be. It needs the permission **`content.patch`** (low: "Can
 change the game's data in checked ways"); a content module that only calls `patch` or `particleLimit` needs no `content.add`. A patch the file's rules refuse (no `target`, an op that is not one, two kinds
 of ops) is refused here with the same reason, and your mod's content is not added; an op that does not apply to the

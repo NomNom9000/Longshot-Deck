@@ -1845,12 +1845,12 @@ impl Step<'_, '_, '_> {
         // (a BYML file's own document before the patches: its conflicts read with it, two adds at one path going into a
         //  list, or one of them into a map)
         let mut before: Option<Document> = None;
+        let names = self.names;
+        let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
         let (made, failures) = if fit.is_empty() {
             (None, Vec::new())
         } else if flow {
             // (each mod's new events named after it)
-            let names = self.names;
-            let mod_id = |layer: i32| usize::try_from(layer).map(names).unwrap_or_default();
             let out = crate::evfl::apply(base, &fit, &mod_id);
             (out.flow, out.failures)
         } else if links {
@@ -1917,7 +1917,7 @@ impl Step<'_, '_, '_> {
             );
             self.say(&line);
         }
-        for c in crate::patch::conflicts_in(&checked, before.as_ref()) {
+        for c in crate::patch::conflicts_in(&checked, before.as_ref(), &mod_id) {
             let (lose, win) = (parts.patches[reads[c.loser].file].layer, parts.patches[reads[c.winner].file].layer);
             let (a, b) = ((self.names)(lose), (self.names)(win));
             let words =
@@ -2094,11 +2094,36 @@ impl Step<'_, '_, '_> {
                     "{target} is not made: the files it is made from (\"from\") name each other, or are more than {}",
                     crate::patch::FROM_MAX
                 ));
-            } else if let Some(from) = from.filter(|f| self.is_file(f)) {
-                self.patch_file(&target, &from, &group, parts);
+            } else if let Some(from) = from.as_deref().filter(|f| self.is_file(f)) {
+                self.other_sources(&target, &group, parts, true);
+                self.patch_file(&target, from, &group, parts);
             } else {
                 self.patch_member(&target, &group, parts);
             }
+        }
+    }
+
+    /// Told: the patches of a new target that name another file to make it from than the first of them, whose file it is
+    /// made from. Their ops still apply, to a file they were not written for. With `found` false the first one's file
+    /// is missing, so nothing is made: told why the other's is not taken in its place.
+    fn other_sources(&mut self, target: &str, group: &[&Read], parts: &Parts, found: bool) {
+        let mut froms = group.iter().filter_map(|r| Some((&parts.patches[r.file], r.patch.from.as_deref()?)));
+        let Some((first, used)) = froms.next() else { return };
+        for (p, from) in froms.filter(|(_, f)| layers::key(f) != layers::key(used)) {
+            let a = format!("{}'s {}", (self.names)(first.layer), first.name);
+            let b = format!("{}'s {}", (self.names)(p.layer), p.name);
+            let line = if found {
+                format!(
+                    "{target} is made from {used}, as {a} says, not from {from}, as {b} does: that one's changes are \
+                     applied to {used} too"
+                )
+            } else {
+                format!(
+                    "{target} is not made from {from} either, as {b} says: {a} comes first, and the file it names \
+                     ({used}) is missing"
+                )
+            };
+            self.say(&line);
         }
     }
 
@@ -2278,13 +2303,24 @@ impl Step<'_, '_, '_> {
             }
         }
         if packs.is_empty() {
+            // (a new file whose source is missing: that one's name is what to look at)
+            let from = group.iter().find_map(|r| r.patch.from.as_deref());
             for r in group {
                 let p = &parts.patches[r.file];
                 self.count(p.layer).patch_failed += 1;
-                let line =
-                    format!("{}'s {}: {member} is in no file, and no pack carries it", (self.names)(p.layer), p.name);
+                let who = format!("{}'s {}", (self.names)(p.layer), p.name);
+                let line = match from {
+                    Some(from) => {
+                        format!(
+                            "{who}: {member} is not made: neither the game nor a mod has {from}, the file to make it \
+                             from (\"from\"; one inside a pack is not used)"
+                        )
+                    }
+                    None => format!("{who}: {member} is in no file, and no pack carries it"),
+                };
                 self.say(&line);
             }
+            self.other_sources(member, group, parts, false);
             return;
         }
         // (the member file a mod put in wins over the patches of mods above it, as a whole copy of the pack does)
@@ -3749,6 +3785,98 @@ mod tests {
             assert_eq!(field(&made, "Life"), Node::Int(12));
             assert_eq!(out.counts[&second].patch_failed, 1, "the other mod's op is told");
         }
+    }
+
+    #[test]
+    fn a_new_file_two_mods_make_from_different_files_is_told() {
+        // (#4528 review 8871: the first mod's source is used, and the log names both)
+        const NEW: &str = "Param/Brave.bgyml";
+        const OTHER: &str = "Param/Other.bgyml";
+        let run = |second: &str| {
+            let mut rom = rebalance_game();
+            rom.game.insert(OTHER.into(), byml(&[("Life", Node::Int(1)), ("Speed", Node::Int(1))]));
+            let mut parts = Parts::default();
+            for (layer, from, path) in [(1, OTHER, "Life"), (2, second, "Speed")] {
+                let text = format!(
+                    r#"{{"target": "{NEW}", "from": "{from}", "ops": [{{"op": "set", "path": "{path}", "value": 12}}]}}"#
+                );
+                patch(&rom, &mut parts, layer, "patches/new.json", &text);
+            }
+            let layers = Layers::new();
+            let mut b = layers.builder();
+            host_sys::fake::reset();
+            merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+            let made = rom.host(b.find(&layers::key(NEW)).unwrap().made().unwrap(), false).unwrap();
+            assert_eq!((field(&made, "Life"), field(&made, "Speed")), (Node::Int(12), Node::Int(12)));
+            let lines = host_sys::fake::log_lines().into_iter().map(|(_, t)| t);
+            lines.filter(|l| l.contains("is made from")).collect::<Vec<String>>()
+        };
+        let want = format!(
+            "{NEW} is made from {OTHER}, as mod1's patches/new.json says, not from {OCTOROK}, as mod2's \
+             patches/new.json does: that one's changes are applied to {OTHER} too"
+        );
+        let told = run(OCTOROK);
+        assert!(told.len() == 1 && told[0].contains(&want), "told once: {told:#?}");
+        assert!(run(OTHER).is_empty() && run("param/OTHER.bgyml").is_empty(), "the same file, in any case: nothing");
+    }
+
+    #[test]
+    fn a_new_file_whose_source_is_missing_names_the_source() {
+        const NEW: &str = "Param/Brave.bgyml";
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        let ops = r#""ops": [{"op": "set", "path": "Life", "value": 12}]"#;
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/typo.json",
+            &format!(r#"{{"target": "{NEW}", "from": "Param/Octorock.bgyml", {ops}}}"#),
+        );
+        patch(&rom, &mut parts, 1, "patches/none.json", &format!(r#"{{"target": "Param/None.bgyml", {ops}}}"#));
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        host_sys::fake::reset();
+        let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        assert!(b.find(&layers::key(NEW)).is_none());
+        assert_eq!(out.counts[&1].patch_failed, 2);
+        let lines: Vec<String> = host_sys::fake::log_lines().into_iter().map(|(_, t)| t).collect();
+        let line = |file: &str| lines.iter().find(|l| l.contains(file)).unwrap_or_else(|| panic!("{file}: {lines:#?}"));
+        let typo = line("typo.json");
+        assert!(typo.contains("neither the game nor a mod has Param/Octorock.bgyml"), "{typo}");
+        assert!(line("none.json").contains("Param/None.bgyml is in no file, and no pack carries it"));
+    }
+
+    #[test]
+    fn a_new_file_whose_first_source_is_missing_names_the_other_mods_too() {
+        // (#4573 review 8898: the second mod's file is there, and the log says why it is not used)
+        const NEW: &str = "Param/Brave.bgyml";
+        const TYPO: &str = "Param/Octorock.bgyml";
+        let run = |second: &str| {
+            let rom = rebalance_game();
+            let mut parts = Parts::default();
+            for (layer, from) in [(1, TYPO), (2, second)] {
+                let text = format!(
+                    r#"{{"target": "{NEW}", "from": "{from}", "ops": [{{"op": "set", "path": "Life", "value": 12}}]}}"#
+                );
+                patch(&rom, &mut parts, layer, "patches/new.json", &text);
+            }
+            let layers = Layers::new();
+            let mut b = layers.builder();
+            host_sys::fake::reset();
+            let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+            assert!(b.find(&layers::key(NEW)).is_none(), "the first mod's file is the one it is made from");
+            assert_eq!((out.counts[&1].patch_failed, out.counts[&2].patch_failed), (1, 1));
+            let lines = host_sys::fake::log_lines().into_iter().map(|(_, t)| t);
+            lines.filter(|l| l.contains("is not made from")).collect::<Vec<String>>()
+        };
+        let want = format!(
+            "{NEW} is not made from {OCTOROK} either, as mod2's patches/new.json says: mod1's patches/new.json comes \
+             first, and the file it names ({TYPO}) is missing"
+        );
+        let told = run(OCTOROK);
+        assert!(told.len() == 1 && told[0].contains(&want), "told once: {told:#?}");
+        assert!(run(TYPO).is_empty(), "the same file: nothing more to say");
     }
 
     #[test]

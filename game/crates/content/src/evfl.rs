@@ -61,13 +61,11 @@
 //! name and sub name), then `next`.
 //!
 //! An event is named by its name in the flow (`"Event19"`), by an id an op of the same patch gave (`"Tune"`; an id is
-//! looked for first; a params op's event: its name alone), or by `"@<entry point>"` (`"@Talk"`: where that entry point starts now). An action's
-//! `GameDataName` param with a `:` names a content flag as a check's flag does, and so does a `ChoiceExcludeGameData1`
+//! looked for first; a params op's event: its name alone), or by `"@<entry point>"` (`"@Talk"`: where that entry point starts now). A
+//! `GameDataName` param with a `:` (an action's, a switch's, a subflow's, or one a params op sets) names a content flag as a check's flag does, and so does a `ChoiceExcludeGameData1`
 //! to `5` param (the flags the game's `EventTriggerExcludeNextTalkChoice` hides the next question's answers by). An op
 //! that does not apply (an event the flow does not have, an id used twice, a flag's `:id` that names no flag, a check
-//! that would route to itself) is left out, the others are applied, and the log and the Mods tab say why. Longshot's
-//! own patch ([`crate::patch::Patch::own`], the map hold's) alone may route a check back to itself through an action
-//! that waits whole frames (`IsWaitEnd`, `Frames` at least 1): a hold the game plays a frame at a time.
+//! that would route to itself) is left out, the others are applied, and the log and the Mods tab say why.
 //!
 //! How the file is written: every byte of the game's file up to its relocation table is kept as it is. The events move
 //! to a longer array after it (the old one left unused), the new events' params (each with its name dictionary, built
@@ -599,6 +597,13 @@ pub(crate) fn flag_name(prefix: &str, flag: &str) -> Option<String> {
     (!owner.is_empty() && crate::plan::id_ok(id)).then(|| format!("{}.{id}", crate::plan::word(owner)))
 }
 
+/// Whether a param of this name holds a flag's name, so that a mod may give a content flag's `:id` there: the one an
+/// event sets or reads (`GameDataName`), or one that hides a question's answer (`ChoiceExcludeGameData1` to `5`, the
+/// game's `EventTriggerExcludeNextTalkChoice`).
+pub(crate) fn is_flag_param(name: &str) -> bool {
+    name == "GameDataName" || name.starts_with("ChoiceExcludeGameData")
+}
+
 /// An op's string member.
 fn op_str<'o>(op: &'o Json, key: &str) -> Option<&'o str> {
     op.get(key).and_then(Json::as_str)
@@ -973,21 +978,23 @@ impl Work<'_> {
         }
     }
 
-    /// An op's params as the flow holds them: a flag an event sets or reads (`GameDataName`), or one that hides a
-    /// question's answer (`ChoiceExcludeGameData1` to `5`, the game's `EventTriggerExcludeNextTalkChoice`), by its game
-    /// name or a content flag's `:id`; each text checked for length.
+    /// The text of the param `name` as the flow holds it: a flag ([`is_flag_param`]) named by a content flag's `:id`
+    /// by its game name, any other text as it is.
+    fn flag_text(&self, name: &str, text: &str) -> Result<String, String> {
+        if !is_flag_param(name) || !text.contains(':') {
+            return Ok(text.to_owned());
+        }
+        flag_name(self.prefix, text).filter(|n| n.len() < 256).ok_or_else(|| {
+            format!("\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)", cut(text, 80))
+        })
+    }
+
+    /// An op's params as the flow holds them: a flag by its game name ([`Work::flag_text`]), each text checked for
+    /// length.
     fn flag_params(&self, mut params: Vec<(String, Param)>) -> Result<Vec<(String, Param)>, String> {
         for (k, v) in &mut params {
-            if let (true, Param::Str(f)) = (k == "GameDataName" || k.starts_with("ChoiceExcludeGameData"), &*v)
-                && f.contains(':')
-            {
-                let game = flag_name(self.prefix, f).filter(|n| n.len() < 256).ok_or_else(|| {
-                    format!(
-                        "\"{}\" names no content flag (\":id\", the mod's own; \"<mod>:id\", another's)",
-                        cut(f, 80)
-                    )
-                })?;
-                *v = Param::Str(game);
+            if let Param::Str(text) = v {
+                *text = self.flag_text(k, text)?;
             }
         }
         let long = |t: &str| t.len() > TEXT_MAX;
@@ -1381,7 +1388,7 @@ impl<'a> Work<'a> {
                         cut(&k, 40)
                     ));
                 }
-                (CT_STRING, Value::Str(s)) => Param::Str(s.clone()),
+                (CT_STRING, Value::Str(s)) => Param::Str(self.flag_text(&k, s)?),
                 (CT_BOOL | CT_INT | CT_FLOAT | CT_STRING, _) => return Err(format!("{head} is {want}, not {given}")),
                 _ => return Err(format!("{head} is {want}: only a bool, an int, a float or text is set")),
             };
@@ -3252,6 +3259,54 @@ pub(crate) mod tests {
         };
         assert_eq!(flag("local/sing.Said"), format!("{word}.Said"), "a content flag an action sets");
         assert_eq!(flag("local/sing.Game"), "Game.Flag", "a game flag as it is");
+    }
+
+    #[test]
+    fn a_params_op_names_a_flag_by_a_mods_id_as_an_actions_params_do() {
+        // (#4528 review 8871: the text was written in the flow as it was, and the op counted as applied)
+        let set = |v: &str| {
+            let p = patch(&format!(
+                r#"{{"op": "params", "event": "Choice", "set": {{"GameDataName": "{v}"}}}},
+                   {{"op": "params", "event": "End0", "set": {{"Note": ":Said"}}}}"#
+            ));
+            let out = apply(&made_up_flow(), &[PatchUse { patch: &p, layer: 3 }], &names);
+            let (ev, _) = events(&out.flow.expect("a flow written"));
+            let param = |of: &str, name: &str| event(&ev, of).params.as_ref().map(|p| p[name].clone()).unwrap();
+            assert_eq!(param("End0", "Note"), P::S(":Said".to_owned()), "a text that is no flag's is kept");
+            (param("Choice", "GameDataName"), out.failures.first().map(|f| f.why.clone()))
+        };
+        let own = format!("{}.Said", crate::plan::word("local/sing"));
+        assert_eq!(set(":Said"), (P::S(own), None), "the mod's own flag");
+        let other = format!("{}.Said", crate::plan::word("me/other"));
+        assert_eq!(set("me/other:Said"), (P::S(other), None), "another mod's");
+        assert_eq!(set("Game.Flag"), (P::S("Game.Flag".to_owned()), None), "a game flag as it is");
+        let (kept, why) = set(":9");
+        assert!(!matches!(&kept, P::S(s) if s.contains(':')), "refused, not written: {kept:?}");
+        assert!(why.as_deref().is_some_and(|w| w.contains("\":9\" names no content flag")), "{why:?}");
+    }
+
+    #[test]
+    fn two_mods_flags_conflict_by_the_flags_they_name() {
+        let mods = |layer: i32| ["me/a", "me/b"][usize::try_from(layer).unwrap() - 1].to_owned();
+        let conflicts = |param: &str, a: &str, b: &str| {
+            let of = |v: &str| patch(&format!(r#"{{"op": "params", "event": "Choice", "set": {{"{param}": "{v}"}}}}"#));
+            let (a, b) = (of(a), of(b));
+            let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
+            crate::patch::conflicts_in(&uses, None, &mods).len()
+        };
+        for flag in ["GameDataName", "ChoiceExcludeGameData2"] {
+            assert_eq!(conflicts(flag, ":Said", ":Said"), 1, "{flag}: each mod's own flag");
+            assert_eq!(conflicts(flag, ":Said", "me/a:Said"), 0, "{flag}: one flag, the first mod's");
+            assert_eq!(conflicts(flag, "me/b:Said", ":Said"), 0, "{flag}: one flag, the second mod's");
+            assert_eq!(conflicts(flag, "me/a:Said", "me/a:Said"), 0, "{flag}: one flag");
+            assert_eq!(conflicts(flag, ":Said", "me/a:Sung"), 1, "{flag}: two flags of one mod");
+            let game = super::flag_name("me/a", ":Said").unwrap();
+            assert_eq!(conflicts(flag, ":Said", &game), 0, "{flag}: one flag, by its game name");
+            assert_eq!(conflicts(flag, "Game.Flag", "Game.Flag"), 0);
+            assert_eq!(conflicts(flag, "Game.Flag", "Game.Other"), 1);
+        }
+        assert_eq!(conflicts("ActorName", ":Said", ":Said"), 0, "a param that names no flag: its text");
+        assert_eq!(conflicts("ActorName", ":Said", "me/a:Said"), 1);
     }
 
     #[test]

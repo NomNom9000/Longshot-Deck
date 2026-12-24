@@ -25,7 +25,7 @@ fn cut(s: &str, max: usize) -> &str {
 }
 
 /// The types `"type"` may name.
-pub(super) const TYPES: [(&str, u8); 9] = [
+const TYPES: [(&str, u8); 9] = [
     ("bool", kind::BOOL),
     ("int", kind::INT),
     ("uint", kind::UINT),

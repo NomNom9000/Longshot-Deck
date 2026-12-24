@@ -488,7 +488,9 @@ new values for their params, by the flow's own event names, so the mod ships no 
   keys and not yet the name.)
   A `GameDataName` param (the flag `EventTriggerSetGameDataBool` sets), and the `ChoiceExcludeGameData1` to `5` params
   (the flags `EventTriggerExcludeNextTalkChoice` hides the next question's answers by), may name a mod's content flag by
-  its id, as a `branch` does (`":Said"`); without a `:` it is a game flag's name.
+  its id, as a `branch` does (`":Said"`); without a `:` it is a game flag's name. A mod that names a content flag so
+  adds `"content.patch.flowCalls"` to [`requires`](manifest.md#dependencies): an older Longshot takes the text as it is,
+  and the event then names no flag. (A `branch`'s flag needs no such line.)
 - **`branch`** checks a bool game flag before an event: whatever went to `before` goes to the check instead (the events
   before it, a switch's cases, a fork's branches, an entry point that started there), which goes on to `before` while the
   flag is clear and to `then` while it is set. (It is the game's own check, `EventQueryIsGameDataBool`, which answers 0
@@ -517,7 +519,9 @@ new values for their params, by the flow's own event names, so the mod ships no 
   { "op": "params", "event": "Event40", "set": { "ActorName": "Item_Made", "Count": 3 } }
   ```
 
-  The event is written again pointing at its new values (the game's own stay in the file, unused by it).
+  The event is written again pointing at its new values (the game's own stay in the file, unused by it). A flag's param
+  may name a content flag by its id here too (`"set": { "GameDataName": ":Said" }`), as an `action`'s, and with the same
+  `"content.patch.flowCalls"` in `requires`.
 - **`switch`** is a new event where a query's answer picks the next event: `"actor"` and `"query"` as the flow names
   them, `"params"` the query's (as an action's), and `"cases"` the events the answers go to, answer 0 first (2 to 8).
   The game's two-way question is an `EventTalk` with `"ChoiceNumber": 2` and its answers `"ChoiceLabel1"` and
@@ -545,6 +549,10 @@ new values for their params, by the flow's own event names, so the mod ships no 
   made. An actor that is a character is cast as the flow starts: the game makes one where it finds none, so add a system
   actor, or give the op `"create": false` (`"instance"` works as an `action`'s too).
 - Each op takes the keys named here and no other: a `subflow` with a `"create"`, say, is refused when the file is read.
+- A mod that uses `switch`, `subflow`, `entry` or `actor` adds `"content.patch.flowCalls"` to
+  [`requires`](manifest.md#dependencies), as with `"content.patch.flowActor"` above: an older Longshot refuses the whole
+  patch file and still loads the mod, whose talk would then be the game's own, or none. A mod whose `action` or `params`
+  op names a content flag by its id adds it too: an older Longshot writes that text into the flow as it is.
 - An event is named by its name in the flow (`"Event171"`), by an `id` an op before it in the same patch gave, or by
   `"@<entry point>"`: where that entry point starts (`"@Talk"`, an NPC's talk, whatever its first event's name; after
   a check put before it, the check). Each op's
@@ -574,7 +582,10 @@ new values for their params, by the flow's own event names, so the mod ships no 
 is made from the file `from` names (the player's copy, the game's own left as it is) and the patch applied to it. The
 file is taken as every mod's patches leave it, whatever the two names' order. The new file is in its folder's listing,
 and a content module lower in the list reads it as any other. It may be made from a new file in turn, up to 16 of them;
-files that name each other are not made, and the log says so.
+files that name each other are not made, and the log says so. When two mods make one target from different files, the
+file of the mod higher in the list is used for both, and the log names them. A mod that uses `from` adds
+`"content.patch.from"` to [`requires`](manifest.md#dependencies): an older Longshot refuses the whole patch file and
+still loads the mod.
 
 An NPC that talks through a flow of its own starts from a game talk whose only character is the one who started it
 (`Npc_EventStarter`), so that no other character of the game is cast in, its `entry` op starting `Talk` at its own

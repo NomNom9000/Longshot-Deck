@@ -600,33 +600,43 @@ const CONFLICT_CHECKS: u64 = 4_000_000;
 /// the same set twice is none. A relative change (`$add`, `$mul`, `$atLeast`) below another write applies on top of it
 /// and is no conflict; a set below a relative change wins and is one. Read from the ops alone, so it needs no document
 /// ([`conflicts_in`] reads one): a `"where"` op is left out, and is compared once applied, by its matches
-/// ([`Applied::checked`]).
+/// ([`Applied::checked`]). Each layer counts as a mod of its own name here ([`conflicts_in`] is given the mods' ids).
 #[must_use]
 pub fn conflicts(uses: &[PatchUse<'_>]) -> Vec<Conflict> {
-    conflicts_in(uses, None)
+    conflicts_in(uses, None, &|layer| layer.to_string())
 }
 
 /// [`conflicts`], with the document the uses apply to when there is one: two adds at one path then go by the place's
 /// kind there (a keys or rows patch's). Into a list (at its end or at an index, or a list a row lacks, which the add
 /// makes) both apply and are no conflict; into a map the first is kept and the second refused, so the first is used.
+/// `mod_id` gives a layer's mod's id, the owner of a flag a flow patch names `":id"`.
 #[must_use]
-pub fn conflicts_in(uses: &[PatchUse<'_>], doc: Option<&crate::byml::Document>) -> Vec<Conflict> {
-    conflicts_in_up_to(uses, doc, CONFLICT_CHECKS)
+pub fn conflicts_in(
+    uses: &[PatchUse<'_>],
+    doc: Option<&crate::byml::Document>,
+    mod_id: &dyn Fn(i32) -> String,
+) -> Vec<Conflict> {
+    conflicts_in_up_to(uses, doc, mod_id, CONFLICT_CHECKS)
 }
 
 /// [`conflicts`], comparing at most `max` ops (a test's own bound).
 #[cfg(test)]
 #[must_use]
 pub(crate) fn conflicts_up_to(uses: &[PatchUse<'_>], max: u64) -> Vec<Conflict> {
-    conflicts_in_up_to(uses, None, max)
+    conflicts_in_up_to(uses, None, &|layer| layer.to_string(), max)
 }
 
-fn conflicts_in_up_to(uses: &[PatchUse<'_>], doc: Option<&crate::byml::Document>, max: u64) -> Vec<Conflict> {
+fn conflicts_in_up_to(
+    uses: &[PatchUse<'_>],
+    doc: Option<&crate::byml::Document>,
+    mod_id: &dyn Fn(i32) -> String,
+    max: u64,
+) -> Vec<Conflict> {
     let mut out: Vec<Conflict> = Vec::new();
     let mut checks = 0u64;
     // (flow patches' new events never conflict: each mod's are its own, named after it; two mods' params ops that
     // set one param of one event to different values do)
-    flow_conflicts(uses, max, &mut checks, &mut out);
+    flow_conflicts(uses, mod_id, max, &mut checks, &mut out);
     // (flow patches left out before the pairs: many mods' flow patches would be pairs visited outside the bound)
     // (links patches chain, so none of them conflicts: crate::xlink::apply)
     let others: Vec<usize> =
@@ -684,8 +694,14 @@ fn prefix_of(a: &PatchOp, b: &PatchOp) -> bool {
 /// conflict, its path `<event>/<param>`, between the patches that wrote each mod's last value (a mod's later patch
 /// file, or later op, sets over its earlier one, as the patches apply). Each mod's values are folded once; a compare
 /// counts toward `max` with the other patches'. Only mods that set a param are paired, so each pair visited is a
-/// compare counted.
-fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut Vec<Conflict>) {
+/// compare counted. Two flags are compared by the game names the mods' ids give them (`mod_id`, by the layer).
+fn flow_conflicts(
+    uses: &[PatchUse<'_>],
+    mod_id: &dyn Fn(i32) -> String,
+    max: u64,
+    checks: &mut u64,
+    out: &mut Vec<Conflict>,
+) {
     type Last<'a> = BTreeMap<(&'a str, &'a str), (&'a Value, usize)>;
     let mut by_layer: BTreeMap<i32, Last<'_>> = BTreeMap::new();
     for (u, used) in uses.iter().enumerate().filter(|(_, x)| x.patch.kind == PatchKind::Flow) {
@@ -701,7 +717,8 @@ fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut V
         }
     }
     // (a pair's loser and winner are told apart by the uses' order, not the layers')
-    let layers: Vec<Last<'_>> = by_layer.into_values().filter(|m| !m.is_empty()).collect();
+    let layers: Vec<(String, Last<'_>)> =
+        by_layer.into_iter().filter(|(_, m)| !m.is_empty()).map(|(layer, m)| (mod_id(layer), m)).collect();
     // (two whole numbers as they are, an int param's; else a number by the f32 it is written as: 2 and 2.0 set a
     // float param alike)
     #[allow(clippy::cast_possible_truncation)]
@@ -715,14 +732,22 @@ fn flow_conflicts(uses: &[PatchUse<'_>], max: u64, checks: &mut u64, out: &mut V
     };
     for j in 1..layers.len() {
         for i in 0..j {
-            for (key, &(v, u)) in &layers[i] {
+            let ((mod_i, set_i), (mod_j, set_j)) = (&layers[i], &layers[j]);
+            for (key, &(v, u)) in set_i {
                 *checks += 1;
                 if *checks > max {
                     return;
                 }
-                if let Some(&(w, t)) = layers[j].get(key)
-                    && !same(v, w)
-                {
+                let Some(&(w, t)) = set_j.get(key) else { continue };
+                // (a flag by its game name: `":id"` of two mods is two flags, and one's `":id"` is the other's
+                // `"<mod>:id"`)
+                let alike = match (v.as_str(), w.as_str()) {
+                    (Some(x), Some(y)) if crate::evfl::is_flag_param(key.1) => {
+                        crate::evfl::flag_name(mod_i, x) == crate::evfl::flag_name(mod_j, y)
+                    }
+                    _ => same(v, w),
+                };
+                if !alike {
                     // (one pair of mods names a param once: their maps hold each once)
                     let (loser, winner) = if u < t { (u, t) } else { (t, u) };
                     out.push(Conflict { path: format!("{}/{}", key.0, key.1), loser, winner });
@@ -1227,7 +1252,10 @@ mod tests {
         // (from the ops alone an insert at an index is taken for a write over another, and "-" for an append)
         assert_eq!(conflicts(&uses), [Conflict { path: "List/0".to_owned(), loser: 0, winner: 1 }]);
         // (with the document: both inserts apply; the map keeps the first add and refuses the second)
-        assert_eq!(conflicts_in(&uses, Some(&doc)), [Conflict { path: "Map/-".to_owned(), loser: 1, winner: 0 }]);
+        assert_eq!(
+            conflicts_in(&uses, Some(&doc), &|_| String::new()),
+            [Conflict { path: "Map/-".to_owned(), loser: 1, winner: 0 }]
+        );
         // (two mods' adds inside one row: into its list, or a list it lacks, both apply; a key, the first)
         let row = |id: &str, list: bool| {
             let mut d = Dict::new();
@@ -1248,7 +1276,10 @@ mod tests {
         };
         let (a, b) = (rows(1), rows(2));
         let uses = [PatchUse { patch: &a, layer: 1 }, PatchUse { patch: &b, layer: 2 }];
-        assert_eq!(conflicts_in(&uses, Some(&table)), [Conflict { path: "B/Size".to_owned(), loser: 1, winner: 0 }]);
+        assert_eq!(
+            conflicts_in(&uses, Some(&table), &|_| String::new()),
+            [Conflict { path: "B/Size".to_owned(), loser: 1, winner: 0 }]
+        );
         let applied = apply(&mut table, &uses);
         assert_eq!((applied.applied, applied.failures.len()), (5, 1), "{applied:?}");
         let list = |i: usize| table.root.as_ref().unwrap().child(i).unwrap().get("List").cloned();
