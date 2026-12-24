@@ -16,4 +16,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: longshot-gen-shaders
-          path: gen/shaders
+          path: |
+            gen/shaders
+            gpu/vk/host_shaders/*_spv.h
+            gpu/vk/shaders/*_spv.h
