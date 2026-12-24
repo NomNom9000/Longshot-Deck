@@ -41,6 +41,8 @@ pub const FOUND_REG: usize = 0;
 /// The button enum's values by the Switch's button (the hashes of their names, as the update compares them). The enum
 /// and the layout have an L too, but the ring draws no icon for it: a mod is not given it.
 pub const BUTTONS: [(&str, u32); 4] = [("A", 0x54dc_f7ce), ("B", 0xcca6_6a8a), ("X", 0x2814_d70c), ("Y", 0xdd29_f651)];
+/// The enum's L, which the ring shows alone, with no face buttons around it.
+pub const L: u32 = 0xf339_7f3f;
 /// The game's message file of the commands: its labels are the commands' names.
 pub const COMMANDS_FILE: &str = "LayoutMsg/DoCommand_00.msbt";
 /// The command that shows nothing.

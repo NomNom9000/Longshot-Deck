@@ -793,7 +793,8 @@ prompt and jumps elsewhere. Once a conversation is open, the button that confirm
 the same way beside a pot, a rock or grass, and the same button sets down what Link carries. The talk button does the
 game's other prompts too, such as Dive or Ride. The roll button then rolls beside them, and beside people too. If you
 leave Pick up or Talk empty, the roll button does that job as well, as the game's own button does. The rows take keys as
-well, but no mouse buttons. The prompts show the input you chose, a shoulder button or a key too. Set In play layout to Game's to clear them.
+well, but no mouse buttons. The prompts show the input you chose. One on a shoulder button or a key is shown on its own, without
+the face buttons around it. Set In play layout to Game's to clear them.
 
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
 Point at an entry and left-click to choose it (A), right-click to go back (B); a click on a button prompt at the bottom

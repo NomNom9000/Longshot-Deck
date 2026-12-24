@@ -197,6 +197,7 @@ fn action_button(g: &mut GuestCtx<'_>) {
         own_button(g);
     }
     label_again(screen);
+    crate::prompts::ring_icons_again();
 }
 
 /// The command's text written again once its button is another: each button has a label of its own, and the update
@@ -213,6 +214,14 @@ pub(crate) fn read_again() {
     REAPPLY.store(true, Ordering::Release);
 }
 
+/// The ring's button at `place`: a face button's, or the L it shows alone.
+fn place_button(place: usize) -> Option<u32> {
+    if place == crate::in_play::ALONE {
+        return Some(layout::L);
+    }
+    layout::BUTTONS.get(place).map(|&(_, button)| button)
+}
+
 /// The game's own prompt put on the button whose input does it in play ([`crate::in_play`]), read by the ring in
 /// its place: its label and its animation are then that button's from the start.
 fn own_button(g: &mut GuestCtx<'_>) {
@@ -226,7 +235,7 @@ fn own_button(g: &mut GuestCtx<'_>) {
     let face =
         if on == 0 { crate::in_play::prompt_face(keyboard) } else { crate::in_play::other_prompt_face(on, keyboard) };
     if let Some(face) = face
-        && let Some(&(_, button)) = layout::BUTTONS.get(face)
+        && let Some(button) = place_button(face)
     {
         let _ = layout::SCREEN_BUTTON.write(screen, button);
     }
@@ -478,6 +487,14 @@ mod tests {
         crate::in_play::set_faces([[Some(1); 6], [None; 6]]);
         assert_eq!(update_asks(), 0, "the same ones: not again");
         crate::in_play::set_faces([[None; 6]; 2]);
+    }
+
+    #[test]
+    fn a_prompt_alone_is_on_the_rings_l() {
+        let hash = |name: &str| crate::flags::hash(name.as_bytes());
+        assert_eq!(place_button(crate::in_play::ALONE), Some(hash("L")));
+        assert_eq!([0, 1, 2, 3].map(place_button), ["A", "B", "X", "Y"].map(|b| Some(hash(b))));
+        assert_eq!(place_button(4), None);
     }
 
     /// The per-frame update's entry on the screen `screen`: the screen's re-read byte after it.

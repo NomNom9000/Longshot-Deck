@@ -50,6 +50,8 @@ const Y: u64 = 1 << 3;
 
 /// The flag that names the prompt the game shows now ("Talk", "Open"; "Empty" for none).
 const PROMPT: u32 = crate::layout::state_tap::FLAG_PROMPT;
+/// The ring's place for a prompt alone, after the face buttons: the game's L (`HOS_SW_L`).
+pub(crate) const ALONE: usize = 6;
 /// The prompt beside a pot, a rock or grass.
 const PICK_UP: &str = "Have";
 /// The prompt of a finishing blow, which is the sword's.
@@ -105,7 +107,7 @@ pub fn prompt_face(keyboard: bool) -> Option<usize> {
         p if offers_talk(p) => Some(Row::Talk),
         _ => None,
     };
-    let face = row.and_then(|row| row_face(done_by(row, keyboard), keyboard));
+    let face = row.and_then(|row| row_place(done_by(row, keyboard), keyboard));
     set_prompt_row(face.unwrap_or(0), row);
     *lock(&LAST) = face;
     face
@@ -120,13 +122,13 @@ pub fn other_prompt_face(button: usize, keyboard: bool) -> Option<usize> {
         return None;
     }
     let row = row_of(button)?;
-    let face = row_face(row, keyboard);
+    let face = row_place(row, keyboard);
     set_prompt_row(face.unwrap_or(button), Some(row));
     face
 }
 
 /// The face button the ring's prompt is on and the row that does what it says, for [`ring_input`]: an input on no face
-/// button (a shoulder, a key of its own) leaves the prompt on the game's button, and one that is a face button's second
+/// button (a shoulder, a key of its own) has the prompt alone ([`row_place`]), and one that is a face button's second
 /// would show its first.
 static PROMPT_ROW: Mutex<Option<(usize, Row)>> = Mutex::new(None);
 
@@ -151,6 +153,12 @@ pub(crate) fn ring_input(button: usize, keyboard: bool) -> Option<i32> {
 fn done_by(row: Row, keyboard: bool) -> Row {
     let rolls = matches!(row, Row::PickUp | Row::Talk) && row_input(row, keyboard).is_none();
     if rolls { Row::Roll } else { row }
+}
+
+/// Where the ring puts a row's prompt: on its input's face button, else alone, with no ring of face buttons ([`ALONE`]).
+/// `None` for a row with no input.
+fn row_place(row: Row, keyboard: bool) -> Option<usize> {
+    row_face(row, keyboard).or_else(|| row_input(row, keyboard).map(|_| ALONE))
 }
 
 /// Whether the prompts went from a gamepad's to the keyboard's or back since the last call, with a row bound: the
@@ -204,6 +212,13 @@ pub fn moves_hints() -> bool {
     lock(&INPUTS_NOW).iter().flatten().any(Option::is_some)
 }
 
+/// Each key that presses one of the game's buttons (A, B, X, Y: 0 to 3) in play, with that button.
+pub(crate) fn button_keys() -> impl Iterator<Item = (usize, i32)> {
+    let a = [Row::Roll, Row::Talk, Row::PickUp].map(|r| (0, r));
+    let others = (1..4).filter_map(|b| Some((b, row_of(b)?)));
+    a.into_iter().chain(others).filter_map(|(b, r)| Some((b, row_input(r, true)?)))
+}
+
 fn plays_notes() -> bool {
     crate::video::note_wait() == crate::video::NoteWait::Buttons
 }
@@ -229,8 +244,6 @@ pub struct Now {
     pub carrying: bool,
     /// What he has there goes back in the bag when put away.
     pub from_bag: bool,
-    /// The roll can roll beside something: this game build has the site for it.
-    pub rolls_beside: bool,
     /// The game's Swap Jump Controls is on.
     pub swapped: bool,
 }
@@ -241,25 +254,22 @@ pub fn read() -> Now {
     if !crate::debug::flight_shortcut_ready() || plays_notes() {
         return Now::default();
     }
-    // (another game build, without the flag: nothing would tell a talk from a jump)
-    let Some(prompt) = GameData::current().and_then(prompt_shown) else { return Now::default() };
+    let Some(prompt) = GameData::current().map(prompt_shown) else { return Now::default() };
     let now = Now {
         playing: true,
         talk: offers_talk(&prompt) && !locked_on_enemy(),
         pick_up: prompt == PICK_UP,
         carrying: carrying(),
         from_bag: carrying_from_bag(),
-        rolls_beside: game_sites::placed(NOTHING_NEAR),
         swapped: controls::jump_swapped().unwrap_or(false),
     };
     if rolling() { still_beside(now, ROLLED_BESIDE.load(Ordering::Acquire)) } else { now }
 }
 
-/// The prompt the ring shows, "" where it cannot be read; `None` when this game build has no such flag. The flag itself
-/// is a frame behind the ring, and a press in that frame would not be what the label says.
-fn prompt_shown(data: GameData) -> Option<String> {
-    let flag = data.text_found(PROMPT)?;
-    Some(data.text_this_frame(PROMPT).or(flag).unwrap_or_default())
+/// The prompt the ring shows, "" where it cannot be read. The flag itself is a frame behind the ring, and a press in
+/// that frame would not be what the label says.
+fn prompt_shown(data: GameData) -> String {
+    data.text_this_frame(PROMPT).unwrap_or_default()
 }
 
 /// What the game offers, a bit each.
@@ -285,7 +295,7 @@ fn locked_on_enemy() -> bool {
 /// What a press is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Press {
-    /// The game's button, 0 none.
+    /// The game's button.
     pub button: u64,
     /// It is the roll beside something: the game is to find nothing there.
     pub rolls: bool,
@@ -320,11 +330,7 @@ pub fn press(rows: u32, now: Now, bound: u32) -> Option<Press> {
         let does_both = (now.talk && !apart(Row::Talk)) || (now.pick_up && !apart(Row::PickUp));
         // (with nothing offered it only rolls too: the game may offer what has its own input a frame after the press)
         let only = beside || (!does_both && (apart(Row::Talk) || apart(Row::PickUp)));
-        return match (only && now.rolls_beside, beside) {
-            (true, _) => Some(Press { button: A, rolls: true }),
-            (false, true) => plain(0),
-            (false, false) => plain(A),
-        };
+        return Some(Press { button: A, rolls: only });
     }
     None
 }
@@ -430,15 +436,8 @@ mod tests {
     use crate::locations::Location;
     use host_sys::fake;
 
-    const PLAY: Now = Now {
-        playing: true,
-        talk: false,
-        pick_up: false,
-        carrying: false,
-        from_bag: false,
-        rolls_beside: true,
-        swapped: false,
-    };
+    const PLAY: Now =
+        Now { playing: true, talk: false, pick_up: false, carrying: false, from_bag: false, swapped: false };
     const TALK: Now = Now { talk: true, ..PLAY };
     const POT: Now = Now { pick_up: true, ..PLAY };
 
@@ -502,15 +501,20 @@ mod tests {
         game_asks(PICK_UP);
         set_inputs([[None, Some(1), None, None, None, Some(9)], [None, Some(0x45), None, None, None, None]]);
         set_faces([[None, Some(0), None, None, None, None]; 2]);
-        assert_eq!((prompt_face(false), ring_input(0, false)), (None, Some(9)), "a shoulder picks up: on A's place");
-        assert_eq!(ring_input(0, true), Some(0x45), "the keyboard's prompts since: its key, not the shoulder's number");
+        let shoulder = (prompt_face(false), ring_input(ALONE, false), ring_input(0, false));
+        assert_eq!(shoulder, (Some(ALONE), Some(9), None), "a shoulder picks up: alone");
+        assert_eq!(
+            ring_input(ALONE, true),
+            Some(0x45),
+            "the keyboard's prompts since: its key, not the shoulder's number"
+        );
         assert_eq!((prompt_face(true), ring_input(0, true)), (Some(0), Some(0x45)), "no key picks up: the roll's");
         assert!(device_changed(true) && !device_changed(true), "read again, once");
         assert!(device_changed(false));
         no_prompt_input();
         assert_eq!(ring_input(0, false), None, "a mod's prompt: its button's own");
         set_faces([[None; ROWS]; 2]);
-        assert_eq!((prompt_face(false), ring_input(0, false)), (None, Some(9)), "no input on a face button");
+        assert_eq!((prompt_face(false), ring_input(ALONE, false)), (Some(ALONE), Some(9)), "no input on a face button");
         set_inputs([[None; ROWS]; 2]);
         assert_eq!((prompt_face(false), ring_input(0, false)), (None, None), "the game's own layout");
         assert!(!device_changed(true), "no row: the ring is left to the game");
@@ -537,11 +541,6 @@ mod tests {
         let both = rows(&[Row::Jump, Row::Talk]);
         assert_eq!(press(both, PLAY, true), Some(X));
         assert_eq!(press(both, TALK, true), Some(A));
-        assert_eq!(
-            press(rows(&[Row::Roll]), Now { rolls_beside: false, ..TALK }, true),
-            Some(0),
-            "a game build that cannot roll there: the roll does not talk"
-        );
         assert_eq!(press(rows(&[Row::Roll]), TALK, false), Some(A), "no Talk row: the game's own A");
         assert_eq!(press(rows(&[Row::Talk]), PLAY, true), None, "nothing to talk to: the button it is bound to");
     }
@@ -572,16 +571,13 @@ mod tests {
         }
         assert_eq!(super::press(roll, PLAY, roll), on(A, false), "neither row: the game's own A");
         assert_eq!(super::press(roll, POT, roll), on(A, false), "no Pick up row: the roll picks up");
-        assert_eq!(super::press(roll, Now { rolls_beside: false, ..POT }, bound), on(0, false), "never a pick up");
     }
 
     #[test]
     fn a_press_goes_by_the_prompt_the_ring_shows_this_frame() {
         let g = text_changing(PROMPT, "Empty", PICK_UP);
         assert_eq!(g.text(PROMPT).as_deref(), Some("Empty"), "the flag is a frame behind");
-        assert_eq!(prompt_shown(g).as_deref(), Some(PICK_UP));
-        let other = text_changing(PROMPT + 1, "Empty", PICK_UP);
-        assert_eq!(prompt_shown(other), None, "a game build without the flag");
+        assert_eq!(prompt_shown(g), PICK_UP);
     }
 
     #[test]

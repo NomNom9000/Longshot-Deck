@@ -483,6 +483,22 @@ pub unsafe extern "C" fn game_prompts_font_served(n: u32, head: *const u8) {
     }
 }
 
+/// The font about to be served made ready for the texts to follow `face` and `bind` from their first draw
+/// (`game_core::prompts::font_start`), once `game_prompts_font_served` says it is served.
+///
+/// # Safety
+///
+/// `otf` writable for `n` decrypted bytes after the file header; `bind` readable for `GAME_PROMPTS_BINDS` ints.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn game_prompts_font_start(otf: *mut u8, n: usize, face: c_int, bind: *const c_int) {
+    if otf.is_null() || bind.is_null() {
+        return;
+    }
+    // SAFETY: the caller's contract.
+    let (otf, bind) = unsafe { (core::slice::from_raw_parts_mut(otf, n), binds(bind)) };
+    game_core::prompts::font_start(otf, face, &bind);
+}
+
 /// Where the game keeps the served font (`font.glyphRender` found it), 0 not yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn game_prompts_font_at() -> u64 {

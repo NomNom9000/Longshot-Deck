@@ -245,6 +245,15 @@ fn input_shown(c: u32, face: i32, slots: &[(u8, u8)]) -> Option<i32> {
     (at / PADDLE as u32 / SW_N as u32 == face as u32).then(|| (at % PADDLE as u32) as i32)
 }
 
+/// The text of Switch button `b`'s icon as the game's own texts have it, with its end.
+pub(crate) fn switch_icon(b: usize) -> [u8; 4] {
+    let mut text = [0; 4];
+    if let Some(c) = char::from_u32(SWITCH_CODE[b]) {
+        c.encode_utf8(&mut text);
+    }
+    text
+}
+
 /// Whether the font has an icon for pad input `pad`: none bound has none, nor a paddle in a font built before theirs
 /// ([`PADDLES_BUILT`]).
 fn has_icon(pad: i32) -> bool {
@@ -686,7 +695,8 @@ fn cmap_point(cmap: &mut [u8], code: u32, to: u32) -> bool {
 
 // ---- what the game runs with (the host's prompts.c sets it) ----
 
-/// The font has been replaced since startup: the texts' codes are rewritten from then on.
+/// The font has been replaced since startup, or was served ready for it ([`font_start`]): the texts' codes are rewritten
+/// from then on.
 static FONT_READY: AtomicBool = AtomicBool::new(false);
 /// The build drew the keyboard face.
 static KEYBOARD_BUILT: AtomicBool = AtomicBool::new(false);
@@ -737,9 +747,13 @@ pub fn set_keyboard_built(on: bool) {
     KEYBOARD_BUILT.store(on, Ordering::Relaxed);
 }
 
-/// The host: the font served, `n` bytes with its header, `head` its first 64 bytes decrypted.
+/// The host: the font served, `n` bytes with its header, `head` its first 64 bytes decrypted. The texts follow it at once
+/// when it was made ready for them ([`font_start`]).
 pub fn set_font_served(n: u32, head: &[u8; 64]) {
     *lock(&FONT_SERVED) = (n, *head);
+    if lock(&LIVE_FONT).installed.is_some() {
+        FONT_READY.store(true, Ordering::Release);
+    }
 }
 
 /// Where the game keeps the served font (0 not found yet).
@@ -887,6 +901,7 @@ fn text_update(box_: u64, apply: bool) -> bool {
     {
         let now = tells == Tells::InPlay;
         let input = if tells == Tells::Ring {
+            RING_ICONS[b].store(box_, Ordering::Release);
             crate::in_play::ring_input(b, face == KEYBOARD)
         } else {
             crate::in_play::hint_input(b, face == KEYBOARD, now)
@@ -928,6 +943,24 @@ fn mark_box(box_: u64, bits: u32) {
     let Some(status) = guest_u64(box_ + 8).filter(|&s| s != 0) else { return };
     let (Some(word), Some(allowed)) = (guest_u32(status), guest_u32(status + 4)) else { return };
     let _ = guest::write_bytes(status, &(word | (bits & allowed)).to_le_bytes());
+}
+
+/// The action ring's icons, by the button each is of: their text boxes, 0 until laid out.
+static RING_ICONS: [AtomicU64; SW_N] = [const { AtomicU64::new(0) }; SW_N];
+
+/// The ring has read its prompt: an icon that shows another input now is laid out again. The game lays a box out only
+/// once it is marked, and one prompt after another on the same button ("Pick Up" then "Talk", each alone) marks none.
+pub(crate) fn ring_icons_again() {
+    for icon in &RING_ICONS {
+        let box_ = icon.load(Ordering::Acquire);
+        // (the ring's still: its layout may have been built again since)
+        if box_ != 0
+            && guest_u64(box_ + 8).and_then(tells_play_buttons) == Some(Tells::Ring)
+            && text_needs_refresh(box_)
+        {
+            mark_box(box_, 0x20000 | 0x100000);
+        }
+    }
 }
 
 /// `text.boxLayout`: as the game lays a text box out (before it looks at the box's status: laid out now).
@@ -994,6 +1027,56 @@ pub fn glyph(slot: u64) {
     host_sys::log::info(&format!("prompts: the font at {at:#x}: the icons in texts follow at once"));
 }
 
+/// The codes given out pointed at their icons in `otf`: the keyboard's (`slots`) and the note line's, whose icons the font
+/// has for every note are returned (bit `i` icon `i`).
+fn point_codes(otf: &mut [u8], slots: &[(u8, u8)]) -> u8 {
+    for (s, &(_, k)) in slots.iter().enumerate() {
+        font_point(otf, SLOT_BASE + s as u32, KEY_BASE + u32::from(k));
+    }
+    let mut icons = (1u8 << NOTE_ICONS) - 1;
+    for c in 0..NOTE_CODES as u32 {
+        let i = c % NOTE_ICONS as u32;
+        if !font_point(otf, NOTE_CODE_BASE + c, DISC_BASE + i) {
+            icons &= !(1 << i);
+        }
+    }
+    icons
+}
+
+/// The font about to be served (`otf`: decrypted, behind its header) made ready for the texts to follow `face` and `bind`
+/// from their first draw, once it is served ([`set_font_served`]). A font written later ([`font_write`]) changes the texts
+/// already on screen, and a hint the game does not lay out again then shows no icon. The keyboard's codes are given
+/// out here, as the font is not in the game's memory yet for [`key_slot`].
+pub fn font_start(otf: &mut [u8], face: i32, bind: &[i32; BINDS]) {
+    if !(0..FACES).contains(&face) {
+        return;
+    }
+    let mut live = lock(&LIVE_FONT);
+    if face == KEYBOARD {
+        let slots = &mut live.slots;
+        let mut give = |b: usize, k: i32| {
+            let slot = (u8::try_from(b).ok()?, u8::try_from(k).ok()?);
+            let s = slots.iter().position(|&s| s == slot).unwrap_or(slots.len());
+            if s == slots.len() {
+                if s == KEY_SLOTS {
+                    return None;
+                }
+                slots.push(slot);
+            }
+            Some(SLOT_BASE + s as u32)
+        };
+        let built = KEYBOARD_BUILT.load(Ordering::Relaxed);
+        for &c in SWITCH_CODE.iter().chain(&STICK_CODE) {
+            let _ = text_code(c, face, bind, built, &[], &mut give);
+        }
+        for (b, k) in crate::in_play::button_keys() {
+            let _ = give(b, k);
+        }
+    }
+    live.note_icons = point_codes(otf, &live.slots);
+    live.installed = Some((face, *bind));
+}
+
 /// What [`font_write`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontWrite {
@@ -1024,18 +1107,7 @@ pub fn font_write(otf: &mut [u8], face: i32, bind: &[i32; BINDS]) -> FontWrite {
     if q[..] != otf[..64] {
         return FontWrite::Moved;
     }
-    for (s, &(_, k)) in live.slots.iter().enumerate() {
-        font_point(otf, SLOT_BASE + s as u32, KEY_BASE + u32::from(k));
-    }
-    // (each note's codes on their icons, the same in every font written: `icons` says which icons the font has for
-    // every note)
-    let mut icons = (1u8 << NOTE_ICONS) - 1;
-    for c in 0..NOTE_CODES as u32 {
-        let i = c % NOTE_ICONS as u32;
-        if !font_point(otf, NOTE_CODE_BASE + c, DISC_BASE + i) {
-            icons &= !(1 << i);
-        }
-    }
+    let icons = point_codes(otf, &live.slots);
     if guest::write_bytes(at, otf).is_err() {
         return FontWrite::None;
     }

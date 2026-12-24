@@ -570,8 +570,8 @@ static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
 /* (the font written live: from then on the game side rewrites the texts, the ocarina's note line among them (game-core
    prompts.rs note_box, note_code), so the line shows the Ocarina note rows' inputs and follows them without another write;
-   the font served at the start leaves the texts as the game has them, each button as bound. Written once a row or an In play
-   control is set (game_in_play_moves_hints: the hints of what the buttons do show its input).
+   the font served at the start leaves the texts as the game has them, each button as bound, unless an In play control is set
+   then (game_in_play_moves_hints: the hints of what the buttons do show its input). Written once a row or one of those is set.
    1 written (for any face or controls); -1 its write failed, tried again at the next change of face or controls) */
 static int font_live;
 static int rows_set(const int *bind) {
@@ -1357,6 +1357,10 @@ static int build(char *out, size_t cap) {
     hos_prompts_current_binds(face, bind);
     uint8_t *b = font_bound(dir, face, bind, &n, &key, &bound);
     if (!b) return 0;
+    /* (with an In play control set, the texts show its input from their first draw: written live, the font comes after the
+       first hint with an icon, which the game may not lay out again) */
+    const int follows = n >= 8 + 64 && game_in_play_moves_hints();
+    if (follows) game_prompts_font_start(b + 8, (size_t)n - 8, face, bind);
     uint8_t head[64];   /* (decrypted: the font's tables' directory, which the game side knows the font by) */
     if (n >= 8 + 64) memcpy(head, b + 8, sizeof head);
     for (long i = 8; i < n; i += 4) wr32le(b + i, rd32le(b + i) ^ key);
@@ -1365,6 +1369,7 @@ static int build(char *out, size_t cap) {
     snprintf(out, cap, "%sExternal.bfotf.zs", made);
     const int ok = have && hos_zs_keep(out, b, (size_t)n);
     if (ok) {
+        if (follows) font_live = 1;
         part_served(PART_FONT, face, bind);
         if (n >= 8 + 64) game_prompts_font_served((uint32_t)n, head);   /* (font.glyphRender looks for it from now on) */
     }

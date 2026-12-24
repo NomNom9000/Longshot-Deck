@@ -490,6 +490,44 @@ fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
     assert_eq!(fake::read(font_at, f.len()), want);
 }
 
+#[test]
+fn a_font_served_ready_has_the_texts_follow_from_their_first_draw() {
+    fake::reset();
+    set_keyboard_built(true);
+    let f = font_with_slots(SLOTS as u32);
+    let head: [u8; 64] = f[..64].try_into().unwrap();
+    let (box_, text) = (0x30_0000u64, 0x30_2000u64);
+    fake::map(box_, 0x4000);
+    crate::locations::fake::set_fields(crate::layout::queries::BUILD);
+    icon_box(box_, text, SWITCH_CODE[SW_A], b"T_KeyA_00\0");
+    let bind = default_bind();
+    let mut pad = f.clone();
+    font_start(&mut pad, 2, &bind);
+    assert!(!text_needs_refresh(box_), "not served yet: its codes mean nothing");
+    set_font_served(f.len() as u32 + 8, &head);
+    assert_eq!(font_at(), 0, "no glyph of it drawn yet");
+    text_layout(box_);
+    let a = text_code(SWITCH_CODE[SW_A], 2, &bind, true, &[], |_, _| None).unwrap();
+    assert_eq!(fake::read(text, 3), utf8(a));
+
+    // (the keyboard's: every key a hint can show has its code in the font served, those of the In play controls too)
+    crate::in_play::set_inputs([[None; 6], [None, Some(0x51), None, None, None, Some(0x52)]]);
+    let mut keys = f.clone();
+    font_start(&mut keys, KEYBOARD, &bind);
+    fake::write(text, &utf8(SWITCH_CODE[SW_A]));
+    text_layout(box_);
+    let slot = icons_of(&fake::read(text, 3))[0] - SLOT_BASE;
+    let slots = lock(&LIVE_FONT).slots.clone();
+    assert_eq!(slots[slot as usize], (SW_A as u8, 0x45), "A on E");
+    assert!([0x51, 0x52].iter().all(|&k| slots.contains(&(SW_A as u8, k))), "{slots:?}");
+    let served = keys.clone();
+    for (s, &(_, k)) in slots.iter().enumerate() {
+        assert!(font_point(&mut keys, SLOT_BASE + s as u32, KEY_BASE + u32::from(k)));
+    }
+    assert_eq!(keys, served, "each code already on its key's icon");
+    crate::in_play::set_inputs([[None; 6]; 2]);
+}
+
 /// The codes here are the font's as the builder makes it (build-assets' prompts): the faces (the Switch, build-assets'
 /// FACES, then the keyboard), the code points, the bases, the sticks' icons and ways, the default controls and movement
 /// keys.
@@ -775,6 +813,35 @@ fn the_ring_shows_its_prompts_input() {
     crate::in_play::no_prompt_input();
     assert_eq!(shows(), [pad_code(SW_A, bind[SW_A], 0, 1)], "its own again");
     crate::in_play::set_inputs([[None; 6]; 2]);
+}
+
+#[test]
+fn one_prompt_after_another_on_the_same_button_has_its_icon_laid_out_again() {
+    use crate::in_play::{ALONE, Row, set_inputs, set_prompt_row};
+    // (talking on one shoulder, picking up on the other)
+    set_inputs([[None, Some(1), None, None, Some(10), Some(9)], [None; 6]]);
+    xbox_font_live();
+    let (box_, text) = (0x30_0000u64, 0x30_2000u64);
+    fake::map(box_, 0x4000);
+    icon_box(box_, text, SWITCH_CODE[ALONE], b"T_KeyL_00\0");
+    hint_layout(0x60_0000, "DoCommand_00", &[box_; 5], 300.0, &[300.0; 6]);
+    let pane = guest_u64(box_ + 8).unwrap();
+    let marked = || {
+        fake::write_u64(pane, 0xffff_ffff << 32); // (no bit set, each allowed)
+        ring_icons_again();
+        guest_u32(pane).unwrap()
+    };
+    set_prompt_row(ALONE, Some(Row::PickUp));
+    text_layout(box_);
+    assert_eq!(icons_of(&fake::read(text, 3)), [pad_code(ALONE, 9, 0, 1)]);
+    assert_eq!(marked(), 0, "the same prompt: left as it is");
+    set_prompt_row(ALONE, Some(Row::Talk));
+    assert_eq!(marked(), 0x12_0000, "another input on it: laid out again");
+    text_layout(box_);
+    assert_eq!(icons_of(&fake::read(text, 3)), [pad_code(ALONE, 10, 0, 1)]);
+    assert_eq!(marked(), 0, "once");
+    crate::in_play::no_prompt_input();
+    set_inputs([[None; 6]; 2]);
 }
 
 #[test]

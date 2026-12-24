@@ -48,6 +48,9 @@ const RES_NAME: u64 = menus::RES_NAME.offset();
 const PANES: u64 = menus::RES_PANE_NAMES.offset();
 /// The kinds' tables: the first, the one after the last, and the space between two.
 const KIND_TABLES: (u64, u64, u64) = (0x40, 0x100, 0x20);
+/// The text boxes' table, and in one's object the pointer to its text.
+const TEXTS: u64 = 0x80;
+const TEXT_SHOWN: u64 = 0x10;
 /// A table's names, objects, hashes and count words.
 const T_NAMES: u64 = 0;
 const T_OBJECTS: u64 = 8;
@@ -279,19 +282,33 @@ fn extend(res: u64, copy: PartCopy) -> Result<bool, String> {
     Ok(true)
 }
 
+/// The ring's L given its icon in the resource `res`, when it is the ring's: the game has a text box there and leaves
+/// it empty. `None` with nothing to do: another layout, or given already.
+fn give_ring_icon(res: u64) -> Option<()> {
+    if mem::read_ptr(res, RES_NAME).and_then(text)? != RING {
+        return None;
+    }
+    let texts = Table::read(res, TEXTS)?;
+    let box_ = mem::read_ptr(texts.objects, 8 * u64::from(texts.index_of("T_KeyL_00")?))?;
+    if mem::read::<u8>(mem::read_ptr(box_, TEXT_SHOWN)?, 0)? != 0 {
+        return None;
+    }
+    let icon = host_sys::mem::sys_alloc(16, 16)?;
+    let bytes = crate::prompts::switch_icon(crate::in_play::ALONE);
+    (mem::write_bytes(icon, 0, &bytes) && mem::write::<u64>(box_, TEXT_SHOWN, icon)).then_some(())
+}
+
 /// `layout.build` (a layout about to be built; x1 its build information): the copies asked for this layout made in
 /// its resource first.
 fn on_layout_build(cx: &mut SiteCx<'_, '_>) -> i32 {
     let wanted = lock(&WANTED).clone();
-    if wanted.is_empty() {
-        return 0;
-    }
     let info = cx.guest().x(BUILD_INFO_REG);
     let Some(holder) = mem::read_ptr(info, 0) else { return 0 };
     let Some(res) = mem::read_ptr(holder, 0) else { return 0 };
     // (one build at a time extends: a resource two threads build at once is extended once)
     static EXTENDING: Mutex<()> = Mutex::new(());
     let _one = lock(&EXTENDING);
+    let _ = give_ring_icon(res);
     let mut extended = false;
     for copy in wanted {
         match extend(res, copy) {
@@ -417,6 +434,31 @@ mod tests {
         // (the header, 1: the footer's panes come after its own)
         assert_eq!(ends_to_raise(&TREE, 1), None);
         assert_eq!(ends_to_raise(&TREE, 99), None);
+    }
+
+    #[test]
+    fn the_rings_l_is_given_its_icon_once() {
+        use host_sys::fake;
+        fake::reset();
+        let (res, names, objects, box_, strings) = (0x10_0000u64, 0x10_1000, 0x10_1100, 0x10_1200, 0x10_2000);
+        fake::map(res, 0x4000);
+        let string = |i: u64, s: &str| {
+            fake::write(strings + 0x20 * i, format!("{s}\0").as_bytes());
+            strings + 0x20 * i
+        };
+        fake::write_u64(names, string(1, "T_KeyL_00"));
+        fake::write_u64(objects, box_);
+        for (at, v) in [(T_NAMES, names), (T_OBJECTS, objects), (T_HASHES, names), (T_COUNT, 8 << 32 | 1)] {
+            fake::write_u64(res + TEXTS + at, v);
+        }
+        fake::write_u64(box_ + TEXT_SHOWN, string(2, ""));
+        fake::write_u64(res + RES_NAME, string(3, "PaGuideKey_00"));
+        assert_eq!(give_ring_icon(res), None, "another layout");
+        fake::write_u64(res + RES_NAME, string(3, RING));
+        assert_eq!(give_ring_icon(res), Some(()));
+        let shown = mem::read_ptr(box_, TEXT_SHOWN).unwrap();
+        assert_eq!(fake::read(shown, 4), "\u{e044}\0".as_bytes(), "the game's L");
+        assert_eq!(give_ring_icon(res), None, "it has one now");
     }
 
     #[test]

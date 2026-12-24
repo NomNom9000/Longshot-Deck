@@ -1631,6 +1631,14 @@ void game_prompts_keyboard_built(int on);
 // `head` readable for 64 bytes (or null: nothing changes).
 void game_prompts_font_served(uint32_t n, const uint8_t *head);
 
+// The font about to be served made ready for the texts to follow `face` and `bind` from their first draw
+// (`game_core::prompts::font_start`), once `game_prompts_font_served` says it is served.
+//
+// # Safety
+//
+// `otf` writable for `n` decrypted bytes after the file header; `bind` readable for `GAME_PROMPTS_BINDS` ints.
+void game_prompts_font_start(uint8_t *otf, size_t n, int face, const int *bind);
+
 // Where the game keeps the served font (`font.glyphRender` found it), 0 not yet.
 uint64_t game_prompts_font_at(void);
 

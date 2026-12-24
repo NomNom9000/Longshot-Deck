@@ -315,6 +315,25 @@ replace = [["return font_live > 0 && rows_set(bind);", "return font_live > 0;"]]
 name = "a failed font write tried at every pass"
 replace = [["if (p == PART_FONT && !font_live) font_live = -1;", "if (p == PART_FONT && !font_live) font_live = 0;"]]
 
+# (prompts_live again, for prompts_font_start: the variants above are of the rows, which it does not set)
+[prompts_live_pass]
+source = "host/prompts.c"
+parts = [{block = "static int texture_binds_moved("}, {block = "static int rows_set("}, {block = "static int hint_rows(const int *bind) {"},
+         {block = "static int live_parts(void) {"}, {block = "int hos_prompts_live_parts(void) {"},
+         {block = "void hos_prompts_live(void) {"}]
+
+[prompts_font_build]
+source = "host/prompts.c"
+block = "static int build("
+
+[[prompts_font_build.mutant]]
+name = "the font served made ready for the In play controls, then written over"
+replace = [["if (follows) font_live = 1;", ""]]
+
+[[prompts_font_build.mutant]]
+name = "the font served as it is, the texts to follow it"
+replace = [["if (follows) game_prompts_font_start(b + 8, (size_t)n - 8, face, bind);", ""]]
+
 [prompts_layout_tail]
 source = "host/prompts.c"
 parts = [{block = "static int in_runs("}, {block = "static size_t read_layout_tail("}]
