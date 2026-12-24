@@ -4404,7 +4404,8 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_8022ffc0", offset = 0x2c4 }
 
-# ---- The named locations: a function or a datum of the game's that the game side's Rust reads by its name
+# ---- The named locations: a function or a datum of the game's, or a field's offset in one of its structs, that the
+# game side's Rust reads by its name
 # (game/crates/game-core/src/locations.rs), each with where it is in each build (docs/dev/reference/hooks.md, "Named
 # locations").
 # the items (game_core::items)

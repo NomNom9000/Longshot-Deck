@@ -1,5 +1,6 @@
-//! The named locations (docs/dev/reference/hooks.md, "Named locations"): a function or a datum of the game's that the
-//! game side's Rust reads by its name (`game/crates/game-core/src/locations.rs`, `Location`), and where each is in each build:
+//! The named locations (docs/dev/reference/hooks.md, "Named locations"): a function or a datum of the game's, or a
+//! field's offset in one of its structs, that the game side's Rust reads by its name
+//! (`game/crates/game-core/src/locations.rs`, `Location`), and where each is in each build:
 //! the core's `game/sites/sites.toml`, its `[[location]]` tables beside its sites, each with a `builds` entry a build. The port of nx2/hooks.py's
 //! `parse_named`, `check_named` and `locations_table_c`.
 //!
@@ -40,7 +41,7 @@ pub enum NamedKind {
 pub struct Named {
     /// Its name, dot-separated words as a site's (`items.pouchAdd`).
     pub name: String,
-    /// A function or a datum.
+    /// A function, a datum or a field.
     pub kind: NamedKind,
     /// Its guest address in the build.
     pub address: u64,

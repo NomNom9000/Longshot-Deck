@@ -10,6 +10,7 @@ use guest::GuestCtx;
 
 use crate::call::{Caller, menus as calls};
 use crate::layout::menus as at;
+use crate::locations::Location;
 use crate::mem::{self, Field};
 use crate::pause_buttons::{
     layout::{TAB_NAMES, TAB_ROW},
@@ -66,8 +67,6 @@ const TEXT_LAYOUT_HEIGHT: Field<f32> = Field::new(0x90);
 const TEXT_LINK: Field<u64> = Field::new(8);
 const TEXT_LINK_BOX: Field<u64> = Field::new(8);
 const BOX_PANE: Field<u64> = Field::new(8);
-const BOX_TEXT: Field<u64> = Field::new(0xf0);
-const BOX_TEXT_LEN: Field<u32> = Field::new(0x124);
 const BOX_FONT_SIZE: Field<f32> = Field::new(0x188);
 // The native TextBox's laid-out ink rectangle: X, Y, width and height in the text pane.
 const BOX_INK_X: Field<f32> = Field::new(0x148);
@@ -1101,8 +1100,9 @@ impl Label {
 
     fn caption(&self) -> Option<String> {
         let text_box = self.text_box()?;
-        let addr = BOX_TEXT.read_ptr(text_box)?;
-        let len = BOX_TEXT_LEN.read(text_box)? as usize;
+        // (its text and its bytes where the core's table puts them: none on a build it gives none, and no caption)
+        let addr = Location::ui_textBoxText.field::<u64>()?.read_ptr(text_box)?;
+        let len = Location::ui_textBoxBytes.field::<u32>()?.read(text_box)? as usize;
         let mut bytes = vec![0; len.min(256)];
         mem::read_bytes(addr, 0, &mut bytes).then_some(())?;
         let value = std::str::from_utf8(&bytes).ok()?.trim_end_matches('\0');
@@ -1786,8 +1786,9 @@ mod tests {
         assert_eq!(NATIVE_HEIGHT.read(pane(2)), Some(130.0), "the shorter lettering uses the same highlight height");
         // ("Map": its p reaches under the baseline, so the box is centred higher in its ink)
         const CAPTION_TEXT: u64 = TEXT_BOX + 0x200;
-        fake::write_u64(TEXT_BOX + BOX_TEXT.offset(), CAPTION_TEXT);
-        fake::write_u32(TEXT_BOX + BOX_TEXT_LEN.offset(), 4);
+        crate::locations::fake::set_fields(crate::layout::queries::BUILD);
+        fake::write_u64(TEXT_BOX + 0xf0, CAPTION_TEXT);
+        fake::write_u32(TEXT_BOX + 0x124, 4);
         for (text, y) in [("Bow\0", 30.956), ("Map\0", 30.956 + 48.0 * DESCENT * 0.5)] {
             fake::write_u32(CAPTION_TEXT, u32::from_le_bytes(text.as_bytes().try_into().unwrap()));
             caption.label.fit(&view.tabs[0], advance);

@@ -89,8 +89,8 @@ pub enum ResolveError {
     DoNotFit(Vec<String>),
     /// Named locations that do not fit the image, the lift or the game's list (a line each).
     #[error(
-        "hooks: {} named location(s) do not fit the image:\n{}\nA location names a function or a datum of one build: \
-         this game's differ there, or the table is wrong (docs/dev/reference/hooks.md)",
+        "hooks: {} named location(s) do not fit the image:\n{}\nA location names a function, a datum or a field's \
+         offset of one build: this game's differ there, or the table is wrong (docs/dev/reference/hooks.md)",
         .0.len(),
         .0.join("\n")
     )]

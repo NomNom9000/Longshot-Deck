@@ -1,12 +1,13 @@
-//! The named locations: a function or a datum of the game's by its name, its guest address in this build.
+//! The named locations: a function or a datum of the game's by its name, its guest address in this build; or a field's
+//! offset in one of the game's structs ([`Location::field`]).
 //!
 //! The core's `game/sites/sites.toml` (its `[[location]]` tables beside its sites, each with an entry a supported game
-//! build) gives the address of each name below; the lift checks every one a build names (a function the lift found, a datum
-//! in main's data, a name of this list: builder/crates/sites, `named`) and writes them into `gen/locations.c`, the
-//! host's `hos_locations_resolved`. A build that does not name one has 0 for it, and what needs it is off there:
-//! [`Location::func`] is `None`, and a datum's reads are refused (nothing below the guest's first megabyte is read). No
-//! address of the game's is written in the game side's code for these. (This is the C's `host/game/locations.c` and
-//! `locations.def`; docs/dev/reference/hooks.md#named-locations.)
+//! build) gives the address (a field's offset) of each name below; the lift checks every one a build names (a function
+//! the lift found, a datum in main's data, a name of this list: builder/crates/sites, `named`) and writes them into
+//! `gen/locations.c`, the host's `hos_locations_resolved`. A build that does not name one has 0 for it, and what needs
+//! it is off there: [`Location::func`] and [`Location::field`] are `None`, and a datum's reads are refused (nothing
+//! below the guest's first megabyte is read). No address of the game's is written in the game side's code for these.
+//! (This is the C's `host/game/locations.c` and `locations.def`; docs/dev/reference/hooks.md#named-locations.)
 //!
 //! The builder reads the list below by its lines (`<ident> = "<name>",`, the ident the name with each dot an
 //! underscore): keep one a line.

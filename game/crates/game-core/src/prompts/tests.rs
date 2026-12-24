@@ -359,6 +359,8 @@ fn stick_icons_follow_the_movement_keys() {
 #[test]
 fn the_engine_callbacks_find_the_font_and_rewrite_the_texts() {
     fake::reset();
+    // (the text boxes' fields where the core's table puts them, as the lift gives them to the game)
+    crate::locations::fake::set_fields(crate::layout::queries::BUILD);
     let f = font();
     let n = f.len() as u32 + 8;
     let mut head = [0u8; 64];
@@ -926,6 +928,8 @@ fn font_found() -> Vec<u8> {
 /// [`font_found`] of this font.
 fn font_found_of(f: Vec<u8>) -> Vec<u8> {
     fake::reset();
+    // (the text boxes' fields where the core's table puts them, as the lift gives them to the game)
+    crate::locations::fake::set_fields(crate::layout::queries::BUILD);
     let n = f.len() as u32 + 8;
     let mut head = [0u8; 64];
     head.copy_from_slice(&f[..64]);

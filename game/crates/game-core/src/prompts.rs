@@ -248,9 +248,17 @@ const NOTE_LINE: [usize; 5] = [6, 7, 3, 2, 0];
 const NOTE_ROW: [usize; 5] = [0, 1, 3, 4, 2];
 /// The line's icons are text panes of their own, `T_Icon_00` to `_04` (the hints' layouts, `PaGuideKeyOcarinaInput_00`
 /// and `_01`: builder/crates/build-assets/src/prompts/layout.rs HINTS), each a text box of one icon: its pane's name
-/// (a pointer to it), and how far apart the game makes the five (one text box each, in the panes' order).
+/// (a pointer to it); how far apart the game makes the five (one text box each, in the panes' order) is a text box's
+/// size ([`box_fields`]).
 const BOX_NAME: u64 = 0x108;
-const NOTE_BOXES_APART: u64 = 0x260;
+
+/// A text box's fields where the core's table puts them in this build (`ui.textBoxText`, `ui.textBoxBytes`,
+/// `ui.textBoxSize`: game/sites/sites.toml): its text (a pointer to UTF-8), its text's bytes, and its size (a part's
+/// boxes' step). `None` on a build that gives none: there the prompts leave the game's texts as it wrote them.
+fn box_fields() -> Option<[u64; 3]> {
+    use crate::locations::{Location, fields};
+    fields([Location::ui_textBoxText, Location::ui_textBoxBytes, Location::ui_textBoxSize]).ok()
+}
 
 /// The Switch button a text's code is of (the Switch's own code, a keyboard slot's, a note line disc's or a code
 /// [`text_code`] gave), `None` for any other code.
@@ -344,7 +352,8 @@ fn note_box(box_: u64, code: u32, slots: &[(u8, u8)], lines: &mut NoteLines) -> 
     let mut name = [0u8; 10];
     guest::read_bytes(guest_u64(box_ + BOX_NAME)?, &mut name).ok()?;
     let j = icon_slot(&name).filter(|&j| j < NOTE_LINE.len())?;
-    let first = box_.checked_sub(j as u64 * NOTE_BOXES_APART)?;
+    let [text_at, bytes_at, boxes_apart] = box_fields()?;
+    let first = box_.checked_sub(j as u64 * boxes_apart)?;
     let wait = crate::video::note_wait_now();
     if lines.wait != wait {
         *lines = NoteLines { wait, first: [0; 2] };
@@ -360,14 +369,14 @@ fn note_box(box_: u64, code: u32, slots: &[(u8, u8)], lines: &mut NoteLines) -> 
         return Some(j);
     }
     let guessed = |k: usize| -> Option<()> {
-        let b = first + k as u64 * NOTE_BOXES_APART;
+        let b = first + k as u64 * boxes_apart;
         let mut name = [0u8; 10];
         if !crate::mem::copy_bytes(crate::mem::copy::<u64>(b, BOX_NAME)?, 0, &mut name) || icon_slot(&name) != Some(k) {
             return None;
         }
         let mut text = [0u8; 3];
-        let at = crate::mem::copy::<u64>(b, 0xf0).filter(|&t| t != 0)?;
-        if crate::mem::copy::<u32>(b, 0x124)? != 3 || !crate::mem::copy_bytes(at, 0, &mut text) {
+        let at = crate::mem::copy::<u64>(b, text_at).filter(|&t| t != 0)?;
+        if crate::mem::copy::<u32>(b, bytes_at)? != 3 || !crate::mem::copy_bytes(at, 0, &mut text) {
             return None;
         }
         shows(k, icon_of(text)?).then_some(())
@@ -834,13 +843,15 @@ pub fn live_font_ready() -> bool {
     FONT_READY.load(Ordering::Acquire)
 }
 
-/// Check or rewrite the button codes of a native text box. The text is at +0xf0 in UTF-8, length at +0x124. Applied to
+/// Check or rewrite the button codes of a native text box: its text in UTF-8 and its length where the core's table puts
+/// them ([`box_fields`]; none on a build it gives none, and the box is left as it is). Applied to
 /// one of the ocarina's note line's icons, it also puts the icon's pane in its place, whatever it returns.
 fn text_update(box_: u64, apply: bool) -> bool {
     if !live_font_ready() {
         return false;
     }
-    let (Some(text), Some(len)) = (guest_u64(box_ + 0xf0), guest_u32(box_ + 0x124)) else { return false };
+    let Some([text_at, bytes_at, _]) = box_fields() else { return false };
+    let (Some(text), Some(len)) = (guest_u64(box_ + text_at), guest_u32(box_ + bytes_at)) else { return false };
     if text == 0 || !(3..=65536).contains(&len) {
         return false;
     }
