@@ -7818,15 +7818,21 @@ impl ModPage {
     const ABOUT: Key = (2, 13);
 
     fn new(page: Vec<Value>) -> Self {
-        let mut u = Ui::new();
         let fill =
             json!({"flexGrow": 1, "flexDirection": "column", "size": {"width": "100%"}, "minSize": {"height": 0}});
         let whole = json!({"flexDirection": "column", "size": {"width": "100%", "height": "100%"}});
+        let menu = json!([["style", 1, fill], ["style", 2, whole], ["create", 1, "Box", {"style": 2}],
+            ["create", 2, "Scroll", {"style": 1}], ["create", 3, "Slot", {"name": "body"}], ["insert", 2, 3, 0],
+            ["insert", 1, 2, 0], ["mount", 1, "settings", null]]);
+        Self::in_menu(menu, page)
+    }
+
+    /// The same in a menu's page of its own, `menu`, whose Slot "body" the Mods tab fills.
+    fn in_menu(menu: Value, page: Vec<Value>) -> Self {
+        let mut u = Ui::new();
         let column = json!({"flexDirection": "column", "size": {"width": "100%"}});
         let row = json!({"size": {"height": 50}, "flexShrink": 0});
-        u.commit(json!([["style", 1, fill], ["style", 2, whole], ["create", 1, "Box", {"style": 2}],
-            ["create", 2, "Scroll", {"style": 1}], ["create", 3, "Slot", {"name": "body"}], ["insert", 2, 3, 0],
-            ["insert", 1, 2, 0], ["mount", 1, "settings", null]]));
+        u.commit(menu);
         let hash = format!("{:x}", crate::ops::slot_hash("test", "body"));
         let press = |key: &str| json!({"onPress": true, "style": 2, "focusKey": key});
         let tab = json!([["style", 1, column], ["style", 2, row], ["create", 1, "Box", {"style": 1}],
@@ -10063,6 +10069,503 @@ fn back_tells_two_pages_of_one_mod_apart() {
         u.tick(&Input { nav: navb::BACK, ..input.clone() });
         let pressed: Vec<u32> = u.core.take_events().iter().filter(|e| e.kind == Ev::Press).map(|e| e.node).collect();
         assert_eq!(pressed, [id]);
+    }
+}
+
+/// #4493: a mod's sub-page left open two slots deep: its Back (90), a long note that hears its size (91), and two rows.
+fn sub_page() -> Vec<Value> {
+    let mut b = vec![
+        json!(["create", 90, "Pressable", {"onPress": true, "style": 2, "focusKey": "@back"}]),
+        json!(["create", 91, "Text", {"onLayout": true}]),
+        json!(["text", 91, "a long note of the mod's ".repeat(40)]),
+        json!(["insert", 1, 90, 0]),
+        json!(["insert", 1, 91, 0]),
+    ];
+    b.extend(ModPage::rows(1, 100..102));
+    b
+}
+
+/// A menu of two tabs: the Mods tab's Slot, a panel itself (`bare`) or in a Box as the menu's own, and two rows (20, 21).
+fn two_tabs(bare: bool) -> Value {
+    let whole = json!({"flexDirection": "column", "size": {"width": "100%", "height": "100%"}});
+    let row = json!({"size": {"height": 50}, "flexShrink": 0});
+    let mut b = vec![
+        json!(["style", 1, whole]),
+        json!(["style", 2, row]),
+        json!(["create", 1, "Box", {"style": 1}]),
+        json!(["create", 6, "Tabs", {"titles": ["Mods", "Own"], "style": 1, "onChange": true}]),
+        json!(["create", 7, "Box", {"style": 1}]),
+        json!(["create", 8, "Box", {"style": 1}]),
+        json!(["create", 3, "Slot", {"name": "body", "onLayout": true}]),
+        json!(["insert", if bare { 6 } else { 7 }, 3, 0]),
+    ];
+    if !bare {
+        b.push(json!(["insert", 6, 7, 0]));
+    }
+    b.extend([json!(["insert", 6, 8, 0]), json!(["insert", 1, 6, 0])]);
+    b.extend(ModPage::rows(8, 20..22));
+    b.push(json!(["mount", 1, "settings", null]));
+    Value::Array(b)
+}
+
+/// The mod's page `m` shows as it did before its slot was hidden: its note `size`, its row with the focus, and Back its
+/// own.
+fn shown_as_before(m: &mut ModPage, size: [f32; 2]) {
+    assert_eq!(note(m), size, "laid out as it was");
+    assert_eq!((m.focus(), m.u.core.lit), (Some((3, 100)), Some((3, 100))), "at the row it was left at");
+    assert_eq!(m.back(), Some((3, 90)), "its Back is reached again");
+}
+
+/// The size of [`sub_page`]'s note.
+fn note(m: &ModPage) -> [f32; 2] {
+    let r = m.u.core.layout_of(3, 91).expect("the note");
+    [r[2], r[3]]
+}
+
+/// #4493: what the menu hides with its slot is not there at any depth, a mod's page in the Mods tab as that tab itself:
+/// Back is the menu's and Confirm presses nothing of it, and it is laid out in no place of no width meanwhile (its note
+/// wrapped at every letter, taller than a style may be: the mod was stopped). Shown again it is as it was.
+#[test]
+fn a_mods_page_in_a_slot_the_menu_hides_is_not_there() {
+    let mut m = ModPage::new(sub_page());
+    m.u.core.set_focus(Some((3, 100)));
+    m.still();
+    let (size, tall) = (note(&m), m.u.core.slot_size.clone());
+    m.events();
+    let _ = m.u.core.output();
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["set", 3, {"style": 70}]]));
+    m.frames();
+    let sizes: Vec<Payload> = m.events().into_iter().filter(|e| e.kind == Ev::Layout).map(|e| e.payload).collect();
+    assert_eq!(sizes, [], "no size of the hidden page's is told");
+    assert_eq!(m.u.core.slot_size, tall, "nor was it laid out to another");
+    assert!(!m.u.core.hits_of((1, 1)).iter().any(|h| h.serial != 1), "none of its controls");
+    assert_eq!(m.back(), None, "Back presses nothing hidden");
+    assert!(m.u.core.output().flags & out::BACK != 0, "the menu goes back");
+    m.press(navb::CONFIRM);
+    assert!(!m.events().iter().any(|e| e.kind == Ev::Press), "Confirm presses nothing hidden");
+    m.turn_menu(json!([["set", 3, {"style": null}]]));
+    shown_as_before(&mut m, size);
+}
+
+/// The page is changed while it is hidden, and laid out as wide as it shows again, in that frame.
+#[test]
+fn a_mods_page_changed_while_the_menu_hides_it_is_right_as_it_shows_again() {
+    let mut m = ModPage::new(sub_page());
+    let was = note(&m);
+    m.events();
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["set", 3, {"style": 70}]]));
+    m.turn(vec![json!(["text", 91, "short"])]);
+    m.turn_tab(json!([["set", 11, {"focusKey": "@switch2"}]]));
+    assert!(!m.events().iter().any(|e| e.kind == Ev::Layout));
+    m.turn_menu(json!([["set", 3, {"style": null}]]));
+    let now = note(&m);
+    assert!(now[0] == was[0] && now[1] < was[1], "{now:?} of {was:?}");
+}
+
+/// The menu asks a question in place of the slot: its button takes the focus from the hidden page's row, lit in the first
+/// frame, and Confirm presses it. The menu scrolled meanwhile stays there as the slot shows again, the focus its own.
+#[test]
+fn a_question_over_a_mods_page_has_the_focus_and_the_wheels_place_is_kept() {
+    let mut m = ModPage::new(ModPage::named(90, Some("first"), 100..130));
+    m.u.core.set_focus(Some((3, 124)));
+    assert_eq!(m.settled(navb::DOWN), 125);
+    m.events();
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["style", 71, {"size": {"height": 50}, "flexShrink": 0}],
+        ["style", 72, {"size": {"height": 2500}, "flexShrink": 0}], ["create", 30, "Pressable", {"onPress": true, "style": 71}],
+        ["create", 31, "Box", {"style": 72}], ["insert", 2, 30, 0], ["insert", 2, 31, 0], ["set", 3, {"style": 70}]]));
+    assert_eq!((m.focus(), m.u.core.lit), (Some((1, 30)), Some((1, 30))), "in the first frame");
+    m.events();
+    m.press(navb::CONFIRM);
+    let pressed: Vec<Key> = m.events().iter().filter(|e| e.kind == Ev::Press).map(|e| (e.mod_serial, e.node)).collect();
+    assert_eq!(pressed, [(1, 30)]);
+    m.u.core.ease_scroll(MENU, 300.0);
+    m.still();
+    m.turn_menu(json!([["set", 3, {"style": null}]]));
+    m.still();
+    assert_eq!((m.focus(), m.menu()), (Some((1, 30)), 300.0), "not turned to the page's place");
+}
+
+/// The menu's tab keys go from a mod's page to a tab of the menu's own rows: the first of them has the focus, lit in the
+/// frame that shows it, and the page is gone, its slot in a Box or a panel itself. The tab come back to has it as it was.
+#[test]
+fn the_tab_keys_leave_a_mods_page_for_the_next_tabs_first_row() {
+    for bare in [false, true] {
+        let mut m = ModPage::in_menu(two_tabs(bare), sub_page());
+        m.press(navb::TAB_NEXT);
+        m.press(navb::TAB_PREV);
+        m.u.core.set_focus(Some((3, 100)));
+        m.still();
+        let size = note(&m);
+        m.events();
+        m.input(navb::TAB_NEXT, vec![], 0.016);
+        assert_eq!((m.focus(), m.u.core.lit), (Some((1, 20)), Some((1, 20))), "bare {bare}: in the first frame");
+        m.frames();
+        assert!(
+            !m.events().iter().any(|e| e.kind == Ev::Layout),
+            "bare {bare}: no size of the hidden page's or slot's"
+        );
+        let mut hidden = m.u.core.hits_of((1, 1));
+        hidden.retain(|h| h.serial != 1);
+        assert!(hidden.is_empty(), "bare {bare}: none of its controls");
+        let _ = m.u.core.output();
+        assert_eq!(m.back(), None, "bare {bare}");
+        assert!(m.u.core.output().flags & out::BACK != 0, "bare {bare}: Back is the menu's");
+        assert_eq!(m.walk(navb::DOWN, 3), [(1, 21); 3], "bare {bare}: Down stays in the tab");
+        m.input(navb::TAB_PREV, vec![], 0.016);
+        shown_as_before(&mut m, size);
+    }
+}
+
+/// A question in place of the slot starts at the button that asks for the focus, though it is not the first; answered and
+/// gone, the mod's page is where it was with the focus on the row it was left at, in that frame, though no name or key
+/// tells them (`named` false) and the menu has a control of its own over it.
+#[test]
+fn a_question_answered_gives_a_mods_page_its_row_back() {
+    for named in [true, false] {
+        let mut page = ModPage::named(90, named.then_some("first"), 100..130);
+        if !named {
+            page.extend((100..130).map(|r| json!(["set", r, {"focusKey": null}])));
+        }
+        let mut m = ModPage::new(page);
+        m.turn_menu(
+            json!([["style", 70, {"display": "none"}], ["style", 71, {"size": {"height": 50}, "flexShrink": 0}],
+            ["create", 40, "Pressable", {"onPress": true, "style": 71}], ["insert", 2, 40, 0]]),
+        );
+        m.u.core.set_focus(Some((3, 124)));
+        assert_eq!(m.settled(navb::DOWN), 125);
+        let at = m.menu();
+        m.turn_menu(json!([["set", 40, {"style": 70}], ["set", 3, {"style": 70}],
+            ["create", 30, "Pressable", {"onPress": true, "style": 71}],
+            ["create", 31, "Pressable", {"onPress": true, "style": 71, "autoFocus": true}],
+            ["insert", 1, 30, 0], ["insert", 1, 31, 0]]));
+        assert_eq!(m.focus(), Some((1, 31)), "named {named}: the question's default");
+        m.frames();
+        m.turn_menu(json!([["remove", 30], ["remove", 31], ["set", 40, {"style": 71}], ["set", 3, {"style": null}]]));
+        assert_eq!((m.focus(), m.u.core.lit), (Some((3, 125)), Some((3, 125))), "named {named}: in the first frame");
+        assert!(m.whole((3, 125)), "named {named}: on screen in it");
+        m.still();
+        assert!(!named || m.menu() == at, "named {named}: scrolled as it was");
+    }
+}
+
+/// The row a mod's page was left at is come back to once: left later from the menu's own row over it, the tab starts at
+/// that one again.
+#[test]
+fn a_tab_left_from_the_menus_own_row_does_not_come_back_to_a_mods() {
+    let mut m = ModPage::in_menu(two_tabs(false), sub_page());
+    m.turn_menu(json!([["create", 22, "Pressable", {"onPress": true, "style": 2}], ["insert", 7, 22, 3]]));
+    for (left, back) in [((3, 100), (3, 100)), ((1, 22), (1, 22))] {
+        m.u.core.set_focus(Some(left));
+        m.press(navb::TAB_NEXT);
+        assert_eq!(m.focus(), Some((1, 20)));
+        m.press(navb::TAB_PREV);
+        assert_eq!(m.focus(), Some(back));
+    }
+}
+
+/// The slot shows again in one frame and the question goes in the next: the row the mod's page has the focus on again is
+/// on screen, though the menu shows its top.
+#[test]
+fn a_mods_page_shown_before_its_question_goes_has_its_row_on_screen() {
+    let mut m = ModPage::new(ModPage::rows(1, 100..130));
+    m.u.core.set_focus(Some((3, 124)));
+    assert_eq!(m.settled(navb::DOWN), 125);
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["style", 71, {"size": {"height": 50}, "flexShrink": 0}],
+        ["create", 30, "Pressable", {"onPress": true, "style": 71}], ["insert", 1, 30, 0], ["set", 3, {"style": 70}]]));
+    assert_eq!(m.focus(), Some((1, 30)));
+    m.turn_menu(json!([["set", 3, {"style": null}]]));
+    assert_eq!(m.focus(), Some((1, 30)), "the question is still there");
+    m.turn_menu(json!([["remove", 30]]));
+    assert_eq!(m.focus(), Some((3, 125)));
+    assert!(m.whole((3, 125)), "on screen in the first frame");
+}
+
+/// The menu's search ends over a mod's page: the focus, which was not on it as it was hidden, goes to the menu's own first
+/// control, not to the row the page had once, so the control the search led to takes it as it shows (`autoFocus`).
+#[test]
+fn a_search_that_ends_over_a_mods_page_leaves_the_focus_to_its_result() {
+    let mut m = ModPage::new(ModPage::named(90, Some("first"), 100..130));
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["style", 71, {"size": {"height": 50}, "flexShrink": 0}],
+        ["create", 40, "Pressable", {"onPress": true, "style": 71}], ["insert", 2, 40, 0]]));
+    m.u.core.set_focus(Some((3, 124)));
+    assert_eq!(m.settled(navb::DOWN), 125);
+    m.u.core.set_focus(Some((1, 40)));
+    m.turn_menu(json!([["set", 3, {"style": 70}], ["create", 30, "Pressable", {"onPress": true, "style": 71}],
+        ["insert", 2, 30, 0]]));
+    m.u.core.set_focus(Some((1, 30)));
+    m.press(0);
+    m.turn_menu(json!([["remove", 30], ["set", 3, {"style": null}]]));
+    assert_eq!(m.focus(), Some((1, 40)));
+    m.turn_tab(json!([["create", 14, "Pressable", {"onPress": true, "autoFocus": true, "style": 2}],
+        ["insert", 1, 14, 0]]));
+    assert_eq!(m.focus(), Some((2, 14)));
+}
+
+/// The same from another tab, the mod's page left by the tab keys: it still shows as the Mods tab comes, the page of the
+/// result a few frames later. The result takes the focus, whichever row that page had before.
+#[test]
+fn a_search_from_another_tab_ends_at_its_result_in_the_mods_tab() {
+    for before in [false, true] {
+        let mut m = ModPage::in_menu(two_tabs(false), sub_page());
+        if before {
+            m.turn_tab(json!([["set", 1, {"page": "the result's"}]]));
+            m.u.core.set_focus(Some(ModPage::SWITCH));
+            m.press(0);
+        }
+        m.turn_tab(json!([["set", 1, {"page": "the mod's"}]]));
+        m.u.core.set_focus(Some((3, 100)));
+        m.press(navb::TAB_NEXT);
+        assert_eq!(m.focus(), Some((1, 20)));
+        m.turn_menu(json!([["create", 30, "Pressable", {"onPress": true, "style": 2}], ["insert", 8, 30, 0]]));
+        m.u.core.set_focus(Some((1, 30)));
+        m.press(0);
+        m.turn_menu(json!([["remove", 30],
+            ["set", 6, {"titles": ["Mods", "Own"], "style": 1, "onChange": true, "selected": 0}]]));
+        m.press(0);
+        assert!(m.u.core.hit((3, 100)).is_some(), "before {before}: the mod's page shows");
+        m.turn_tab(json!([["style", 70, {"display": "none"}], ["set", 20, {"style": 70}],
+            ["set", 1, {"page": "the result's"}],
+            ["create", 14, "Pressable", {"onPress": true, "autoFocus": true, "style": 2}], ["insert", 1, 14, 0]]));
+        assert_eq!((m.focus(), m.u.core.lit), (Some((2, 14)), Some((2, 14))), "before {before}");
+    }
+}
+
+/// The menu hides the slot with the focus in it: another mod's button that asks for the focus does not get it.
+#[test]
+fn another_mods_button_does_not_pull_the_focus_as_the_menu_hides_a_slot() {
+    let mut m = ModPage::new(sub_page());
+    m.turn_menu(json!([["style", 70, {"display": "none"}], ["style", 71, {"size": {"height": 50}, "flexShrink": 0}],
+        ["create", 40, "Pressable", {"onPress": true, "style": 71}], ["insert", 2, 40, 0],
+        ["create", 41, "Slot", {"name": "more"}], ["insert", 2, 41, 0]]));
+    let hash = format!("{:x}", crate::ops::slot_hash("test", "more"));
+    let pull = json!([["style", 1, {"size": {"width": 200, "height": 50}}], ["create", 1, "Box", null],
+        ["create", 2, "Pressable", {"onPress": true, "autoFocus": true, "style": 1}], ["insert", 1, 2, 0],
+        ["mount", 1, "slot", {"hash": hash}]]);
+    ModPage::mount(&mut m.u, &mut Shadow::default(), 4, "me/other", pull);
+    m.frames();
+    m.u.core.set_focus(Some((3, 100)));
+    m.turn_menu(json!([["set", 3, {"style": 70}]]));
+    assert_eq!(m.focus(), Some((1, 40)));
+}
+
+/// What the mouse holds of a mod's page ends in the frame that hides it: let go there, or once the page is back, a slider
+/// tells no change and shows its mod's value again, and a button is not pressed.
+#[test]
+fn what_the_mouse_holds_of_a_mods_page_ends_as_the_menu_hides_it() {
+    let slider =
+        json!({"style": 2, "min": 0, "max": 10, "step": 1, "value": 5, "onChange": true, "commitOnRelease": true});
+    for (kind, props) in [("Slider", slider), ("Pressable", json!({"style": 2, "onPress": true}))] {
+        for back in [false, true] {
+            let mut m = ModPage::new(vec![json!(["create", 92, kind, props]), json!(["insert", 1, 92, 0])]);
+            let r = m.u.core.hit((3, 92)).expect("shown").rect;
+            let y = (r[1] + r[3]) * 0.5;
+            let p = [r[2] - 4.0, y];
+            m.point([(r[0] + r[2]) * 0.5, y], button::LEFT, 0);
+            m.held(p);
+            assert_eq!(m.u.core.widgets.pending.len(), usize::from(kind == "Slider"));
+            m.events();
+            m.u.commit(json!([["style", 70, {"display": "none"}], ["set", 3, {"style": 70}]]));
+            m.held(p);
+            assert!(m.u.core.widgets.pending.is_empty() && m.u.core.widgets.drag.is_none(), "{kind}: held no more");
+            if back {
+                m.u.commit(json!([["set", 3, {"style": null}]]));
+                m.held(p);
+            }
+            m.point(p, 0, button::LEFT);
+            let heard = m.events();
+            assert!(!heard.iter().any(|e| matches!(e.kind, Ev::Change | Ev::Press)), "{kind}, {back}: {heard:?}");
+        }
+    }
+}
+
+/// So do an open dropdown and a row held with the keys: the game is told of no dropdown, the mod that the row is let go,
+/// at its place.
+#[test]
+fn a_dropdown_and_a_held_row_of_a_mods_page_end_as_the_menu_hides_it() {
+    let hide = json!([["style", 70, {"display": "none"}], ["set", 3, {"style": 70}]]);
+    let options = json!({"style": 2, "options": ["a", "b", "c"], "value": 0, "onChange": true});
+    let mut m = ModPage::new(vec![json!(["create", 92, "Choice", options]), json!(["insert", 1, 92, 0])]);
+    m.u.core.set_focus(Some((3, 92)));
+    m.press(navb::CONFIRM);
+    assert_ne!(m.u.core.output().flags & out::DROPDOWN, 0, "open");
+    m.turn_menu(hide.clone());
+    assert_eq!(m.u.core.output().flags & out::DROPDOWN, 0, "shut");
+
+    let mut page = vec![json!(["create", 92, "Box", {"style": 1, "onReorder": true, "onGrab": true}])];
+    page.push(json!(["insert", 1, 92, 0]));
+    page.extend(ModPage::rows(92, 100..103));
+    let mut m = ModPage::new(page);
+    m.u.core.set_focus(Some((3, 100)));
+    let flags = flag::MENU_OPEN | flag::HOSTED | flag::PAD;
+    let host = Some(ModPage::host());
+    m.u.tick(&Input { flags, nav: navb::COMPACT, dt: 0.016, host, ..Input::default() });
+    m.press(navb::DOWN);
+    assert!(m.u.core.reorder_held().is_some_and(|r| r.from != r.to), "held, a place down");
+    m.events();
+    m.turn_menu(hide);
+    assert!(m.u.core.reorder_held().is_none(), "let go");
+    let heard = m.events();
+    assert!(!heard.iter().any(|e| e.kind == Ev::Reorder), "where it was: {heard:?}");
+    let grabs = heard.iter().filter(|e| e.kind == Ev::Grab && matches!(e.payload, Payload::Number(n) if n < 0.0));
+    assert_eq!(grabs.count(), 1, "its mod hears it: {heard:?}");
+}
+
+/// A List has the focus again too, though a button is before it.
+#[test]
+fn a_list_of_a_mods_page_has_the_focus_again() {
+    let page = vec![
+        json!(["create", 92, "Pressable", {"onPress": true, "style": 2}]),
+        json!(["create", 93, "List", {"style": 2, "count": 2, "itemSize": 25, "selected": 0, "onChange": true}]),
+        json!(["insert", 1, 92, 0]),
+        json!(["insert", 1, 93, 0]),
+    ];
+    let mut m = ModPage::in_menu(two_tabs(false), page);
+    m.u.core.set_focus(Some((3, 93)));
+    m.press(navb::TAB_NEXT);
+    assert_eq!(m.focus(), Some((1, 20)));
+    m.press(navb::TAB_PREV);
+    assert_eq!(m.focus(), Some((3, 93)));
+    // (its rows gone meanwhile, or disabled: nothing in it to come back to)
+    for props in [json!({"count": 0}), json!({"count": 2, "disabled": true})] {
+        m.u.core.set_focus(Some((3, 93)));
+        m.press(navb::TAB_NEXT);
+        let mut list = json!({"style": 2, "itemSize": 25, "selected": 0, "onChange": true});
+        list.as_object_mut().expect("props").extend(props.as_object().expect("props").clone());
+        ModPage::mount(&mut m.u, &mut m.page, 3, "me/page", json!([["set", 93, list]]));
+        m.press(navb::TAB_PREV);
+        assert_ne!(m.focus(), Some((3, 93)), "{props}");
+        let had = json!({"style": 2, "count": 2, "itemSize": 25, "selected": 0, "onChange": true});
+        ModPage::mount(&mut m.u, &mut m.page, 3, "me/page", json!([["set", 93, had]]));
+        m.press(0);
+    }
+}
+
+/// A field typed into, or a Keybind that listens, takes the keys no more once its page is hidden with the menu's slot.
+#[test]
+fn a_field_of_a_mods_page_the_menu_hides_takes_no_keys() {
+    for (kind, takes) in [("TextInput", out::TEXT), ("Keybind", out::LISTENS)] {
+        let mut m = ModPage::new(vec![
+            json!(["create", 92, kind, {"onChange": true, "style": 2}]),
+            json!(["insert", 1, 92, 0]),
+        ]);
+        m.u.core.set_focus(Some((3, 92)));
+        m.press(navb::CONFIRM);
+        assert_ne!(m.u.core.output().flags & takes, 0, "{kind}: it takes the keys");
+        m.turn_menu(json!([["style", 70, {"display": "none"}], ["set", 3, {"style": 70}]]));
+        assert_eq!(m.u.core.output().flags & takes, 0, "{kind}: not any more, from the frame that hides it");
+        m.events();
+        m.input(0, vec![b'K'.into()], 0.016);
+        assert!(!m.events().iter().any(|e| e.kind == Ev::Change), "{kind}: it hears none");
+    }
+}
+
+/// A menu of three tabs, its `panels` in their order: a button of its own (5), and two slots that other mods fill (9 by mod
+/// 2, 10 by mod 3) with rows 100 to 102, their page and they `named` or not.
+fn three_tabs(panels: [u32; 3], named: bool) -> Ui {
+    let mut u = Ui::new();
+    let whole = json!({"flexDirection": "column", "size": {"width": "100%", "height": "100%"}});
+    let row = json!({"size": {"height": 50}, "flexShrink": 0});
+    u.commit(json!([["style", 1, whole], ["create", 1, "Box", {"style": 1}],
+        ["create", 6, "Tabs", {"titles": ["Own", "One", "Two"], "style": 1, "onChange": true}],
+        ["create", 7, "Slot", {"name": "one"}], ["create", 8, "Slot", {"name": "two"}],
+        ["create", 9, "Box", {"style": 1}], ["create", 10, "Box", {"style": 1}], ["insert", 9, 7, 0],
+        ["insert", 10, 8, 0], ["style", 2, row], ["create", 5, "Pressable", {"onPress": true, "style": 2}], ["insert", 6, panels[0], 0],
+        ["insert", 6, panels[1], 0], ["insert", 6, panels[2], 0], ["insert", 1, 6, 0],
+        ["mount", 1, "settings", null]]));
+    for (serial, id, name) in [(2, "me/one", "one"), (3, "me/two", "two")] {
+        let hash = format!("{:x}", crate::ops::slot_hash("test", name));
+        let mut ops =
+            vec![json!(["style", 1, whole]), json!(["style", 2, row]), json!(["create", 1, "Box", {"style": 1}])];
+        ops.extend(ModPage::rows(1, 100..103));
+        if named {
+            ops.push(json!(["set", 1, {"style": 1, "page": "its"}]));
+            ops.extend(
+                (100..103).map(|r| json!(["set", r, {"onPress": true, "style": 2, "focusKey": format!("{r}")}])),
+            );
+        }
+        ops.push(json!(["mount", 1, "slot", {"hash": hash}]));
+        ModPage::mount(&mut u, &mut Shadow::default(), serial, id, Value::Array(ops));
+    }
+    for _ in 0..3 {
+        u.tick(&three_tabs_input(0));
+    }
+    u
+}
+
+fn three_tabs_input(nav: u32) -> Input {
+    let flags = flag::MENU_OPEN | flag::HOSTED;
+    Input { flags, nav, dt: 0.016, host: Some(ModPage::host()), ..Input::default() }
+}
+
+/// Each tab left has a row to come back to of its own: another one left meanwhile does not take it.
+#[test]
+fn each_tab_left_has_the_row_it_was_left_at() {
+    let mut u = three_tabs([9, 5, 10], false);
+    let mut go = |nav: u32, from: Option<Key>| {
+        if from.is_some() {
+            u.core.set_focus(from);
+        }
+        u.tick(&three_tabs_input(nav));
+        u.tick(&three_tabs_input(0));
+        u.core.focused().1
+    };
+    assert_eq!(go(navb::TAB_NEXT, Some((2, 101))), Some((1, 5)));
+    assert_eq!(go(navb::TAB_NEXT, None), Some((3, 100)));
+    assert_eq!(go(navb::TAB_PREV, Some((3, 102))), Some((1, 5)));
+    assert_eq!(go(navb::TAB_PREV, None), Some((2, 101)), "the first one's own row");
+    assert_eq!(go(navb::TAB_NEXT, None), Some((1, 5)));
+    assert_eq!(go(navb::TAB_NEXT, None), Some((3, 102)), "the last one's own row");
+}
+
+/// A search ends at another tab than the one the player left a mod's row in: that row has no say, and the focus goes to the
+/// menu's own first control, where the result can take it.
+#[test]
+fn a_row_left_in_another_tab_has_no_say_where_a_search_ends() {
+    let mut u = three_tabs([9, 5, 10], true);
+    let own = json!({"onPress": true, "style": 2});
+    u.commit(json!([
+        ["create", 40, "Pressable", own],
+        ["insert", 1, 40, 6],
+        ["create", 30, "Pressable", own],
+        ["insert", 1, 30, 6]
+    ]));
+    // (the last tab's page has its row, but the menu's own control had the focus as it was left)
+    for (nav, focus) in [
+        (navb::TAB_NEXT, (1, 5)),
+        (navb::TAB_NEXT, (3, 102)),
+        (0, (1, 40)),
+        (navb::TAB_PREV, (1, 5)),
+        (navb::TAB_PREV, (2, 101)),
+        (navb::TAB_NEXT, (1, 30)),
+    ] {
+        u.tick(&three_tabs_input(nav));
+        u.tick(&three_tabs_input(0));
+        u.core.set_focus(Some(focus));
+    }
+    u.tick(&three_tabs_input(0));
+    u.commit(json!([["remove", 30],
+        ["set", 6, {"titles": ["Own", "One", "Two"], "style": 1, "onChange": true, "selected": 2}]]));
+    u.tick(&three_tabs_input(0));
+    assert!(u.core.hit((3, 100)).is_some(), "the last tab shows");
+    assert_eq!(u.core.focused().1, Some((1, 40)));
+}
+
+/// The tab keys go from one tab filled by a slot to another seen before, the focus on the tabs' titles or in the first:
+/// its first row has the focus in the frame that shows it.
+#[test]
+fn the_tab_keys_reach_the_rows_of_a_slot_seen_before() {
+    let mut u = three_tabs([5, 9, 10], false);
+    let input = three_tabs_input;
+    for nav in [0, 0, navb::TAB_NEXT, 0, 0, navb::TAB_NEXT, 0, 0, navb::TAB_PREV, 0, 0] {
+        u.tick(&input(nav));
+    }
+    for (from, nav, to) in [((1, 6), navb::TAB_NEXT, 3), ((3, 101), navb::TAB_PREV, 2), ((1, 6), navb::TAB_NEXT, 3)] {
+        u.core.set_focus(Some(from));
+        u.tick(&input(0));
+        u.tick(&input(nav));
+        let f = u.core.focused().1.expect("a focus");
+        assert_eq!((f.0, u.core.lit), (to, Some(f)), "from {from:?}: a row of the tab shown");
+        u.tick(&input(0));
     }
 }
 

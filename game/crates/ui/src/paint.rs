@@ -765,7 +765,8 @@ impl P<'_, '_> {
         let radii = c.visual.radius.map(|x| x * s);
         let theme = if builtin { Theme::builtin() } else { self.cx.theme };
         let key: Key = (self.doc.serial, id);
-        if props.want & want::LAYOUT != 0 {
+        // (a Slot that is a panel its Tabs does not show has no place, so no size to tell)
+        if props.want & want::LAYOUT != 0 && !(hidden && kind == Kind::Slot) {
             self.out.sizes.push((id, [v[2], v[3]]));
         }
         // Use the actual track and thumb geometry, including while the thumb is being dragged.
@@ -993,6 +994,8 @@ impl P<'_, '_> {
                     _ => self.shape(r, col(ColorToken::SurfaceSunken), radii, ([0.0; 4], [0.0; 4]), clip),
                 }
             }
+            // (a panel its Tabs does not show: no place, as in a Box that is not shown)
+            Kind::Slot if hidden => {}
             Kind::Slot => {
                 let mut visible = r;
                 for sk in scrollers.iter() {

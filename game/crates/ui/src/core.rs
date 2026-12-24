@@ -271,6 +271,12 @@ fn topmost(doc: &ModDoc, id: u32) -> u32 {
     at
 }
 
+/// Whether a control asks for the focus as it shows (`autoFocus`); a List too, as the window's first may be one: an
+/// autoFocus table drawn a flush after the window opened.
+fn asks_focus(h: &Hit) -> bool {
+    h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List)
+}
+
 /// The control of `hits` that a page's focus starts at: its first past a tab strip, its title and Back.
 fn first_of(hits: &[Hit]) -> Option<Key> {
     let takes = |h: &&Hit| h.kind.focusable() && !h.props.disabled && h.kind != Kind::Tabs && !h.props.banner;
@@ -510,6 +516,12 @@ pub struct Core {
     /// A Tabs switched to a tab by the player (its key and the tab): its panel's first control takes the focus once
     /// the panel shows it, unless the player moves the focus first.
     tab_focus: Option<(Key, u32)>,
+    /// The controls the focus left as the slot each is in was hidden, the newest last, one for each root: come back to,
+    /// its page has the focus there again ([`Core::remembered`]).
+    hidden_focus: Vec<Key>,
+    /// The window whose focus is chosen once this frame is whole: the fillers of a slot it shows anew come in the next
+    /// pass ([`Core::refocus`]).
+    focus_waits: Option<Key>,
     /// How much of the hosted page's bottom the hint bar takes now (pixels), easing to its height or to none.
     bar_in: f32,
     /// The row the focus lights (keys and pad mode), as last painted: its mod's serial and id.
@@ -926,6 +938,8 @@ impl Core {
             pointer_at: [0.0; 2],
             last_dt: 0.0,
             tab_focus: None,
+            hidden_focus: Vec::new(),
+            focus_waits: None,
             bar_in: 0.0,
             lit_row: None,
             lit: None,
@@ -1798,6 +1812,7 @@ impl Core {
         self.hud_places.retain(|k, _| k.0 != s);
         self.slot_at.retain(|k, _| k.0 != s);
         self.slot_size.retain(|k, _| k.0 != s);
+        self.hidden_focus.retain(|k| k.0 != s);
         self.pages.retain(|k, _| k.0 != s);
         self.page_in.retain(|k, p| k.0 != s && p.0 != s);
         if let Some(h) = &mut self.held {
@@ -1964,7 +1979,9 @@ impl Core {
         }
     }
 
-    /// The fillers of the slots in `k` (a root shown, or a filler), each slot's in mount order, and theirs after them.
+    /// The fillers shown in the slots of `k` (a root shown, or a filler), each slot's in mount order, and theirs after
+    /// them. A slot with no place (not painted yet, or in what is hidden) has none shown, nor has any slot inside them,
+    /// whatever place that had last.
     fn fillers_in(&self, k: Key, depth: usize, out: &mut Vec<(Key, Key)>) {
         if depth > 3 {
             return;
@@ -1973,6 +1990,7 @@ impl Core {
             .filler_of
             .iter()
             .filter(|(_, slot)| slot.0 == k.0 && self.mods.get(&k.0).is_some_and(|d| d.root_of(slot.1) == k.1))
+            .filter(|(_, slot)| self.slot_at.contains_key(slot))
             .map(|(f, s)| (*f, *s))
             .collect();
         mine.sort_unstable();
@@ -2302,6 +2320,7 @@ impl Core {
             return None;
         }
         self.touch_kept_pages();
+        let left = self.hidden_focus.clone();
         // (the frame is whole: a slot first painted has its fillers in this frame, at their size, and a page turned to is
         //  at its own offset)
         for pass in 0..PASSES {
@@ -2320,7 +2339,9 @@ impl Core {
             self.mark_dirty(&order);
             self.place_and_paint(&order, &fillers, hosted);
         }
-        self.settle_pages(&order, &fillers, hosted);
+        self.release_hidden();
+        let came_back = self.focus.is_some_and(|f| left.contains(&f));
+        self.settle_pages(&order, &fillers, hosted, came_back);
         if std::mem::take(&mut self.dense_reveal)
             && let Some(f) = self.focus
         {
@@ -2356,7 +2377,6 @@ impl Core {
         for k in &order {
             self.fillers_in(*k, 0, &mut fillers);
         }
-        fillers.retain(|(_, slot)| self.slot_at.contains_key(slot));
         order.extend(fillers.iter().map(|f| f.0));
         (order, hud_end, fillers)
     }
@@ -2488,19 +2508,30 @@ impl Core {
     }
 
     /// The focus was in a slot filler that shows no more (a mod's page, Back pressed to the Mods tab's list, or the menu's
-    /// tab switched): the window's page takes it as for a control of its own that went, the row it had last, else its
-    /// first. Whether it did.
+    /// tab switched), or went with a question as the slot under it showed again: the window's page takes it as for a
+    /// control of its own that went, the row a hidden one was left at, else the one that asks for it, else the row it had
+    /// last, else its first. Whether it did.
     fn refocus(&mut self) -> bool {
+        let waits = self.focus_waits.take().filter(|w| self.window_focus == Some(*w));
+        if waits.is_some_and(|w| self.focus_new_tab(w)) {
+            return true;
+        }
+        let lost = waits.filter(|_| self.focus.is_some_and(|f| self.hit(f).is_none()));
         // (not a control its mod took away, whose page may draw it anew; nor another window than the one it was lit in)
-        let hidden = |f: Key| self.there(f) && self.root_key(f).is_some_and(|r| !self.roots.contains_key(&r));
+        let hidden = |f: Key| self.there(f) && !self.root_shown(f);
         let lit_in = self.window_focus.filter(|w| self.lit_in == Some(*w) && self.roots.contains_key(w));
-        let Some(w) = lit_in.filter(|_| self.focus.is_some_and(hidden)) else { return false };
+        let Some(w) = lost.or_else(|| lit_in.filter(|_| self.focus.is_some_and(hidden))) else { return false };
         // (a hidden panel's controls are painted with no size: not those)
         let mut shown = self.hits_of(w);
         shown.retain(|h| h.rect[2] > h.rect[0] && h.rect[3] > h.rect[1]);
-        if let Some(to) = self.remembered(w) {
+        // (a question's default, or what the menu's search led to in the Mods tab; not another mod's, which could pull the
+        //  player's focus to its button)
+        let own = |s: u32| s == w.0 || self.mods.get(&s).is_some_and(|d| d.id.starts_with("system/"));
+        let asks = shown.iter().find(|h| asks_focus(h) && own(h.serial)).map(|h| (h.serial, h.id));
+        let left = self.left_at(&shown);
+        if let Some(to) = left.or_else(|| self.remembered(w).filter(|_| asks.is_none())) {
             self.set_focus_still(to);
-        } else if let Some(to) = first_of(&shown) {
+        } else if let Some(to) = asks.or_else(|| first_of(&shown)) {
             self.set_focus(Some(to));
         } else {
             return false;
@@ -2921,6 +2952,37 @@ impl Core {
             if let Some(r) = self.roots.get_mut(&w) {
                 r.dirty = true;
             }
+        }
+    }
+
+    /// What the player holds of a page ends as the slot it is in is hidden, before the frame is told of it: a button, a
+    /// drag (a slider shows its mod's value again, a row goes back to its place), an open dropdown. A field typed into
+    /// and a Keybind that listens end in any root not shown (a window closed too).
+    fn release_hidden(&mut self) {
+        let away = |k: Key| self.root_key(k).is_some_and(|r| !self.placed(r));
+        let press = self.press.is_some_and(away);
+        let drag = self.drag_target().is_some_and(|(k, _)| away(k));
+        let row = self.reorder_held().is_some_and(|r| away(r.list));
+        let popup = self.widgets.popup.is_some_and(|p| away(p.key));
+        let edit = self.editor.as_ref().is_some_and(|(k, _, _)| !self.root_shown(*k));
+        let listens = self.widgets.listening.is_some_and(|k| !self.root_shown(k));
+        if press {
+            self.press = None;
+        }
+        if drag {
+            self.end_drag();
+        }
+        if row {
+            self.reorder_cancel();
+        }
+        if popup {
+            self.close_popup();
+        }
+        if edit {
+            self.end_edit(true);
+        }
+        if listens {
+            self.set_listening(None);
         }
     }
 
@@ -3448,6 +3510,11 @@ impl Core {
         let mut cascade = self.cascade;
         let mut hud_stack: HashMap<u8, f32> = HashMap::new();
         for k in order {
+            // (a filler whose slot, or one round it, lost its place in this pass: there is no width to lay it out to, and
+            //  the next pass leaves it out)
+            if !self.placed(*k) {
+                continue;
+            }
             let Some(r) = self.roots.get(k) else { continue };
             let surface = self.mods.get(&k.0).and_then(|d| d.nodes.get(&k.1)).and_then(|n| n.mount);
             let was_dirty = r.dirty;
@@ -3619,16 +3686,6 @@ impl Core {
             }
             // (its slots where they are now: their fillers follow)
             let slots = self.roots.get(k).map(|r| r.painted.slots.clone()).unwrap_or_default();
-            // (a slot it does not show now has no place, nor have its fillers)
-            if let Some(d) = self.mods.get(&k.0) {
-                let before = self.slot_at.len();
-                self.slot_at.retain(|s, _| {
-                    s.0 != k.0
-                        || slots.iter().any(|x| x.0 == s.1)
-                        || (d.nodes.contains_key(&s.1) && d.root_of(s.1) != k.1)
-                });
-                self.again |= self.slot_at.len() != before;
-            }
             for (id, rect, visible, scrollers, inert) in slots {
                 let sk = (k.0, id);
                 let now = SlotAt { rect, visible, scrollers, inert };
@@ -4567,18 +4624,23 @@ impl Core {
             self.widgets.banner = painted.banner.take();
         }
         self.work.paints += 1;
-        // (a List takes the focus as the window's first does: an autoFocus table drawn a flush after the window opened)
-        let auto_of =
-            |h: &paint::Hit| h.props.auto_focus && !h.props.disabled && (h.kind.focusable() || h.kind == Kind::List);
         let mut was_auto: Vec<u32> = Vec::new();
         if let Some(r) = self.roots.get_mut(&k) {
-            was_auto = r.painted.hits.iter().filter(|h| auto_of(h)).map(|h| h.id).collect();
+            was_auto = r.painted.hits.iter().filter(|h| asks_focus(h)).map(|h| h.id).collect();
             for (id, o) in &painted.tab_offs {
                 self.widgets.tab_off.insert((k.0, *id), *o);
             }
             r.painted = painted;
             r.dirty = false;
             r.repaint = false;
+            // (a slot it does not show now has no place, nor have its fillers: before the focus looks for a control)
+            let (before, slots) = (self.slot_at.len(), &r.painted.slots);
+            self.slot_at.retain(|s, _| {
+                s.0 != k.0
+                    || slots.iter().any(|x| x.0 == s.1)
+                    || (doc.nodes.contains_key(&s.1) && doc.root_of(s.1) != k.1)
+            });
+            self.again |= self.slot_at.len() != before;
         }
         if self.hosted.is_some_and(|h| h.0 == k) {
             self.pause_coverage.get_mut().take();
@@ -4602,8 +4664,13 @@ impl Core {
             self.clip_pause_hits(&mut hits, clip, false, Some(k));
             Some(hits)
         });
-        // (a tab the player switched to: its first control takes the focus once its panel shows)
-        if self.window_focus == Some(k) {
+        // (a tab the player switched to: its first control takes the focus once its panel shows, with the fillers of its
+        //  slot in it: the player's row may be one of theirs)
+        let waits = self.window_focus == Some(k) && self.fillers_come(k);
+        let left_comes = waits && self.hidden_focus.iter().any(|f| self.comes_with(k, *f));
+        if waits && self.tab_focus.is_some() {
+            self.focus_waits = Some(k);
+        } else if self.window_focus == Some(k) {
             self.focus_new_tab(k);
         }
         // (a root that stays open: the focused control gone (a page swapped for a question in the same hosted page),
@@ -4629,8 +4696,8 @@ impl Core {
             let auto = self.roots.get(&k).and_then(|r| {
                 let hits = visible.as_deref().unwrap_or(&r.painted.hits);
                 hits.iter()
-                    .find(|h| auto_of(h) && !was_auto.contains(&h.id))
-                    .or_else(|| if lost { hits.iter().find(|h| auto_of(h)) } else { None })
+                    .find(|h| asks_focus(h) && !was_auto.contains(&h.id))
+                    .or_else(|| if lost { hits.iter().find(|h| asks_focus(h)) } else { None })
                     .map(|h| h.id)
             });
             // (none asks: a page come back to, the control it had; else its first control past a tab strip and its title
@@ -4639,6 +4706,9 @@ impl Core {
                 if self.focus != Some((k.0, id)) {
                     self.set_focus(Some((k.0, id)));
                 }
+            } else if lost && left_comes && self.focus.is_some() {
+                // (a question over the row it was on, gone)
+                self.focus_waits = Some(k);
             } else if let Some(to) = if lost { self.remembered(k) } else { None } {
                 self.set_focus_still(to);
             } else if lost && self.focus.is_some() {
@@ -4662,13 +4732,15 @@ impl Core {
                 self.want_focus.remove(i);
                 return;
             }
-            let asked =
-                self.roots.get(&k).is_some_and(|r| visible.as_deref().unwrap_or(&r.painted.hits).iter().any(auto_of));
+            let asked = self
+                .roots
+                .get(&k)
+                .is_some_and(|r| visible.as_deref().unwrap_or(&r.painted.hits).iter().any(asks_focus));
             // Navigation can unlock before the incoming page finishes fading in.
             if !asked
                 && visible.is_some()
                 && self.hosted_alpha < 1.0
-                && self.roots.get(&k).is_some_and(|r| r.painted.hits.iter().any(auto_of))
+                && self.roots.get(&k).is_some_and(|r| r.painted.hits.iter().any(asks_focus))
             {
                 return;
             }
@@ -4681,7 +4753,7 @@ impl Core {
             let first = self.roots.get(&k).and_then(|r| {
                 let hits = visible.as_deref().unwrap_or(&r.painted.hits);
                 hits.iter()
-                    .find(|h| auto_of(h))
+                    .find(|h| asks_focus(h))
                     .or_else(|| {
                         // (a List takes the focus as the D-pad's walk does: its rows are its own. A tab bar's titles only
                         //  when there is nothing else: Up from its panel's first control reaches them. A search over the
@@ -4954,6 +5026,27 @@ impl Core {
         self.out_of(r).any(|(_, root)| root == w)
     }
 
+    /// Whether root `r` fills no slot, or one that has a place now, as have all round it.
+    fn placed(&self, r: Key) -> bool {
+        self.out_of(r).all(|(slot, _)| self.slot_at.contains_key(&slot))
+    }
+
+    /// Whether a slot root `k` shows anew has fillers, not in it yet: they come in the next pass.
+    fn fillers_come(&self, k: Key) -> bool {
+        let slots = self.roots.get(&k).map_or(&[][..], |r| &r.painted.slots);
+        let mut anew = slots.iter().map(|s| (k.0, s.0)).filter(|s| !self.slot_at.contains_key(s));
+        anew.any(|s| self.filler_of.values().any(|f| *f == s))
+    }
+
+    /// Whether control `f` is in what fills a slot root `k` shows anew ([`Self::fillers_come`]).
+    fn comes_with(&self, k: Key, f: Key) -> bool {
+        let Some(slots) = self.roots.get(&k).map(|r| &r.painted.slots) else { return false };
+        self.root_key(f).is_some_and(|r| {
+            self.out_of(r)
+                .any(|(s, root)| root == k && !self.slot_at.contains_key(&s) && slots.iter().any(|x| x.0 == s.1))
+        })
+    }
+
     /// Where a pause widget or slot filler is clipped, including its open dropdown, in target pixels.
     fn drawn_cut(&self, k: Key) -> Option<[f32; 4]> {
         let root = self.mods.get(&k.0).map(|d| (k.0, d.root_of(k.1)))?;
@@ -4996,6 +5089,11 @@ impl Core {
     /// Whether its mod has node `k`, shown or not.
     fn there(&self, k: Key) -> bool {
         self.mods.get(&k.0).is_some_and(|d| d.nodes.contains_key(&k.1))
+    }
+
+    /// Whether the root node `k` is in is shown.
+    fn root_shown(&self, k: Key) -> bool {
+        self.root_key(k).is_some_and(|r| self.roots.contains_key(&r))
     }
 
     /// The document node `k` is in: its root.
@@ -5145,12 +5243,22 @@ impl Core {
             .any(|n| n.props.page.as_deref() == Some(page))
     }
 
-    /// The control focused last in one of the pages that root `w` and its slots' fillers show (innermost last), if it
-    /// is there.
+    /// The control the focus left as the slot it is in was hidden, when it is one of `hits` again (the newest of them).
+    fn left_at(&self, hits: &[Hit]) -> Option<Key> {
+        let takes = |h: &Hit| h.takes_focus() && !h.props.disabled && (h.kind != Kind::List || h.props.count > 0);
+        let there = |k: &&Key| hits.iter().any(|h| (h.serial, h.id) == **k && takes(h));
+        self.hidden_focus.iter().rev().find(there).copied()
+    }
+
+    /// The control the focus left as the menu hid it, shown again; else the one focused last in one of the pages that root
+    /// `w` and its slots' fillers show (innermost last), if it is there.
     fn remembered(&self, w: Key) -> Option<Key> {
         let mut roots = vec![(w, w)];
         self.fillers_in(w, 0, &mut roots);
         let hits = self.hits_of(w);
+        if let Some(left) = self.left_at(&hits) {
+            return Some(left);
+        }
         roots.iter().rev().find_map(|(r, _)| {
             let pages = &self.roots.get(r)?.painted.pages;
             pages.iter().rev().find_map(|(p, _)| {
@@ -5276,9 +5384,9 @@ impl Core {
     /// opened round the page) moves nothing under it. The control with the focus shows, whatever changed meanwhile: with
     /// the keys and the pad, whose Confirm presses it, and one that asks for the focus always. (A page whose rows come in
     /// a later frame than it has no focus yet: it is not put back. The kit's `Pages` shows a page once it is whole.) A
-    /// page's own Scroll waits for its content the same way.
-    fn settle_pages(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>) {
-        if self.turned.is_empty() && self.held.is_none() {
+    /// page's own Scroll waits for its content the same way. `came_back`: the focus is on a row shown again.
+    fn settle_pages(&mut self, order: &[Key], fillers: &[(Key, Key)], hosted: Option<Key>, came_back: bool) {
+        if self.turned.is_empty() && self.held.is_none() && !came_back {
             return;
         }
         let mut held = self.held.take();
@@ -5295,7 +5403,7 @@ impl Core {
         }
         held = held.filter(|h| !h.back.is_empty());
         // (the row with the focus is kept in view while its page waits, and as the wait runs out)
-        let mut row = held.as_ref().is_some_and(|h| h.page.is_some() && !self.moved_on(h));
+        let mut row = came_back || held.as_ref().is_some_and(|h| h.page.is_some() && !self.moved_on(h));
         if let Some(h) = held.take_if(|h| self.clock - h.grown > HOLD || self.moved_on(h)) {
             ended.extend(h.back);
         }
@@ -5426,6 +5534,12 @@ impl Core {
         if self.focus == to {
             return;
         }
+        let mut rows = std::mem::take(&mut self.hidden_focus);
+        let hidden = |k: Key| self.root_key(k).filter(|r| !self.placed(*r));
+        let left = self.focus.and_then(|k| Some((k, hidden(k)?)));
+        rows.retain(|k| hidden(*k).is_some_and(|r| left.is_none_or(|l| l.1 != r)));
+        rows.extend(left.map(|l| l.0));
+        self.hidden_focus = rows;
         if let Some(was) = self.focus {
             self.post_if(was, want::BLUR, Ev::Blur, Payload::None);
             self.restyle_root_of(was);
