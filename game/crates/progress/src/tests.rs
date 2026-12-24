@@ -173,6 +173,27 @@ fn a_name_and_its_detail_never_say_its_area_or_its_name_again() {
     }
 }
 
+/// A list shows its lines' icons and names, kind by kind, a line's detail only once it is chosen: two lines of a kind in
+/// one list (the story's, or an area's: the Progress window's, its Map tab's and the launcher's) never have the same
+/// name, in any language. Borrowing a mask at the Happy Mask Shop and paying for it both read "Keaton Mask", as if the
+/// mask counted twice.
+#[test]
+fn two_lines_of_a_kind_in_a_list_never_have_the_same_name() {
+    let c = shipped();
+    let mut same = Vec::new();
+    for (n, l) in LANGUAGES.iter().enumerate() {
+        let mut named = HashMap::new();
+        for i in &c.items {
+            let list = if i.place == "Story" { &i.place } else { &i.area };
+            let name = &STRINGS[n][&i.id];
+            if let Some(other) = named.insert((list, &i.kind, name.to_lowercase()), &i.id) {
+                same.push(format!("{l}: {name:?} in {list}: {other} and {}", i.id));
+            }
+        }
+    }
+    assert!(same.is_empty(), "lines a list shows alike:\n{}", same.join("\n"));
+}
+
 /// The corner panel shows a hint on one line of 278 px (companions.tsx) and cuts the rest: what a player misses must not
 /// be what is cut. A limit in characters is a heuristic, not a width: the hints of this length, measured in the panel's
 /// font, fit. What a hint has no room for goes in the detail.

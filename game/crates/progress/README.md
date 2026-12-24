@@ -55,7 +55,9 @@ rank in the game only. The tests resolve against made-up ids
 The texts, by key: a line's name under its id, and `<id>.reward`, `<id>.needs`, `<id>.detail` (each only when it has
 one); `chapter.<n>`, `place.<key>`, `kind.<key>`, `reward.<key>`. The names of a chest, a Piece of Heart, a Heart
 Container, a Gold Skulltula, a Great Fairy, a magic bean, a trade and the Skulltula House's rewards are short, the thing
-alone ("Cliff Chest", "Gohma", "Keaton Mask", "10 tokens"): a list says the kind by its icon and group. A name never says
+alone ("Cliff Chest", "Gohma", "Keaton Mask", "10 tokens"): a list says the kind by its icon and group. Two lines of a
+kind in one area never have the same name: with the same thing, each says after it what is done ("Keaton Mask: borrow",
+"Keaton Mask: pay"), in few letters, as the side panel cuts a name at the end of its line (278 px). A name never says
 its area (a list shows it under its area's name, a label in the world by its spot: "Bridge Clearing", not "Lost Woods,
 bridge"), and a detail, shown under its name, never starts by saying the name or the area again ("Opened at night: ...",
 not "Shield grave, opened at night: ..."); a line listed under Story or Side quests keeps its area in its detail. Where a name
