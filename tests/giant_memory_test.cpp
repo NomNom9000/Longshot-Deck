@@ -398,10 +398,14 @@ static void workers_build_everything() {
     std::vector<std::atomic<int>> built(o.words.size());
     std::atomic<unsigned> in_flight{0}, peak{0};
     std::atomic<bool> stop{false};
+    // (the first giant stays in flight, and the first warning lasts, until a second giant has met them: on a loaded PC
+    // one worker at a time may run for longer than the whole order takes, and nothing would ever pause)
+    const auto once_paused = [&] { return eventually([&] { return turns.count(MemoryTurn::Paused) > 0; }); };
     std::thread weather([&] {   // (warning, normal, short, normal...: the memory every 30 ms)
         for (int k = 0; !stop; k++) {
             const int phase = k % 4;
             fake.set(phase == 0 ? 2 : phase == 2 ? 1 : 1, phase == 2 ? 9000 : 40000);
+            if (k == 0) once_paused();
             sleep_ms(30);
         }
     });
@@ -429,12 +433,14 @@ static void workers_build_everything() {
                     unsigned p = peak.load();
                     while (f > p && !peak.compare_exchange_weak(p, f)) {}
                 }
+                if (at == 0) once_paused();
                 sleep_ms(held ? 5 : 1);
                 built[at]++;
                 if (held) in_flight--, g.end();
             }
         });
     std::thread ender([&] {   // (the weather ends normal, so that the last deferred ones go)
+        once_paused();
         sleep_ms(400);
         stop = true;
     });
