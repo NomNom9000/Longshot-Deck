@@ -13,6 +13,7 @@ static struct { uint32_t found; } tex;
 static uint64_t layout_at;
 static uint64_t game_prompts_layouts_at(void) { return layout_at; }
 static uint64_t game_prompts_font_at(void) { return 0; }
+static int game_in_play_moves_hints(void) { return 0; }
 static int game_prompts_textures_found(uint32_t *found) { if (found) *found = 0; return 0; }
 static void game_prompts_now(int face, const int *bind) { (void)face; (void)bind; }
 static uint64_t lay_n;

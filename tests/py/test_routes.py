@@ -63,7 +63,7 @@ class Routes(unittest.TestCase):
         self.assertTrue((folder / "README.md").is_file())
 
     def test_pause_flags_match_the_playback_parser(self):
-        for field in ("cancel", "reorder"):
+        for field in ("cancel", "reorder", "rolls"):
             for value in (0, 1, -1, 2, 1.0, 1.5, True, False, "1", None):
                 with self.subTest(field=field, value=value):
                     pad = dict(json.loads(GOOD[2]), **{field: value})

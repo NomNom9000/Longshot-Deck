@@ -61,7 +61,9 @@ const REC_KIND_INDEX: u64 = 0x42;
 /// ... its place across, from its parent (f32).
 const REC_X: u64 = 0x1c;
 /// The ocarina's hints (as `builder/crates/build-assets/src/prompts/layout.rs` has them).
-const HINTS: [&str; 3] = ["PaGuideKeyOcarinaInput_00", "PaGuideKeyOcarinaInput_01", "PaGuideKeyCapture_00"];
+const HINTS: [&str; 3] = ["PaGuideKeyOcarinaInput_00", "PaGuideKeyOcarinaInput_01", KEY_HINT];
+/// The hint of what buttons do now ([`tells_play_buttons`]); the scarecrow's song uses it too.
+const KEY_HINT: &str = "PaGuideKeyCapture_00";
 /// Their icons that stay where they are built: the text and the first two are their animations' to place, which the
 /// game reads from the file.
 const HINT_ICONS: [&str; 3] = ["T_Icon_02", "T_Icon_03", "T_Icon_04"];
@@ -337,6 +339,41 @@ pub(crate) fn place_hint_icon(pane: u64) -> bool {
         (ours && menus::OVERLAY_LOCAL_X.write(pane, x)).then_some(())
     };
     moved().is_some()
+}
+
+/// The cards of the special actions ("Roll Attack"), as Link learns one and on the pause menu's page of them.
+const ACTION_CARDS: [&str; 2] = ["PaTutorialGuide_00", "PaActionGuide_01"];
+/// The action ring ("Pick Up").
+const RING: &str = "DoCommand_00";
+/// The labels right of the pause menu's Basic Controls picture, the face buttons' among them.
+const PICTURE: &str = "PaControllerKeyR_00";
+
+/// When what a built pane is of tells the buttons of play.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tells {
+    /// While Link is in play: the hint of what they do now, along the bottom of the screen ("Throw", "Set Down").
+    InPlay,
+    /// Always, whatever Link holds: a special action's card.
+    Card,
+    /// As a card does, on the picture prepared at the start ([`crate::prompts::set_picture`]).
+    Picture,
+    /// The action ring: its prompt's input ([`crate::in_play::ring_input`]).
+    Ring,
+}
+
+/// When the layout a built pane is of tells the buttons of play, `None` for one that never does.
+pub(crate) fn tells_play_buttons(pane: u64) -> Option<Tells> {
+    let name = menus::PANE_LAYOUT
+        .read_ptr(pane)
+        .and_then(|layout| menus::LAYOUT_RES.read_ptr(layout))
+        .and_then(|res| text(mem::read_ptr(res, RES_NAME)?));
+    match name?.as_str() {
+        KEY_HINT => Some(Tells::InPlay),
+        PICTURE => Some(Tells::Picture),
+        RING => Some(Tells::Ring),
+        n if ACTION_CARDS.contains(&n) => Some(Tells::Card),
+        _ => None,
+    }
 }
 
 /// The holder's template let go when it has fewer panes than the extended resource (built before the copy).

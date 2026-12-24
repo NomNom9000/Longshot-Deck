@@ -50,6 +50,7 @@ static int pad_bind[HOS_KEY_N][2] = {[HOS_KEY_TOGGLE_HUD] = {-1, -1}};
 static int sampled_pad(int i, int k) { return pad_bind[i][k]; }
 static LONG hud_bind_generation;
 static uint64_t oc_consumed_pads;
+static uint64_t act_step(int keys, uint64_t raw) { (void)keys, (void)raw; return 0; }   /* (the In play controls: host/tests/input/in_play.c) */
 static volatile LONG pad_count_now;
 static int sprint_now;   /* (Sprint's gamepad input, read with the pads) */
 static int sprint_read(void) { return sprint_now; }

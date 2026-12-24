@@ -36,6 +36,7 @@ pub mod edits;
 pub mod heart_gauge;
 pub mod heart_protection;
 pub mod hud;
+pub mod in_play;
 pub mod invincible;
 pub mod items;
 pub mod layouts;

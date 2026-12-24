@@ -752,6 +752,10 @@ volatile uint64_t hos_oc_note_bits;
 volatile uint64_t hos_oc_note_pad_bits;   /* (the notes the pads alone play: behind other windows, oc_pad_word) */
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
+/* (the keys the In play controls took from their Switch buttons at this read, and the game's buttons they press: act_step) */
+static unsigned char act_taken_keys[256];
+static uint64_t act_pressed;
+static unsigned act_reads;   /* (the reads so far: one that asked the In play controls nothing ends their presses) */
 /* (the note buttons whose row replaces an input of theirs, and the Toggle latches the wait began with and still holds:
    oc_notes; such a latch plays no note, oc_pad_word) */
 static uint64_t oc_replaced_sw, oc_latched_in;
@@ -1386,6 +1390,7 @@ static int bound_down(int i, int mouse) {
         if (i != HOS_KEY_TOGGLE_HUD &&
             (oc_consumed_keys[vk] || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || vk == sampled_key(HOS_KEY_TOGGLE_HUD, 1)))
             continue;
+        if (i < HOS_SW_N && act_taken_keys[vk]) continue;   /* (an In play control's press) */
         const int m = mouse_vk_slot(vk);
         if (m >= 0 ? mouse && mouse_counts[m] : kmap_down(vk, key)) return 1;
     }
@@ -1623,6 +1628,48 @@ static void aim_invert(uint64_t buttons, int32_t stick[4]) {
    Controls tab's Walk mode on Toggle), to the Walk speed row's share of the way. Only the movement keys: the camera keys,
    the mouse, the controllers and scripted input keep their tilt. The host reads the key (readable 0 while the keys are
    not the game's: the menu open, the window behind another one) and hands it over; the mod decides */
+/* (longshot) The In play controls (HOS_KEY_ACT_*, game_core::in_play): their inputs, the gamepads' (`raw`, 1 << HOS_PAD_*)
+   or the keyboard's, given to the game side, which says what each press is while Link is in play. The buttons they press
+   go in act_pressed, put in the game's word past the toggles (npad_states), so a button's Toggle never latches one.
+   Returns the pads' inputs taken; the keys taken are in act_taken_keys. None bound: nothing is asked */
+static uint64_t act_step(int keys, uint64_t raw) {
+    GameInPlayInput in[2 * (HOS_KEY_N - HOS_KEY_ACT_JUMP)];
+    int n = 0;
+    for (int i = HOS_KEY_ACT_JUMP; i < HOS_KEY_N; i++)
+        for (int k = 0; k < 2; k++) {
+            const int id = keys ? sampled_key(i, k) : sampled_pad(i, k);
+            if (keys ? id <= 0 : id < 0 || id >= HOS_PAD_N) continue;
+            int at = 0;
+            while (at < n && in[at].id != (uint32_t)id) at++;
+            if (at == n) {
+                const int hud = id == sampled_key(HOS_KEY_TOGGLE_HUD, 0) || id == sampled_key(HOS_KEY_TOGGLE_HUD, 1);
+                in[n].id = (uint32_t)id, in[n].rows = 0;
+                in[n++].down = keys ? !hud && !(id == 0x20 && pause_space_reserved) && kmap_down(id, key) : raw >> id & 1;
+            }
+            in[at].rows |= 1u << (i - HOS_KEY_ACT_JUMP);
+        }
+    unsigned char was[sizeof act_taken_keys];
+    if (keys) memcpy(was, act_taken_keys, sizeof was), memset(act_taken_keys, 0, sizeof act_taken_keys);
+    if (!n) return 0;
+    uint32_t taken = 0;
+    /* (a read left out, the window behind another one, the menu open or none bound: what was down then may have been let
+       go and pressed again since, so each input still down is a press of its own) */
+    static unsigned asked_at[2];
+    if (act_reads - asked_at[keys] > 1) game_in_play_input(keys, NULL, 0, &taken);
+    asked_at[keys] = act_reads;
+    act_pressed |= game_in_play_input(keys, in, n, &taken);
+    uint64_t pads = 0;
+    for (int i = 0; i < n; i++)
+        if (taken >> i & 1) {
+            if (keys) {
+                act_taken_keys[in[i].id] = 1;
+                if (!was[in[i].id]) player_used();   /* (as it goes down: held, it kept the menus' cursor hidden, #1253) */
+            }
+            else pads |= 1ULL << in[i].id;
+        }
+    return pads;
+}
+
 /* (longshot) The pads read for the game: into *buttons and stick, but not while the Insert menu or a mod's window has
    them, as the keyboard (key()). After it closes each input it had waits until it is let go (the press that closed it
    never reaches the game); the others and the sticks count again at once, so one input that stays down (a worn trigger, a
@@ -1642,7 +1689,8 @@ static uint64_t pads_for_game(uint64_t *buttons, int32_t stick[4], int32_t ps[4]
     __atomic_store_n(&pad_after_menu, next_after, __ATOMIC_RELAXED);
     menu_was = menu;
     if (!menu) {
-        *buttons |= next_after ? bound_pad_buttons(pad_raw_game & ~next_after) : pb;
+        const uint64_t left_out = next_after | act_step(0, pad_raw_game & ~(next_after | hud_pad_mask()));
+        *buttons |= left_out ? bound_pad_buttons(pad_raw_game & ~left_out) : pb;
         pads_stick_in(stick, ps);   /* (the axes the pads win: Invert aiming's, once the toggles are applied; a scripted or
                                        bridge tilt already in stick stays as it is) */
         sprint_now = pad_sprint_down();
@@ -1658,6 +1706,8 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
     memset(stick, 0, 4 * sizeof *stick);
     item_row_live = item_mouse_live = 0;   /* (set below, where the player's mouse and keys are the game's) */
     sprint_now = 0;
+    act_pressed = 0;
+    act_reads++;
     sprint_excluded = 0;
     input_in_front = 0;
     input_source = HS_SOURCE_NONE;
@@ -1752,6 +1802,7 @@ static void read_input(uint64_t *buttons, uint64_t *taps, int32_t stick[4], int 
             ps[3] > 12000 || ps[3] < -12000)
             player_used();
     }
+    act_step(1, 0);
     *buttons |= pads_touch_buttons();   /* (longshot) the touchpad's Map and Pause, from the pads' reading just above */
     for (int i = 0; i < HOS_SW_N; i++)
         if (bound_down(i, 0)) *buttons |= 1ULL << i, down |= 1ULL << i;
@@ -1935,7 +1986,7 @@ static void npad_states(Ctx *c) {
         const int sprint_enabled = sprint_frame;
         const int synthetic_sprint = buttons >> B_SPRINT & 1;
         buttons &= ~(1ULL << B_SPRINT);
-        hos_hid_buttons = buttons;   /* (cheats.c: the cheats' button conditions) */
+        hos_hid_buttons = buttons | act_pressed;   /* (cheats.c: the cheats' button conditions) */
         stick_witness(buttons, stick);
         const int menu_open = hos_input_held();
         const int minimap = HOS_SETTING(minimap_button, 0);
@@ -1954,6 +2005,7 @@ static void npad_states(Ctx *c) {
         const int source = menu_open ? HS_SOURCE_NONE : input_source;   /* (read_input's record: each source its own) */
         buttons = game_minimap_input(buttons, minimap, HOS_SETTING(minimap, 0), source);
         buttons = hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;
+        if (!menu_open) buttons |= act_pressed;   /* (the In play controls: act_step) */
         /* (the item carousel's presses, by the L and R the game is given: a Toggle's second press closes the row in this
            report, with no press in it. After the toggles, so none latches them) */
         const int item_row = item_row_live && (buttons & ((1ULL << B_L) | (1ULL << B_R))) != 0;
@@ -2038,8 +2090,10 @@ static void npad_states(Ctx *c) {
         __atomic_store_n(&move_stick_held, abs(stick[0]) > 4096 || abs(stick[1]) > 4096, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_axes, given.axes, __ATOMIC_RELAXED);
         __atomic_store_n(&free_camera_height, given.height, __ATOMIC_RELAXED);
+        /* (a replay's frame once: a frame's later read while recording would begin the roll's time again) */
+        if (played == MOVIE_PLAY_PAD) game_in_play_play_rolls(given.rolls);
     } else if (movie) {
-        const MoviePad pad = {word, {stick[0], stick[1], stick[2], stick[3]}, flight, axes, height, 0, reorder};
+        const MoviePad pad = {word, {stick[0], stick[1], stick[2], stick[3]}, flight, axes, height, 0, reorder, game_in_play_rolls()};
         hos_input_movie_end(&pad);   /* (recording: the frame's pad) */
     }
     if (connected) {

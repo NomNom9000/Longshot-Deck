@@ -9,6 +9,9 @@ use host_sys::fake;
 
 use super::*;
 
+/// The Switch's A (`HOS_SW_A`).
+const SW_A: usize = 0;
+
 /// The default controls: each Switch button on its default pad input, the keyboard's defaults (a few keys), W S A D.
 fn default_bind() -> [i32; BINDS] {
     let mut b = [0; BINDS];
@@ -734,6 +737,75 @@ fn icons_of(t: &[u8]) -> Vec<u32> {
     v
 }
 
+/// The font written live for an Xbox pad on the default controls: the controls.
+fn xbox_font_live() -> [i32; BINDS] {
+    let bind = default_bind();
+    let mut font = font_found();
+    assert!(bind_font(&mut font, 1, &bind) > 0);
+    assert_eq!(font_write(&mut font, 1, &bind), FontWrite::Written);
+    bind
+}
+
+/// A text box at `box_` whose text, at `text`, is the icon `code`, on a pane named `pane`.
+fn icon_box(box_: u64, text: u64, code: u32, pane: &[u8]) {
+    fake::write(text, &utf8(code));
+    fake::write(text + 16, pane);
+    fake::write_u64(box_ + 0xf0, text);
+    fake::write_u32(box_ + 0x124, 3);
+    fake::write_u64(box_ + 0x108, text + 16);
+}
+
+#[test]
+fn the_ring_shows_its_prompts_input() {
+    crate::in_play::set_inputs([[None, Some(1), None, None, None, Some(9)], [None; 6]]);
+    let bind = xbox_font_live();
+    let (box_, text) = (0x30_0000u64, 0x30_2000u64);
+    fake::map(box_, 0x4000);
+    icon_box(box_, text, SWITCH_CODE[SW_A], b"T_KeyA_00\0");
+    hint_layout(0x60_0000, "DoCommand_00", &[box_; 5], 300.0, &[300.0; 6]);
+    let shows = || {
+        text_draw(box_);
+        icons_of(&fake::read(text, 3))
+    };
+    assert_eq!(shows(), [pad_code(SW_A, bind[SW_A], 0, 1)], "no prompt read yet: as bound");
+    crate::in_play::set_prompt_row(0, Some(crate::in_play::Row::PickUp));
+    assert_eq!(shows(), [pad_code(SW_A, 9, 0, 1)], "the shoulder that picks up");
+    crate::in_play::no_prompt_input();
+    assert_eq!(shows(), [pad_code(SW_A, bind[SW_A], 0, 1)], "its own again");
+    crate::in_play::set_inputs([[None; 6]; 2]);
+}
+
+#[test]
+fn the_basic_controls_picture_follows_an_in_play_layout_set_after_the_start() {
+    xbox_font_live();
+    let (box_, text) = (0x30_0000u64, 0x30_2000u64);
+    fake::map(box_, 0x4000);
+    // (prepared with A at the bottom and X on a shoulder)
+    let face = 3;
+    let mut binds = [0; SW_N];
+    binds[..4].copy_from_slice(&[0, 1, 9, 3]);
+    set_picture(face, &binds);
+    let prepared = |input: i32| PAD_BASE + FACE_CODES * face as u32 + input as u32;
+    icon_box(box_, text, prepared(0), b"T_IconR_00\0");
+    hint_layout(0x60_0000, "PaControllerKeyR_00", &[box_; 5], 300.0, &[300.0; 6]);
+    let shows = || {
+        text_draw(box_);
+        icons_of(&fake::read(text, 3))
+    };
+    let roll = |input: i32| crate::in_play::set_inputs([[None, Some(input), None, None, None, None], [None; 6]]);
+    assert_eq!(shows(), [prepared(0)], "no row bound: as prepared");
+    roll(1);
+    assert_eq!(shows(), [pad_code(SW_A, 1, 1, face)], "the roll's input, as that controller draws it");
+    roll(2);
+    assert_eq!(shows(), [pad_code(SW_A, 2, 2, face)], "another layout");
+    roll(9);
+    assert_eq!(shows(), [prepared(0)], "a shoulder: its label is elsewhere on the picture");
+    fake::write(text, &utf8(prepared(9)));
+    roll(1);
+    assert_eq!(shows(), [prepared(9)], "X prepared on a shoulder: left there");
+    crate::in_play::set_inputs([[None; 6]; 2]);
+}
+
 /// The layout of an ocarina hint's line as the game built it, at `at`: its panes (its text, then the line's five
 /// icons, whose text boxes point at theirs), each at `built`, the file having each where `file` says. The panes.
 fn hint_layout(at: u64, name: &str, line: &[u64], built: f32, file: &[f32; 6]) -> Vec<u64> {
@@ -1367,4 +1439,93 @@ fn a_button_without_an_icon_shows_its_default_in_the_layout_the_others_are_on() 
     whole[..4].copy_from_slice(&pc);
     assert_eq!(font_of(&none), font_of(&whole), "the font as Xbox / PC");
     assert_eq!(shown([NO, 4, 2, 0], 0), 1, "the south button is Y's, the east one free");
+}
+
+#[test]
+fn the_hint_row_shows_the_in_play_inputs() {
+    use crate::actors::carries;
+    use crate::layout::actors as layout;
+    use crate::locations::{Location, fake as locations};
+    let bind = xbox_font_live();
+
+    // (Link, with his lifter)
+    let (link, components, movement, vtable, lifter) =
+        (0x8000_0000u64, 0x8001_0000u64, 0x8002_0000u64, 0x8003_0000u64, 0x8004_0000u64);
+    for a in [link, components, movement, vtable, lifter] {
+        fake::map(a, 0x1000);
+    }
+    locations::reset();
+    locations::set(Location::actors_vtable, vtable);
+    fake::write_u64(link, vtable);
+    fake::write_u64(link + layout::COMPONENTS.offset(), components);
+    fake::write_u64(components + 800, movement);
+    fake::write_u64(movement + 24, link);
+    fake::write_u64(components + layout::LIFTER.offset(), lifter);
+    fake::set_now(1_000);
+    crate::player::seen(link);
+    let lifts = |state: u32| fake::write_u32(lifter + layout::LIFTER_STATE.offset(), state);
+
+    // (two hints of A, "Set Down" and another layout's, drawing the same text, as the game shares it)
+    let (boxes, text) = (0x30_0000u64, 0x30_2000u64);
+    fake::map(boxes, 0x4000);
+    let (hint, other) = (boxes, boxes + 0x1000);
+    for b in [hint, other] {
+        icon_box(b, text, SWITCH_CODE[SW_A], b"T_Icon_00\0");
+    }
+    hint_layout(0x60_0000, "PaGuideKeyCapture_00", &[hint; 5], 300.0, &[300.0; 6]);
+    hint_layout(0x61_0000, "PaGuideKey_00", &[other; 5], 300.0, &[300.0; 6]);
+    let shows = |b: u64| {
+        text_draw(b);
+        icons_of(&fake::read(text, 3))
+    };
+    let a = |input: i32| pad_code(SW_A, input, 0, 1);
+    let bound = a(bind[SW_A]);
+    let (roll, picks_up) = (bind[1], bind[2]);
+
+    lifts(3);
+    assert!(carries(link));
+    assert_eq!(shows(hint), [bound], "no In play controls: A, as the game has it");
+    crate::in_play::set_inputs([[None, Some(roll), None, None, None, Some(picks_up)], [None; 6]]);
+    assert_eq!(shows(hint), [bound], "first drawn out of play (the ocarina's, before its wait): as bound");
+    crate::session::note_player_seen();
+    assert_eq!(shows(hint), [a(picks_up)], "in play");
+    fake::set_now(60_000_000_000);
+    assert_eq!(shows(hint), [a(picks_up)], "out of play again: kept");
+    crate::session::note_player_seen();
+    crate::player::seen(link);
+    assert_eq!(shows(hint), [a(picks_up)], "Set Down");
+    assert_eq!(shows(other), [bound], "another layout's A");
+    for (i, card) in (1u64..).zip(["PaTutorialGuide_00", "PaActionGuide_01"]) {
+        hint_layout(0x62_0000 + i * 0x1_0000, card, &[other; 5], 300.0, &[300.0; 6]);
+        assert_eq!(shows(other), [a(roll)], "{card}: the roll's, whatever he carries");
+    }
+    hint_layout(0x66_0000, "PaGuideKey_00", &[other; 5], 300.0, &[300.0; 6]);
+    assert_eq!(shows(hint), [a(picks_up)]);
+    for state in [0, 1, 4] {
+        lifts(state);
+        assert!(!carries(link));
+        assert_eq!(shows(hint), [a(roll)], "empty hands ({state}): Dive");
+    }
+
+    // (a Bombchu in his hands: the input that picks up puts it away here, the roll's sets it down)
+    let (bombchu, its, liftable, handle) = (0x8005_0000u64, 0x8006_0000u64, 0x8007_0000u64, 0x8008_0000u64);
+    for a in [bombchu, its, liftable, handle] {
+        fake::map(a, 0x1000);
+    }
+    let link_to = lifter + layout::LIFTER_LIFTABLE + layout::CHECKED_LINK_LINK;
+    fake::write_u64(link_to + layout::LINK_HANDLE.offset(), handle);
+    fake::write_u32(link_to + layout::LINK_ID.offset(), 7);
+    fake::write_u32(handle + layout::HANDLE_ID.offset(), 7);
+    fake::write_u64(handle + layout::HANDLE_ACTOR.offset(), bombchu);
+    fake::write_u64(bombchu + layout::COMPONENTS.offset(), its);
+    fake::write_u64(its + layout::LIFTABLE.offset(), liftable);
+    crate::in_play::set_inputs([[None, Some(roll), None, Some(picks_up), None, Some(picks_up)], [None; 6]]);
+    for (state, puts_away, input) in [(3, 1, roll), (3, 0, picks_up), (0, 1, roll)] {
+        lifts(state);
+        fake::write(liftable + layout::LIFTABLE_PUTS_AWAY.offset(), &[puts_away]);
+        assert_eq!(crate::actors::carries_from_bag(link), (state, puts_away) == (3, 1));
+        assert_eq!(shows(hint), [a(input)], "state {state}, {puts_away}");
+    }
+    crate::in_play::set_inputs([[None; 6]; 2]);
+    assert_eq!(shows(hint), [bound], "given back");
 }

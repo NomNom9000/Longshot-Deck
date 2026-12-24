@@ -280,6 +280,7 @@ wide.bubble	system/widescreen
 wide.movie	system/widescreen
 wide.savePicture	system/widescreen
 ui.calcDirty	system/widescreen
+player.doAction	core
 ring.button	core
 ring.close	core
 ring.update	core

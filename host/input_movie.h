@@ -26,7 +26,8 @@
      {"f":F,"cmd":"pad","frames":N,"bits":"0x...","buttons":"A+ZL","lx":0,"ly":32767,"rx":0,"ry":0}
          the word (NpadButton bits, as the game reads them) and the sticks (-32767..32767) for N frames from frame F;
          `buttons` is only for people (playback reads `bits`). With the flight or free camera cheat on, also "fl" and "fc"
-         (the cheats' packed axes, hex) and "fh" (the free camera's height)
+         (the cheats' packed axes, hex) and "fh" (the free camera's height); "rolls":1 while an In play roll keeps the
+         game from finding anything beside Link, so its A rolls beside a pot in the replay too
      {"f":F,"cmd":"cam","n":M,"i":I,"native":1,"free":1,"held":0,"last":1,"dyaw":Y,"dpitch":P}
          the native mouse camera at the camera's M-th update, its I-th in frame F: whether it was on, whether the game
          left the camera free, whether a stick turned it (its angles then the mouse's new start), and the degrees the mouse
@@ -125,6 +126,7 @@ typedef struct {
     int32_t height;     /* (the free camera's height: R up, L down) */
     int32_t pause_cancel;   /* on disk: 1 after the pad. Playback may also deliver a skipped cancel before it. */
     int32_t reorder;   /* Ctrl+Space held, independent of the player's normal Space binding */
+    int32_t rolls;     /* an In play roll keeps the game from finding anything beside Link (game_in_play_rolls) */
 } MoviePad;
 
 /* A repeated read shares the first read's menu decision even when the pad on tape is unchanged
@@ -134,7 +136,8 @@ enum { MOVIE_CANCEL_BEFORE = 2 };   /* delivery only, never stored on tape */
 
 static inline int movie_pad_same(const MoviePad *a, const MoviePad *b) {
     return a->bits == b->bits && !memcmp(a->stick, b->stick, sizeof a->stick) && a->flight == b->flight &&
-           a->axes == b->axes && a->height == b->height && a->pause_cancel == b->pause_cancel && a->reorder == b->reorder;
+           a->axes == b->axes && a->height == b->height && a->pause_cancel == b->pause_cancel && a->reorder == b->reorder &&
+           a->rolls == b->rolls;
 }
 
 /* (NpadButton bits 0..15 as host/nn_hid.c's B_ names them; others as b<n>) */
@@ -161,9 +164,9 @@ static inline int movie_pad_line(char *out, size_t cap, uint32_t f, uint32_t fra
         snprintf(cheats, sizeof cheats, ",\"fl\":\"0x%llx\",\"fc\":\"0x%llx\",\"fh\":%d", (unsigned long long)p->flight,
                  (unsigned long long)p->axes, (int)p->height);
     const int n = snprintf(out, cap, "{\"f\":%u,\"cmd\":\"pad\",\"frames\":%u,\"bits\":\"0x%llx\",\"buttons\":\"%s\",\"lx\":%d,"
-                           "\"ly\":%d,\"rx\":%d,\"ry\":%d%s%s%s}\n", f, frames, (unsigned long long)p->bits, names, (int)p->stick[0],
+                           "\"ly\":%d,\"rx\":%d,\"ry\":%d%s%s%s%s}\n", f, frames, (unsigned long long)p->bits, names, (int)p->stick[0],
                            (int)p->stick[1], (int)p->stick[2], (int)p->stick[3], cheats, p->pause_cancel ? ",\"cancel\":1" : "",
-                           p->reorder ? ",\"reorder\":1" : "");
+                           p->reorder ? ",\"reorder\":1" : "", p->rolls ? ",\"rolls\":1" : "");
     return n > 0 && (size_t)n < cap ? n : 0;
 }
 
@@ -719,7 +722,8 @@ static inline int movie_parse_line(MovieTape *t, const char *line) {
         movie_json_hex(line, "fl", &e.pad.flight);
         movie_json_hex(line, "fc", &e.pad.axes);
         if (movie_json_long(line, "fh", &h)) e.pad.height = (int32_t)(h < -1 ? -1 : h > 1 ? 1 : h);
-        if (!movie_pad_flag(line, "cancel", &e.pad.pause_cancel) || !movie_pad_flag(line, "reorder", &e.pad.reorder))
+        if (!movie_pad_flag(line, "cancel", &e.pad.pause_cancel) || !movie_pad_flag(line, "reorder", &e.pad.reorder) ||
+            !movie_pad_flag(line, "rolls", &e.pad.rolls))
             return -1;
         if (t->ne && e.f < t->e[t->ne - 1].f + t->e[t->ne - 1].frames) return -1;   /* (runs in order, not overlapping) */
         if (!movie_push((void **)&t->e, &t->ne, &t->cap_e, sizeof e, &e)) return -1;

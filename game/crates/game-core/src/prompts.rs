@@ -21,6 +21,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use crate::layouts::{Tells, tells_play_buttons};
 use crate::lock;
 
 // ---- the codes (vk_api.h's HOS_SW_*, HOS_PAD_*, HOS_PROMPT_*; builder/crates/build-assets/src/prompts) ----
@@ -261,6 +262,56 @@ fn button_of(c: u32, slots: &[(u8, u8)]) -> Option<usize> {
         return slots.get((c - SLOT_BASE) as usize).map(|&(b, _)| usize::from(b)).filter(|&b| b < SW_N);
     }
     pad_code_button(c)
+}
+
+/// The input whose icon a text's code shows on this face (the keyboard's: a key), `None` for the Switch's own code or
+/// another face's.
+fn input_shown(c: u32, face: i32, slots: &[(u8, u8)]) -> Option<i32> {
+    if face == KEYBOARD {
+        return slots.get(c.checked_sub(SLOT_BASE)? as usize).map(|&(_, key)| i32::from(key));
+    }
+    let at = c.checked_sub(BIND_BASE)? / PAD_ART_N as u32;
+    (at / SW_N as u32 == face as u32).then(|| ((c - BIND_BASE) % PAD_ART_N as u32) as i32)
+}
+
+/// The face buttons' icons on the pause menu's Basic Controls picture, which is prepared once, at the start, for the
+/// controller and the bindings of then: its face and their inputs, `None` for a button not on a face input (its label is
+/// elsewhere on the picture).
+#[derive(Debug, Clone, Copy)]
+struct Picture {
+    face: i32,
+    inputs: [Option<i32>; 4],
+}
+
+impl Picture {
+    const NONE: Self = Self { face: 0, inputs: [None; 4] };
+
+    fn made(&self) -> bool {
+        self.inputs.iter().any(Option::is_some)
+    }
+
+    /// The code the picture was prepared with for an input: it says no button.
+    fn prepared(&self, input: i32) -> u32 {
+        PAD_BASE + FACE_CODES * self.face as u32 + input as u32
+    }
+
+    /// The button a prepared code is of.
+    fn button(&self, c: u32) -> Option<usize> {
+        self.inputs.iter().position(|i| i.is_some_and(|i| self.prepared(i) == c))
+    }
+
+    /// The code button `b` shows now: its In play input's, a face button too, else as prepared.
+    fn code(&self, b: usize) -> Option<u32> {
+        let own = (*self.inputs.get(b)?)?;
+        let input = crate::in_play::hint_input(b, false, false).filter(|i| (0..4).contains(i));
+        Some(input.map_or_else(|| self.prepared(own), |i| pad_code(b, i, i, self.face)))
+    }
+}
+
+/// The Basic Controls picture was prepared for this face and these pad inputs.
+pub fn set_picture(face: i32, binds: &[i32; SW_N]) {
+    let inputs = core::array::from_fn(|b| Some(binds[b]).filter(|i| (0..4).contains(i)));
+    lock(&LIVE_FONT).picture = Picture { face, inputs };
 }
 
 /// The one icon a text of 3 bytes shows, `None` for any other text.
@@ -647,6 +698,8 @@ struct LiveFont {
     lines: NoteLines,
     /// The note icons whose codes the font written has pointed at them ([`NOTE_CODE_BASE`]; bit `i` icon `i`).
     note_icons: u8,
+    /// The pause menu's Basic Controls picture.
+    picture: Picture,
 }
 
 /// The ocarina's note lines found in a wait ([`note_box`]): the wait (`None`: none on, nothing kept) and their first
@@ -662,6 +715,7 @@ static LIVE_FONT: Mutex<LiveFont> = Mutex::new(LiveFont {
     slots: Vec::new(),
     lines: NoteLines { wait: None, first: [0; 2] },
     note_icons: 0,
+    picture: Picture::NONE,
 });
 static SLOTS_FULL_SAID: AtomicBool = AtomicBool::new(false);
 static NOTE_DISCS_SAID: AtomicBool = AtomicBool::new(false);
@@ -801,19 +855,43 @@ fn text_update(box_: u64, apply: bool) -> bool {
     if guest::read_bytes(text, &mut s).is_err() {
         return false;
     }
-    let Some((face, bind)) = live.installed else { return false };
+    let Some((face, mut bind)) = live.installed else { return false };
     let built = KEYBOARD_BUILT.load(Ordering::Relaxed);
     // (only decode slots that existed before this rewrite. New slots are written to the same installed font.)
     let slots = live.slots.clone();
     // (the ocarina's note line shows the inputs that play each note: its Ocarina note row's)
-    let note =
-        <[u8; 3]>::try_from(&s[..]).ok().and_then(icon_of).and_then(|c| note_box(box_, c, &slots, &mut live.lines));
+    let icon = <[u8; 3]>::try_from(&s[..]).ok().and_then(icon_of);
+    let note = icon.and_then(|c| note_box(box_, c, &slots, &mut live.lines));
+    // (what tells the buttons of play shows the In play inputs that press them. Out of play the hint keeps what it shows,
+    // as bound when it is new: the ocarina's, up before its wait begins, is not laid out again, and an icon changed then
+    // is not drawn)
+    let mut pictured = None;
+    if note.is_none()
+        && crate::in_play::moves_hints()
+        && let Some((c, b)) = icon.and_then(|c| Some((c, button_of(c, &slots).or_else(|| live.picture.button(c))?)))
+        && let Some(tells) = guest_u64(box_ + 8).and_then(tells_play_buttons)
+    {
+        let now = tells == Tells::InPlay;
+        let input = if tells == Tells::Ring {
+            crate::in_play::ring_input(b, face == KEYBOARD)
+        } else {
+            crate::in_play::hint_input(b, face == KEYBOARD, now)
+        };
+        if tells == Tells::Picture && live.picture.made() {
+            pictured = live.picture.code(b);
+        } else if let Some(input) = input.and_then(|i| {
+            if !now || crate::debug::flight_shortcut_ready() { Some(i) } else { input_shown(c, face, &slots) }
+        }) {
+            bind[if face == KEYBOARD { SW_N + b } else { b }] = input;
+        }
+    }
     // (and its icons are where the file has them for those: +8 the box's pane)
     if apply && note.is_some() && guest_u64(box_ + 8).is_some_and(crate::layouts::place_hint_icon) {
         mark_box(box_, crate::layout::menus::OVERLAY_DIRTY_TRANSFORM);
     }
     let icons = live.note_icons;
     rewrite(&mut s, |c| match note {
+        _ if pictured.is_some() => pictured,
         Some(j) => Some(note_code(j, icons, face, &bind, |b, k| key_slot(&mut live.slots, b, k, apply))),
         None => text_code(c, face, &bind, built, &slots, |b, k| key_slot(&mut live.slots, b, k, apply)),
     }) && (!apply || guest::write_bytes(text, &s).is_ok())

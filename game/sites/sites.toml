@@ -4286,6 +4286,21 @@ signature_offset = 0x24
 signature = "f9400028 aa0003f3 aa0103f4 f9400108 f9007c08"   # (ldr x8, [x1]; mov x19, x0; mov x20, x1; ldr x8, [x8]; str x8, [x0, #0xf8])
 builds.e0f3ccfa = { fn = "f_81545b60" }
 
+# What the game's A does beside something (f_80223b70, in Link's update: his do-action's type at +0x1850, 0 for none),
+# as it reads the time the game keeps every one of them off him (+0x16ac, OneShotPlayerSetTimerInvalidDoAction's): the
+# In play controls' roll (game_core::in_play) has none, so his A is the roll beside a pot or a person too.
+[[site]]
+name = "player.doAction"
+engine = "hos_site_player_do_action"
+doc = "Link's update is about to look for what A does beside something (x19 the player object); non-zero finds nothing"
+at = "jump"
+shape = "data"
+thread = "worker"
+args = ["x19:ptr:player"]
+signature_offset = 0x110
+signature = "bd56ae60 0f016681 1e212000 54000008/ff00001f 7100713f"   # (ldr s0, [x19, #0x16ac]; movi v1.2s, #0x34, lsl #24; fcmp s0, s1; b.hi *; cmp w9, #28)
+builds.e0f3ccfa = { fn = "f_80223b70", offset = 0x118, to = 0x2a4 }   # (the fcmp; to: the function's return)
+
 # The action ring's update (UIDoCommandScreen, f_80a8bb30) has read its button and its command from the game data's
 # struct (game_core::action_prompt): a command a mod holds (longshot/ui's showActionPrompt) is read in their place.
 [[site]]

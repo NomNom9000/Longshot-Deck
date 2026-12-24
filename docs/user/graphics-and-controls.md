@@ -195,6 +195,7 @@ preset.
 | Controls | Bindings | Opens the Bindings page: every binding in one list, a row each with its key and its controller button or chord (Confirm on a field, then press the key, or the button or buttons together and let go; five seconds with none pressed, or Esc, cancels; Delete clears); **…** on a row opens its details: the second key and button, Toggle where there is one, Clear and Reset | |
 | | Layout preset | Auto follows the first controller. Confirm is on the right on Switch controllers and on the bottom on Xbox, PlayStation, Steam and other PC controllers. HORI's GameCube-style Battle Pad counts as an Xbox controller, here and for the button prompts, when it sends an Xbox controller's buttons (not through Steam Input). Nintendo, Xbox / PC, Swap Face and Switch 2 Pro select a fixed layout. A face-button rebind also selects a fixed layout. | Auto |
 | | Keyboard layout | On the Bindings page: Auto (the keyboard Windows uses, read once a Longshot window is in front: at the start that is when the window first takes focus, and until then the keys stay as your file has them), QWERTY, AZERTY, QWERTZ, Dvorak, Colemak: the default keys go to their places on it (Z Q S D on AZERTY), a key counts as one you bound yourself unless it is that control's default (a key an older profile holds at a default's US place counts as the default and moves with the layout; any other stays where it is). A default whose new key one of yours already has is left empty, and comes back when a layout without that clash is chosen. With keyboard prompts, the game's pictures of several movement keys at once show W A S D alone: on another layout they show the stick (Windows only, Linux reads the keys by their place) | Auto |
+| | In play layout | Game's, Action game (while Link is in play, the bottom face button jumps, or talks and opens where the game offers it, the right one rolls, the left one attacks and the top one picks up and sets down, or puts the sword away), Adventure (the bottom one talks, opens, picks up, sets down and rolls, the right one jumps, the left one attacks and the top one puts the sword away), Custom (your own In play rows). The same places on every controller | Game's |
 | | Button prompts | Auto, Switch, Xbox, PlayStation 4, PlayStation 5, Steam Deck, Keyboard (on the Bindings page; changes at once where the game allows it, else after a restart) | Auto |
 | | Reset to defaults | an action, on the Bindings page: puts the game's controls and the shortcuts back to their defaults, after asking first (mods' keybinds stay) | — |
 | | Camera speed | 50% to 400%, in steps of 25 | 100% |
@@ -780,6 +781,18 @@ play on their rows' inputs or their buttons, and the keyboard's prompts still sh
 GameCube gets N64 ocarina button prompts on, once; its bindings stay as they are, so bind the note rows to the stick
 yourself to play the notes there.
 
+**In play controls:** the six **In play** rows on the Bindings page give a button another job while Link is in play. In
+menus, conversations, cutscenes and while the ocarina is out, the button does what it is bound to in the rows above. The
+rows are empty until you bind them, and **In play layout** (Controls) set to Action game or Adventure fills their
+controller buttons for you. They go by the button's place on the controller, so they stay put when you change the Layout
+preset. The jump row overrides the game's Swap Jump Controls, which still applies to buttons not on these rows. Two rows
+can share a button: with jump and talk both on the bottom one, it talks, opens or checks where the game shows that
+prompt and jumps elsewhere. Once a conversation is open, the button that confirms in menus continues it. Pick up works
+the same way beside a pot, a rock or grass, and the same button sets down what Link carries. The talk button does the
+game's other prompts too, such as Dive or Ride. The roll button then rolls beside them, and beside people too. If you
+leave Pick up or Talk empty, the roll button does that job as well, as the game's own button does. The rows take keys as
+well, but no mouse buttons. The prompts show the input you chose, a shoulder button or a key too. Set In play layout to Game's to clear them.
+
 **Mouse in the game's menus (Windows):** the title screen, the pause menu, the map and the save dialogs free the mouse.
 Point at an entry and left-click to choose it (A), right-click to go back (B); a click on a button prompt at the bottom
 right (Select, Back, Default Settings ...) presses its button; the wheel turns the pause menu's pages,
@@ -845,9 +858,10 @@ key_a = "69,13"
 buttons). The buttons are `a` `b` `x` `y` `l` `r` `zl` `zr` `plus` `minus` `ls` `rs` `left` `up` `right` `down`; for
 keys only, the left stick's and the camera's directions and walking: `move_up` `move_down` `move_left` `move_right`
 `cam_up` `cam_down` `cam_left` `cam_right` `walk`; and the five notes, which also take a `pad_` line:
-`note_l` `note_r` `note_a` `note_y` `note_x`; and `sprint`, which takes both lines (none by default; the Sprint row
+`note_l` `note_r` `note_a` `note_y` `note_x`; the six In play controls, which take both lines too (none by default):
+`act_jump` `act_roll` `act_sword` `act_put_away` `act_talk` `act_pick_up`; and `sprint`, which takes both lines (none by default; the Sprint row
 gives it Shift and the left stick's press). A button the file leaves out keeps its default. A `toggle_<button>` line set to 1 turns
-that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk` or the notes; `toggle_sprint` set to 0
+that button's Toggle on (not for `plus`, `minus`, the stick directions, `walk`, the notes or the In play controls; `toggle_sprint` set to 0
 holds Sprint instead, on by default).
 
 </details>

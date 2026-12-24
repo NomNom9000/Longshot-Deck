@@ -213,7 +213,11 @@ pub unsafe extern "C" fn game_prompts_guide_texts(
     let (key, out, bind) =
         unsafe { (core::ffi::CStr::from_ptr(key), core::ffi::CStr::from_ptr(out), &*bind.cast::<[i32; 16]>()) };
     let (Ok(key), Ok(out)) = (key.to_str(), out.to_str()) else { return 0 };
-    c_int::from(guide_text::prepare_archive(key, std::path::Path::new(out), face, bind).is_some())
+    let made = guide_text::prepare_archive(key, std::path::Path::new(out), face, bind).is_some();
+    if made {
+        game_core::prompts::set_picture(face, bind);
+    }
+    c_int::from(made)
 }
 
 /// `n` bytes at `bytes` read as a `.base` (copied): the base, or null when they are not one.

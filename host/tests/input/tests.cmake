@@ -68,6 +68,8 @@ ls_test(trigger_rest SOURCES trigger_rest.c NO_DOCTEST CUTS pad_trigger pad_axes
 ls_test(ui_keys_by_keycode SOURCES ui_keys.c NO_DOCTEST CUTS ui_key_vk INCLUDES "${REPO}/host/posix" FLAGS -std=c11 NEEDS linux)
 ls_test(walk_key SOURCES walk_key.c NO_DOCTEST CUTS walk_head walk_code input_pad_player walk_read_input ARGS defaults .
         DEFINES _CRT_SECURE_NO_WARNINGS FLAGS -std=gnu11 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-function WARN)
+ls_test(in_play SOURCES in_play.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys input_in_play
+        FLAGS -std=c11 -Wno-unused-function WARN)
 # (batch 35-36: XInput read off the game's thread; XInput beside SDL in Windows' Xbox mode, #3399)
 set(xi_flags -std=c11 "SHELL:-include \"${REPO}/gpu/vk/compat/longshot_env.h\"" -Wno-unused-function -Wno-unused-variable WARN)
 ls_test(xinput_thread SOURCES xinput_thread.c NO_DOCTEST CUTS input_api_sw_bind input_api_pad input_api_keys xinput_touchpad xinput_pads

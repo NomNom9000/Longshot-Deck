@@ -411,6 +411,30 @@ fn liftable_of(components: u64) -> Option<(Lift, [f32; 3])> {
     Some((lift, thrown))
 }
 
+/// Whether the actor has something in its hands, lifting or carrying it (QueryLifterIsStateBindWithLiftable). Bounded
+/// reads: any thread.
+#[must_use]
+pub fn carries(actor: u64) -> bool {
+    lifter(actor).and_then(|l| layout::LIFTER_STATE.read(l)).is_some_and(|s| layout::LIFTER_HOLDS.contains(&s))
+}
+
+/// Whether what the actor carries goes back in the bag when put away: a Bombchu, not a pot
+/// (QueryLifterIsEnableRequestPuttingAway, but as it is lifted too). Bounded reads: any thread.
+#[must_use]
+pub fn carries_from_bag(actor: u64) -> bool {
+    carries(actor)
+        && lifter(actor)
+            .filter(|&l| mem::at(l, layout::LIFTER_LIFTABLE, layout::CHECKED_LINK_SIZE).is_some())
+            .and_then(|l| checked_link_actor(l + layout::LIFTER_LIFTABLE))
+            .and_then(|a| ptr(ptr(a.address, layout::COMPONENTS)?, layout::LIFTABLE))
+            .and_then(|l| layout::LIFTABLE_PUTS_AWAY.read(l))
+            .is_some_and(|b| b & 1 != 0)
+}
+
+fn lifter(actor: u64) -> Option<u64> {
+    ptr(ptr(actor, layout::COMPONENTS)?, layout::LIFTER)
+}
+
 /// Whether the game holds the actor now (`game_actor_held`): its liftable bound to its lifter (lifting, carried, being
 /// put down or away), or its ModelBind bound to a parent ([`crate::attach`]: the game's own bind, or a mod's
 /// attach). Bounded reads: any thread. A despawn refuses such an actor.

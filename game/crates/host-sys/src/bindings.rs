@@ -8,7 +8,7 @@
 pub use binds::NAMES;
 
 /// The controls' names by host number, as the Controls page names them (each its setting's label).
-pub const LABELS: [&str; 32] = [
+pub const LABELS: [&str; binds::N] = [
     "A",
     "B",
     "X",
@@ -41,12 +41,18 @@ pub const LABELS: [&str; 32] = [
     "Walk",
     "Toggle HUD",
     "Sprint",
+    "In play: jump",
+    "In play: roll",
+    "In play: sword",
+    "In play: put away",
+    "In play: talk, open, check",
+    "In play: pick up",
 ];
 
 /// Whether a control takes gamepad inputs: all but the stick's and the camera's directions and Walk (keys only).
 #[must_use]
 pub fn has_pad(button: i32) -> bool {
-    (0..32).contains(&button) && !(16..=23).contains(&button) && button != 29
+    usize::try_from(button).is_ok_and(|b| b < binds::N && binds::has_pad(b))
 }
 
 /// Whether a control takes gamepad input `code`: the ocarina's notes take the right stick's ways too
@@ -138,8 +144,8 @@ impl PadSlots {
     #[must_use]
     pub fn now() -> Self {
         let mut b = crate::ffi::GameBinds {
-            pad: [[-1; 2]; 32],
-            key: [[0; 2]; 32],
+            pad: [[-1; 2]; binds::N],
+            key: [[0; 2]; binds::N],
             sprint_resets: 0,
             sprint: 0,
             sprint_toggle: 0,
@@ -300,6 +306,12 @@ pub fn prompt_face(prompts: i64) -> i32 {
     }
     // SAFETY: the host's own reader.
     unsafe { crate::host::hos_prompts_face() }
+}
+
+/// Whether the button prompts show the keyboard's keys, the Button prompts setting on Auto or not.
+#[must_use]
+pub fn keyboard_prompts() -> bool {
+    prompt_face(0) == PROMPT_KEYBOARD
 }
 
 /// Whether the controller used last is a Switch 2 Pro Controller.

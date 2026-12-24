@@ -37,6 +37,7 @@ mod fog_profiles;
 pub mod game_language;
 pub mod host;
 pub mod hosts;
+pub mod in_play;
 pub mod input;
 pub mod inspect;
 pub mod layout;

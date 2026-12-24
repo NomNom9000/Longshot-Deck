@@ -332,9 +332,9 @@ struct MkwUiOutput;
 // codes, 0 none), by control (`HOS_SW_*`, then `HOS_KEY_*`), with Sprint's row and Toggle.
 typedef struct GameBinds {
     // The gamepad's inputs.
-    int8_t pad[32][2];
+    int8_t pad[38][2];
     // The keys.
-    uint8_t key[32][2];
+    uint8_t key[38][2];
     // Moves on when Sprint's control is reset.
     uint32_t sprint_resets;
     // The Sprint row: 1 on.
@@ -356,6 +356,16 @@ typedef struct GameCoat {
     // Metres a cell.
     float shelter_cell;
 } GameCoat;
+
+// An input the In play controls hold, at one read of the controllers.
+typedef struct GameInPlayInput {
+    // Which it is: a `HOS_PAD_*`, or a Windows key code.
+    uint32_t id;
+    // The controls it is bound to, a bit each from `HOS_KEY_ACT_JUMP`.
+    uint32_t rows;
+    // Whether it is down.
+    uint32_t down;
+} GameInPlayInput;
 
 // The native buttons and whether the pause body owns the left stick for this read.
 typedef struct GameMenuInput {
@@ -715,6 +725,11 @@ void game_shutdown(void);
 //
 // `p` must be null or a pointer this crate returned as one to free with `game_free`, not freed before.
 void game_free(void *p);
+
+// The automatic layout made the first controller's now, before the prompts' files are served: the game places the
+// action ring's buttons once, as it makes the ring, so a layout that comes with the first frame is too late for them.
+// A layout of the player's choice is left alone. Any thread.
+void game_binds_auto_layout(void);
 
 // Moves on when the bindings change: `game_binds_read` again. Any thread.
 uint32_t game_binds_generation(void);
@@ -1166,6 +1181,25 @@ void game_set_sandbox_note(const char *note);
 //
 // `pcm` null or writable for `frames * channels` samples.
 void game_audio_mix(int16_t *pcm, size_t frames, int channels);
+
+// Whether the In play controls may move a hint's icon off the button it is of: the texts are to follow them then
+// (host/prompts.c `hos_prompts_live`).
+int game_in_play_moves_hints(void);
+
+// Whether an In play roll keeps the game from finding anything beside Link now: a recording writes it with the frame's
+// buttons (host/input_movie.h).
+int game_in_play_rolls(void);
+
+// [`game_in_play_rolls`] as a recording had it, at each read a replay gives.
+void game_in_play_play_rolls(int rolls);
+
+// `game_in_play_input(keys, inputs, count, taken)`: the game's buttons the inputs of the In play controls press now.
+// `keys` is 1 for the keyboard's inputs and 0 for the gamepads', each with presses of its own. `taken` gets a bit for
+// each input, by its place, that is not the button it is bound to. The input thread.
+//
+// # Safety
+// `inputs` is null or `count` readable records, `taken` null or writable.
+uint64_t game_in_play_input(int keys, const struct GameInPlayInput *inputs, int count, uint32_t *taken);
 
 // Whether the Debug tab's flight shortcut may act now: Link in play, no event and none of the game's menus up
 // (`game_core::debug::flight_shortcut_ready`).

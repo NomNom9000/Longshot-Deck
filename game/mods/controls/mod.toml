@@ -68,6 +68,22 @@ abi = ["renderer", "host"]
 place = { tab = "controls_page" }
 
 [[settings]]
+id = "in_play_layout"
+type = "choice"
+options = [
+  { label = "Game's", hint = "Every button does what the game gives it." },
+  { label = "Action game", hint = "Bottom: jump, or talk and open at a prompt. Right: roll. Left: attack. Top: pick up and set down, or put the sword away." },
+  { label = "Custom", hint = "In play controls of your own, from the Bindings page.", hidden = true },
+  { label = "Adventure", hint = "Bottom: talk, open and pick up at a prompt, set down, or roll. Right: jump. Left: attack. Top: put the sword away." },
+]
+default = 0
+label = "In play layout"
+help = "What the face buttons do while Link is in play. Menus, conversations, cutscenes and the ocarina keep their buttons. Game's clears the In play rows on the Bindings page; the others override the game's Swap Jump Controls."
+store = "options"
+presetExempt = true
+place = { tab = "controls_page" }
+
+[[settings]]
 id = "mouse_camera"
 switch = "HOS_MOUSE_NATIVE"
 switchValues = ["0", "1", ""]
@@ -1030,6 +1046,66 @@ store = "options"
 presetExempt = true
 abi = ["host"]
 place = { tab = "controls_page", section = "bindings", order = 260 }
+
+[[settings]]
+id = "bind_act_jump"
+type = "binding"
+label = "In play: jump"
+help = "Jumps, only while Link is in play. Overrides the game's Swap Jump Controls."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 261 }
+
+[[settings]]
+id = "bind_act_roll"
+type = "binding"
+label = "In play: roll"
+help = "Rolls while running. With Pick up or Talk empty, it does that too, as in the game."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 262 }
+
+[[settings]]
+id = "bind_act_pick_up"
+type = "binding"
+label = "In play: pick up"
+help = "Picks up at the game's prompt, and sets down what Link carries. Can share an input with another In play row."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 263 }
+
+[[settings]]
+id = "bind_act_sword"
+type = "binding"
+label = "In play: sword"
+help = "Attacks with the sword."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 264 }
+
+[[settings]]
+id = "bind_act_put_away"
+type = "binding"
+label = "In play: put away"
+help = "Puts the sword away."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 265 }
+
+[[settings]]
+id = "bind_act_talk"
+type = "binding"
+label = "In play: talk, open, check"
+help = "Talks, opens and checks at the game's prompt. Can share an input with another In play row. Conversations continue with the button that confirms in menus."
+pad = true
+store = "options"
+presetExempt = true
+place = { tab = "controls_page", section = "bindings", order = 266 }
 
 [[settings]]
 id = "bind_note_l"

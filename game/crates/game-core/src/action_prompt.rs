@@ -19,7 +19,7 @@
 
 use std::cell::Cell;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use game_sites::{SiteCx, SiteFn};
 use guest::GuestCtx;
@@ -38,6 +38,8 @@ const BUTTON_BITS: u64 = 0x7;
 static REAPPLY: AtomicBool = AtomicBool::new(false);
 /// The ring's screen at its last update: a new one (a map's) reads a held prompt again.
 static SCREEN: AtomicU64 = AtomicU64::new(0);
+/// The button's hash at the ring's last read: another one has a label of its own, not written yet.
+static BUTTON: AtomicU32 = AtomicU32::new(0);
 /// The names shown so far and their buffers (guest memory, each written once and never freed).
 static NAMES: Mutex<Vec<(String, u64)>> = Mutex::new(Vec::new());
 /// The most names a run keeps (64 bytes each): mods name a few each.
@@ -167,12 +169,14 @@ fn held(word: u64) -> Option<(u32, u64)> {
 }
 
 /// `ring.update` (the ring's per-frame update's entry): the screen asked to read its flags (and so the prompt, or the
-/// game's own again) at this update, once a prompt is shown or given back, or a new screen comes with one held. Not
-/// every frame: between those the game's own changes make it read, and the prompt goes in at each read.
+/// game's own again) at this update, once a prompt is shown or given back, the prompts change between a gamepad's and the
+/// keyboard's, or a new screen comes with one held. Not every frame: between those the game's own changes make it read,
+/// and the prompt goes in at each read.
 fn action_update(g: &mut GuestCtx<'_>) {
     let screen = g.x(layout::UPDATE_SCREEN_REG);
     let new_screen = SCREEN.swap(screen, Ordering::AcqRel) != screen;
-    let again = REAPPLY.swap(false, Ordering::AcqRel);
+    let device = crate::in_play::device_changed(host_sys::bindings::keyboard_prompts());
+    let again = REAPPLY.swap(false, Ordering::AcqRel) || device;
     if again || (new_screen && PROMPT.load(Ordering::Acquire) != 0) {
         let _ = layout::SCREEN_REAPPLY.write(screen, 1);
     }
@@ -183,9 +187,48 @@ fn action_update(g: &mut GuestCtx<'_>) {
 fn action_button(g: &mut GuestCtx<'_>) {
     let word = PROMPT.load(Ordering::Acquire);
     TAKEN.set(Some((g.x(layout::FRAME_REG), word)));
-    let Some((button, _)) = held(word) else { return };
-    if layout::SCREEN_BUTTON.write(g.x(layout::SCREEN_REG), button) {
-        g.set_w(layout::FOUND_REG, 1);
+    let screen = g.x(layout::SCREEN_REG);
+    if let Some((button, _)) = held(word) {
+        crate::in_play::no_prompt_input();
+        if layout::SCREEN_BUTTON.write(screen, button) {
+            g.set_w(layout::FOUND_REG, 1);
+        }
+    } else {
+        own_button(g);
+    }
+    label_again(screen);
+}
+
+/// The command's text written again once its button is another: each button has a label of its own, and the update
+/// leaves out a text it wrote last, so the same command on a new button would show what that label had ("Talk").
+fn label_again(screen: u64) {
+    let Some(button) = layout::SCREEN_BUTTON.read(screen) else { return };
+    if BUTTON.swap(button, Ordering::AcqRel) != button {
+        let _ = layout::SCREEN_TEXT.write(screen, layout::NO_TEXT);
+    }
+}
+
+/// The ring reads its prompt again at its next update: the buttons the prompts go on have changed.
+pub(crate) fn read_again() {
+    REAPPLY.store(true, Ordering::Release);
+}
+
+/// The game's own prompt put on the button whose input does it in play ([`crate::in_play`]), read by the ring in
+/// its place: its label and its animation are then that button's from the start.
+fn own_button(g: &mut GuestCtx<'_>) {
+    let screen = g.x(layout::SCREEN_REG);
+    let shown = layout::SCREEN_BUTTON.read(screen);
+    let Some(on) = layout::BUTTONS.iter().position(|&(_, h)| Some(h) == shown) else { return };
+    if g.w(layout::FOUND_REG) & 1 == 0 {
+        return;
+    }
+    let keyboard = host_sys::bindings::keyboard_prompts();
+    let face =
+        if on == 0 { crate::in_play::prompt_face(keyboard) } else { crate::in_play::other_prompt_face(on, keyboard) };
+    if let Some(face) = face
+        && let Some(&(_, button)) = layout::BUTTONS.get(face)
+    {
+        let _ = layout::SCREEN_BUTTON.write(screen, button);
     }
 }
 
@@ -407,6 +450,34 @@ mod tests {
         assert_eq!(at_frame(action_command, FRAME + 0x1000, 0), 0);
         assert_eq!(at_site(action_command, 0), 0, "taken once");
         assert_eq!(layout::COMMAND_SLOT.read(FRAME), Some(0x1234));
+    }
+
+    #[test]
+    fn the_same_command_on_another_button_has_its_text_written_again() {
+        let _one = fresh();
+        let text_after = |button: &str| {
+            assert!(layout::SCREEN_BUTTON.write(SCREEN_AT, button_hash(button).unwrap()));
+            assert!(layout::SCREEN_TEXT.write(SCREEN_AT, 7));
+            at_site(action_button, 1);
+            layout::SCREEN_TEXT.read(SCREEN_AT)
+        };
+        text_after("A");
+        assert_eq!(text_after("A"), Some(7), "the same button: the text it has is kept");
+        assert_eq!(text_after("B"), Some(layout::NO_TEXT), "another button's label: written again");
+        assert_eq!(text_after("B"), Some(7));
+        assert_eq!(text_after("A"), Some(layout::NO_TEXT), "and back");
+    }
+
+    #[test]
+    fn the_ring_reads_again_when_the_prompts_buttons_change() {
+        let _one = fresh();
+        crate::in_play::set_faces([[None; 6]; 2]);
+        update_asks();
+        crate::in_play::set_faces([[Some(1); 6], [None; 6]]);
+        assert_eq!(update_asks(), 1, "other buttons: read once");
+        crate::in_play::set_faces([[Some(1); 6], [None; 6]]);
+        assert_eq!(update_asks(), 0, "the same ones: not again");
+        crate::in_play::set_faces([[None; 6]; 2]);
     }
 
     /// The per-frame update's entry on the screen `screen`: the screen's re-read byte after it.

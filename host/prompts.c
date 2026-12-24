@@ -201,7 +201,9 @@ static int choose_face(const char *dir) {
     if (!n64_a_built)
         hos_log("prompts: this build has no N64 A for the staff (made before it, or without the notes' textures): N64 ocarina button prompts show the notes as bound");
     choice = HOS_SETTING_START(button_prompts, 0);   /* (the start's: the game's settings, host/game_settings.h) */
-    if (choice >= 1 && choice <= HOS_PROMPT_N) return choice - 1;
+    const int chosen = choice >= 1 && choice <= HOS_PROMPT_N ? choice - 1 : -1;
+    /* (the automatic layout, 5, needs the controller too: setup) */
+    if (chosen >= 0 && (chosen == HOS_PROMPT_KEYBOARD || HOS_SETTING_START(layout_preset, 5) != 5)) return chosen;
     /* Auto: the first controller SDL opens (it scans every second: up to 1.5 s for one, at the game's start) */
     char name[128] = "";
     int type = 0, sdl = 0;
@@ -212,6 +214,7 @@ static int choose_face(const char *dir) {
         hos_sdl_pad_first(name, sizeof name, &type, &sdl);
         if (!name[0]) Sleep(50);
     }
+    if (chosen >= 0) return chosen;
     const int face = auto_face(name, sdl, type);
     if (type == HOS_PAD_TYPE_XBOX_BUTTONS)
         hos_log("prompts: auto: controller \"%s\" (sends an Xbox pad's buttons): %s", name, faces[face]);
@@ -385,7 +388,10 @@ static int setup(char *dir, size_t cap, int *face) {
             snprintf(path, sizeof path, "%sprompts", d);
             ok = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
         }
-        if (ok) f = choose_face(d);
+        if (ok) {
+            f = choose_face(d);
+            game_binds_auto_layout();   /* (the controller is known now, and no prompt file has been served yet) */
+        }
         InterlockedExchange(&setup_state, ok ? 2 : 3);
     }
     while (setup_state == 1) Sleep(1);
@@ -564,7 +570,8 @@ static void part_served(int p, int face, const int *bind);
 enum { PART_TEXTURES, PART_LAYOUTS, PART_FONT, PARTS };
 /* (the font written live: from then on the game side rewrites the texts, the ocarina's note line among them (game-core
    prompts.rs note_box, note_code), so the line shows the Ocarina note rows' inputs and follows them without another write;
-   the font served at the start leaves the texts as the game has them, each button as bound. Written once a row is set.
+   the font served at the start leaves the texts as the game has them, each button as bound. Written once a row or an In play
+   control is set (game_in_play_moves_hints: the hints of what the buttons do show its input).
    1 written (for any face or controls); -1 its write failed, tried again at the next change of face or controls) */
 static int font_live;
 static int rows_set(const int *bind) {
@@ -1017,7 +1024,8 @@ void hos_prompts_live(void) {
             texture_bin(dir, face);   /* (read before the mod's writes take its lock) */
         /* (the font before the layouts: the hint spaced for the note rows' icons in the pass the texts take them, hint_rows) */
         static const int order[PARTS] = {PART_TEXTURES, PART_FONT, PART_LAYOUTS};
-        const int font_due = !font_live && rows_set(bind);   /* (the texts to show the rows: the font written live once) */
+        const int font_due = !font_live && (rows_set(bind) || game_in_play_moves_hints());   /* (the texts to show the rows,
+            the In play controls' too: the font written live once) */
         for (int o = 0; o < PARTS; o++) {
             const int p = order[o];
             const int here = found[p];   /* (the textures' pool finalized since: the mod writes nothing, live_textures 0) */

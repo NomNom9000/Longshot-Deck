@@ -46,6 +46,8 @@ pub(crate) fn keyboard() -> usize {
 
 /// The bindings, Sprint's row and its Toggle made the host's copy, together.
 pub(crate) fn publish(slots: binds::Slots, sprint: bool, sprint_toggle: bool) {
+    game_core::in_play::set_faces([false, true].map(|keys| slots.act_faces(keys)));
+    game_core::in_play::set_inputs([false, true].map(|keys| slots.act_inputs(keys)));
     let next = GameBinds {
         pad: slots.pad,
         key: slots.key,
@@ -69,9 +71,9 @@ pub(crate) fn publish(slots: binds::Slots, sprint: bool, sprint_toggle: bool) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GameBinds {
     /// The gamepad's inputs.
-    pub pad: [[i8; 2]; 32],
+    pub pad: [[i8; 2]; 38],
     /// The keys.
-    pub key: [[u8; 2]; 32],
+    pub key: [[u8; 2]; 38],
     /// Moves on when Sprint's control is reset.
     pub sprint_resets: u32,
     /// The Sprint row: 1 on.
@@ -94,6 +96,14 @@ fn set_of(set: c_int) -> Option<Set> {
         1 => Some(Set::Key),
         _ => None,
     }
+}
+
+/// The automatic layout made the first controller's now, before the prompts' files are served: the game places the
+/// action ring's buttons once, as it makes the ring, so a layout that comes with the first frame is too late for them.
+/// A layout of the player's choice is left alone. Any thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn game_binds_auto_layout() {
+    doc().refresh_controller_layout();
 }
 
 /// Moves on when the bindings change: `game_binds_read` again. Any thread.

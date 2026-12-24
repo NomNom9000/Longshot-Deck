@@ -1041,7 +1041,7 @@ impl DocOptions {
     }
 
     /// The controller can become available after settings load or change while the game is open.
-    fn refresh_controller_layout(&self) {
+    pub(crate) fn refresh_controller_layout(&self) {
         let preset = controller_preset();
         let changed = {
             let mut table = lock(&self.binds);
@@ -1085,6 +1085,11 @@ impl DocOptions {
         let layout =
             if keep_auto { AUTO_LAYOUT } else { table.detect_preset(int("button_prompts"), int("layout_preset")) };
         changed |= self.put("layout_preset", &layout.to_string());
+        let in_play = table.detect_in_play();
+        // (no line for a player who never used it)
+        if in_play != 0 || self.line("in_play_layout").is_some() {
+            changed |= self.put("in_play_layout", &in_play.to_string());
+        }
         changed
     }
 
@@ -1190,6 +1195,12 @@ impl DocOptions {
             }
             let preset = if preset == AUTO_LAYOUT { controller_preset() } else { preset };
             self.bind_rule(|t| t.apply_preset(preset));
+            return;
+        }
+        // (an In play layout chosen: its inputs bound, or all of them let go)
+        if key == "in_play_layout" {
+            let layout = int("in_play_layout");
+            self.bind_rule(|t| t.apply_in_play(layout));
             return;
         }
         if key == "quality_preset" {
@@ -2140,10 +2151,13 @@ fullscreen = true
         let confirm = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Pad, control::A, 0));
         set_pad_device(5);
         let d = doc("", &[]);
+        let fixed = doc("layout_preset=0\n", &[]);
         assert_eq!(confirm(&d), pad::EAST);
         set_pad_device(1);
         d.refresh_controller_layout();
         assert_eq!(confirm(&d), pad::SOUTH);
+        fixed.refresh_controller_layout();
+        assert_eq!(confirm(&fixed), pad::EAST, "a layout the player chose stays");
         d.change_binds(|t| t.set(Set::Key, control::A, 0, 71));
         set_pad_device(0);
         let reopened = next_start(&d);
@@ -2377,6 +2391,31 @@ fullscreen = true
         assert_eq!(move_up(&d), i32::from(b'W'), "QWERTY's W, not emptied by AZERTY's Z on the way");
         assert_eq!(d.with_binds(|t| t.binding(Set::Key, control::X, 0)), i32::from(b'Z'), "the player's Z");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_in_play_layout_is_saved_and_let_go() {
+        use binds::{Set, control};
+        let _one = lock(&FAKE_LINK);
+        let d = doc("", &[]);
+        let jump = |d: &DocOptions| d.with_binds(|t| t.binding(Set::Pad, control::ACT_FIRST, 0));
+        let a = d.with_binds(|t| t.binding(Set::Pad, control::A, 0));
+        d.change_binds(|t| t.set(Set::Key, control::A, 0, 71));
+        assert!(!d.text().contains("in_play_layout"), "no line for a player who never used it: {}", d.text());
+        d.set_line("in_play_layout", "1");
+        let after = next_start(&d);
+        assert_eq!(jump(&after), 0, "the bottom button jumps");
+        assert!(has_line(&after, "in_play_layout=1"), "{}", after.text());
+        assert_eq!(after.with_binds(|t| t.binding(Set::Pad, control::A, 0)), a, "A stays where it was");
+        // (a control of its own bound: Custom; the game's layout, or the defaults, let every one go)
+        d.change_binds(|t| t.set(Set::Pad, control::ACT_FIRST, 0, 3));
+        assert!(has_line(&d, "in_play_layout=2"), "{}", d.text());
+        d.set_line("in_play_layout", "0");
+        assert_eq!(jump(&next_start(&d)), -1);
+        d.set_line("in_play_layout", "1");
+        d.reset_controls();
+        assert_eq!(jump(&next_start(&d)), -1);
+        assert!(has_line(&d, "in_play_layout=0"), "{}", d.text());
     }
 
     #[test]

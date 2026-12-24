@@ -34,6 +34,19 @@ pub const FLOAT: Container = Container { at: 0x188, stride: 0x28, value: 0x1c };
 pub const ENUM: Container = Container { at: 0x248, stride: 0x38, value: 0x1c };
 /// The String64 container (a pointer to the text each).
 pub const TEXT: Container = Container { at: 0x608, stride: 0x108, value: 0x68 };
+/// Of [`TEXT`]'s container: how many changes made this frame wait to be put in the flags (its low 20 bits), how many the
+/// list holds and the list (`f_80a9aa00`, which the game's reads look in before the flags themselves).
+pub const TEXT_WAITING: Field<u32> = Field::new(0x38);
+/// See [`TEXT_WAITING`].
+pub const TEXT_WAITING_ROOM: Field<u32> = Field::new(0x28);
+/// See [`TEXT_WAITING`].
+pub const TEXT_WAITING_LIST: Field<u64> = Field::new(0x30);
+/// The bits of [`TEXT_WAITING`] that count.
+pub const TEXT_WAITING_MASK: u32 = 0xf_ffff;
+/// One waiting change's size: its text's pointer first, its flag's hash at [`TEXT_CHANGE_HASH`].
+pub const TEXT_CHANGE_SIZE: u64 = 88;
+/// See [`TEXT_CHANGE_SIZE`].
+pub const TEXT_CHANGE_HASH: u64 = 80;
 /// The UInt container (a `u32` each).
 pub const UINT: Container = Container { at: 0x788, stride: 0x28, value: 0x1c };
 

@@ -30,6 +30,20 @@ of the controllers keeps the copy it began with. Sprint's row and Toggle are in 
 they go with. The renderer and the button prompts ask for single slots
 (`game_binding`).
 
+The In play controls (`act_*`, `HOS_KEY_ACT_*`) are outside the sharing rules, as the ocarina's notes are: an input can
+be one of them and a Switch button at once. At each read `act_step` (`host/nn_hid.c`) hands the inputs bound to them to
+`game_in_play_input`, and [`game_core::in_play`](../../../game/crates/game-core/src/in_play.rs) decides what a press is
+as it goes down, from whether Link is in play, the prompt shown and the game's Swap Jump Controls. The press keeps that
+meaning until it is let go. An input taken this way never presses its Switch button, and the button it presses instead
+goes in after the Toggles. `action_prompt.rs` moves the game's own prompt to the face button that does it, and the ring
+shows that control's first input, a shoulder button or a key too, in the place of the game's button
+(`in_play::ring_input`). While Link carries something, the input that picks up is the game's A, unless it also puts away
+and what he carries goes back in the bag (a Bombchu). The hints along the bottom of the screen ("Dive", "Put Away", "Set
+Down") show the input that presses their button in play (`prompts.rs`, `in_play::hint_input`). For a roll beside
+something, the site `player.doAction` has the game find nothing there while the press lasts; no game memory is written.
+With none of them bound the game side is not asked. The control bridge, scripts and recordings give Switch buttons and
+pass these controls by, so testing them takes a controller or a keyboard.
+
 | Source | Code | Notes |
 |---|---|---|
 | SDL controllers | [`host/pad_sdl.c`](../../../host/pad_sdl.c) | Read by the builder (`build_core::pads`, SDL3 in the builder) for every start it makes, confined or not, over the pads slot; the game's own SDL opens none then, so no pad is read twice. Its own thread polls every 4 ms (on Linux, the window's thread). Also motion and rumble |
@@ -304,7 +318,8 @@ the switches, the controls and the file). It holds:
 - each read of controller No.1 (`npad_states`), including the button word and sticks after merging pads, keys,
   the mouse as a stick, the script, the bridge and toggles, and the flight and free camera cheats' inputs.
   The recording keeps the button word and stick axes before pause routing. An optional `reorder: 1`
-  marks Ctrl+Space held on a registered page, with the normal Space binding suppressed until release.
+  marks Ctrl+Space held on a registered page, with the normal Space binding suppressed until release,
+  and `rolls: 1` an In play roll that keeps the game from finding anything beside Link.
   The page derives a direction from the recorded left stick using the Insert menu's thresholds.
   Controller reads choose their source and publish the result under one lock. Playback routes the
   controls once per recorded frame and reuses both the button and stick decisions for repeated reads.

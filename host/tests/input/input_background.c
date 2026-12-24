@@ -82,6 +82,9 @@ static uint64_t pad_after_menu, pad_raw_game;   /* (pad_raw_now stays 0 here: no
 static uint64_t bound_pad_buttons(uint64_t raw) { (void)raw; CHECK(!"a pad input waited after the menu"); return 0; }
 static LONG oc_consumed_keys[256];
 static uint64_t oc_consumed_pads;
+static unsigned char act_taken_keys[256];   /* (the In play controls: none bound here, host/tests/input/in_play.c) */
+static uint64_t act_pressed;
+#include "host/tests/in_play_stub.h"
 static uint64_t oc_replaced_sw, oc_latched_in;   /* (oc_notes: a Toggle latched before the wait, oc_pad_word) */
 static int oc_waited;
 volatile uint64_t hos_oc_note_bits;
@@ -392,18 +395,22 @@ static void stick_directions_case(void) {
     packet4(1ULL << B_B, 0, 0, 12345, 0);
     CHECK(hos_hid_given == (1ULL << B_B));
     CHECK(menu_reads == first);
+    CHECK(!movie_pad.rolls);
     movie_read = MOVIE_PLAY_PAD;
+    movie_pad.rolls = 1;   /* (an In play roll, given to the game side again) */
     movie_pad.pause_cancel = 1;
     movie_pad.reorder = 1;
     pad_raw_player = 0;
     packet4(bridge_buttons, 0, 32767, 12345, 0);
-    CHECK(menu_reorder);
+    CHECK(menu_reorder && in_play_rolls);
     /* (the recording's buttons are the mods' chords', not the live pad's: hos_pad_raw_player) */
     CHECK(pad_raw_player == (LONG64)((movie_pad.bits & 0xffff) | (uint64_t)PAD_PLAYER_GIVEN << 32));
     movie_read = MOVIE_REPEAT_PAD;
     menu_consumed = a;
     pad_raw_player = 0;
+    in_play_rolls = 0;
     packet4(bridge_buttons, 0, 32767, 12345, 0);
+    CHECK(!in_play_rolls);   /* (a frame's later read, a recording's too, begins no roll again) */
     CHECK(pad_raw_player == (LONG64)((movie_pad.bits & 0xffff) | (uint64_t)PAD_PLAYER_GIVEN << 32));   /* (each read) */
     CHECK(menu_reads == first + 1);
     CHECK(menu_cancels == 1);
@@ -423,8 +430,9 @@ static void stick_directions_case(void) {
     held_keys[0x20] = 0;
     packet(0, 0, 0, 0);
     movie_active = menu_stick = held_keys[0x20] = 1;
+    movie_pad.rolls = 0;
     packet(0, 0, 0, 0);
-    CHECK(menu_reorder && movie_pad.reorder);
+    CHECK(menu_reorder && movie_pad.reorder && movie_pad.rolls);   /* (recorded with the frame's buttons) */
     /* A replay that skipped the first frame still samples the held chord. */
     packet(0, 0, 0, 0);
     CHECK(menu_reorder && movie_pad.reorder);

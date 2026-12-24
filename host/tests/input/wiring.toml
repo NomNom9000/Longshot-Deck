@@ -128,7 +128,7 @@ why = "the bridge's SPRINT bit is the host's; the host reads Sprint's Toggle fro
 
 [[rule]]
 file = "gpu/vk/vk_api.h"
-has = ["HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT, HOS_KEY_N };"]
+has = ["HOS_KEY_TOGGLE_HUD, HOS_KEY_SPRINT,"]
 why = "Sprint is the control after the HUD shortcut"
 
 [[rule]]
@@ -145,3 +145,13 @@ why = "the Sprint setting saves as sprint= and is HOS_OPT_SPRINT's id for input 
 file = "game/crates/host-sys/src/bindings.rs"
 has = ["|| button == SPRINT", "pub const SPRINT: i32 = 31;"]
 why = "the Controls page has a Toggle for Sprint; host-sys's Sprint is HOS_KEY_SPRINT"
+
+[[rule]]
+file = "host/nn_hid.c"
+has = ["hold_toggle_apply(&toggles, buttons, enabled, reset || pause) | taps;\n        if (!menu_open) buttons |= act_pressed;"]
+why = "an In play control's press goes in after the toggles, so a button's Toggle never latches it, and never over the menu"
+
+[[rule]]
+file = "host/prompts.c"
+has = ["f = choose_face(d);\n            game_binds_auto_layout();"]
+why = "the automatic layout is the controller's before the prompts' files are served: the game places the action ring's buttons once"

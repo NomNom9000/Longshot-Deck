@@ -63,6 +63,7 @@ static const char *hos_options_file(void) {   /* (host/options_path.c: here, bes
 }
 #include "host/tests/game_options_stub.h"
 #include "host/tests/game_binds_stub.h"
+#include "host/tests/in_play_stub.h"
 /* the keys held, the Insert menu (its hold of the input), the Walk mode and Walk speed rows, the window in front */
 static int held[256], menu_open, walk_mode, walk_speed, front = 1;
 int setting_value(const char *field, int otherwise) {

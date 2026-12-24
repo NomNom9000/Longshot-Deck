@@ -297,7 +297,11 @@ replace = [["memcmp(was + NOTE_ROW_PAD, bind + NOTE_ROW_PAD, (BINDS - NOTE_ROW_P
 
 [[prompts_live.mutant]]
 name = "the font not written for a note row set"
-replace = [["const int font_due = !font_live && rows_set(bind);", "const int font_due = 0;"]]
+replace = [["const int font_due = !font_live && (rows_set(bind) || game_in_play_moves_hints());", "const int font_due = 0;"]]
+
+[[prompts_live.mutant]]
+name = "the font not written for the In play controls"
+replace = [["(rows_set(bind) || game_in_play_moves_hints())", "rows_set(bind)"]]
 
 [[prompts_live.mutant]]
 name = "the hint spaced for the rows before the texts show them"

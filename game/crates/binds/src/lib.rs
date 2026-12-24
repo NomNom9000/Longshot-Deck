@@ -6,7 +6,7 @@
 //! (`host/nn_hid.c`) only reads a copy ([`Slots`]). No state of its own, no I/O.
 
 /// The controls.
-pub const N: usize = 32;
+pub const N: usize = 38;
 /// The Switch's buttons, the first of them (`HOS_SW_N`).
 pub const SWITCH_N: usize = 16;
 /// The gamepad's inputs a control can take (`HOS_PAD_N`): 0 to `PAD_N - 1`.
@@ -46,6 +46,12 @@ pub const NAMES: [&str; N] = [
     "walk",
     "toggle_hud",
     "sprint",
+    "act_jump",
+    "act_roll",
+    "act_sword",
+    "act_put_away",
+    "act_talk",
+    "act_pick_up",
 ];
 
 pub mod chord;
@@ -76,8 +82,12 @@ pub mod control {
     pub const HUD: usize = 30;
     /// Sprint.
     pub const SPRINT: usize = 31;
+    /// The first of the In play controls: jump, then roll, the sword, put away, talk and pick up.
+    pub const ACT_FIRST: usize = 32;
+    /// The last of them.
+    pub const ACT_LAST: usize = 37;
 }
-use control::{A, B, HUD, LS, NOTE_FIRST, NOTE_LAST, SPRINT, WALK, X, Y};
+use control::{A, ACT_FIRST, ACT_LAST, B, HUD, LS, NOTE_FIRST, NOTE_LAST, SPRINT, WALK, X, Y};
 
 /// The gamepad's inputs the rules name (`HOS_PAD_*`).
 pub mod pad {
@@ -173,6 +183,18 @@ pub fn key_on(keyboard: usize, code: u8) -> u8 {
 
 /// The Switch's buttons on a Switch pad's own: their default inputs.
 const PAD_DEFAULT: [i32; SWITCH_N] = [1, 0, 3, 2, 7, 8, 9, 10, 15, 16, 6, 4, 13, 11, 14, 12];
+/// The In play layouts by the setting's value: the inputs of jump, roll, the sword, put away, talk and pick up.
+const IN_PLAY_LAYOUTS: [(i64, [i32; 6]); 3] = {
+    use pad::{EAST, NORTH, SOUTH, WEST};
+    [
+        // the game's
+        (0, [-1; 6]),
+        // the action game's
+        (1, [SOUTH, EAST, WEST, NORTH, SOUTH, NORTH]),
+        // Adventure
+        (3, [EAST, SOUTH, WEST, NORTH, SOUTH, SOUTH]),
+    ]
+};
 const PC_FACE: [i32; 4] = [pad::SOUTH, pad::EAST, pad::WEST, pad::NORTH];
 
 /// The default keys (those of totk-pc-recomp's docs/controls.md, github.com/valentderah/totk-pc-recomp, MIT): the
@@ -213,6 +235,12 @@ const KEY_DEFAULT: [[u8; 2]; N] = [
     [vk::CAPITAL, 0],
     [0, 0],
     [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
+    [0, 0],
 ];
 
 /// Sprint's moves, as `sprint_auto_bind` holds them (`HOS_SPRINT_AUTO_*`): what turning Sprint on moved, so that
@@ -249,15 +277,44 @@ pub struct Slots {
     pub key: [[u8; 2]; N],
 }
 
+impl Slots {
+    /// Control `i`'s inputs: the keyboard's with `keys`, else the gamepad's.
+    fn inputs(&self, keys: bool, i: usize) -> [i32; 2] {
+        if keys { self.key[i].map(i32::from) } else { self.pad[i].map(i32::from) }
+    }
+
+    /// The first input of each In play control, `None` for one with none: what the game's hints show for it. The
+    /// keyboard's with `keys`, else the gamepad's.
+    #[must_use]
+    pub fn act_inputs(&self, keys: bool) -> [Option<i32>; ACT_LAST - ACT_FIRST + 1] {
+        // (no input: a key's 0, a gamepad's -1)
+        core::array::from_fn(|i| self.inputs(keys, ACT_FIRST + i).into_iter().find(|&c| c >= i32::from(keys)))
+    }
+
+    /// The game's face button (A, B, X, Y: 0 to 3) on each of [`act_inputs`](Self::act_inputs), `None` where it is on
+    /// none of them: what the game's prompt for it shows.
+    #[must_use]
+    pub fn act_faces(&self, keys: bool) -> [Option<usize>; ACT_LAST - ACT_FIRST + 1] {
+        self.act_inputs(keys)
+            .map(|input| [A, B, X, Y].into_iter().find(|&f| input.is_some_and(|i| self.inputs(keys, f).contains(&i))))
+    }
+}
+
 /// Whether a control takes gamepad inputs: all but the stick's and the camera's directions and Walk.
 #[must_use]
 pub fn has_pad(i: usize) -> bool {
-    i < SWITCH_N || is_note(i) || i == HUD || i == SPRINT
+    i < SWITCH_N || is_note(i) || is_act(i) || i == HUD || i == SPRINT
 }
 
 /// The ocarina's note controls: outside the sharing rules, one input can be a note and its other control at once.
 fn is_note(i: usize) -> bool {
     (NOTE_FIRST..=NOTE_LAST).contains(&i)
+}
+
+/// The In play controls: outside the sharing rules too, an input is one of them while Link is in play and its other
+/// control everywhere else.
+fn is_act(i: usize) -> bool {
+    (ACT_FIRST..=ACT_LAST).contains(&i)
 }
 
 /// The controls that trade gamepad inputs: the Switch's buttons and Sprint.
@@ -267,7 +324,11 @@ fn pad_swaps(i: usize) -> bool {
 
 /// The controls that take a key from each other.
 fn key_swaps(i: usize) -> bool {
-    !is_note(i) && i != HUD
+    !is_note(i) && !is_act(i) && i != HUD
+}
+
+fn takes_mouse(i: usize) -> bool {
+    !is_note(i) && !is_act(i)
 }
 
 fn is_mouse(code: i32) -> bool {
@@ -351,7 +412,10 @@ impl Table {
             let n = if digits.starts_with(|c: char| c.is_ascii_digit()) { n } else { -1 };
             i32::try_from(n).ok().filter(|&c| c >= 0).and_then(|c| pad_slot(i, c)).unwrap_or(-1)
         };
-        let key = |text: &str| u8::try_from(atoi(text)).unwrap_or(0);
+        // (an In play control takes no mouse click, in a file written by hand either)
+        let key = |i: usize, text: &str| {
+            u8::try_from(atoi(text)).ok().filter(|&k| !(is_act(i) && is_mouse(i32::from(k)))).unwrap_or(0)
+        };
         for (i, name) in NAMES.iter().enumerate() {
             if has_pad(i)
                 && let Some(v) = line(&format!("pad_{name}"))
@@ -361,7 +425,7 @@ impl Table {
             }
             if let Some(v) = line(&format!("key_{name}")) {
                 let (a, b) = v.split_once(',').map_or((v.as_str(), None), |(a, b)| (a, Some(b)));
-                t.slots.key[i] = [key(a), b.map_or(0, key)];
+                t.slots.key[i] = [key(i, a), b.map_or(0, |b| key(i, b))];
                 walk_named |= i == WALK;
             }
         }
@@ -385,7 +449,7 @@ impl Table {
     }
 
     /// The file's lines: `pad_<name>=<input>[,<second>]` for a control with gamepad inputs, `key_<name>=<first>,<second>`
-    /// for every one, and `sprint_auto_bind` (empty text: no line).
+    /// for every one, and `sprint_auto_bind` (empty text: no line, as for an In play control with no input).
     #[must_use]
     pub fn lines(&self) -> Vec<(String, String)> {
         let mut out = Vec::new();
@@ -395,12 +459,14 @@ impl Table {
         let vacated = self.vacated_valid();
         out.push(("key_vacated".to_owned(), if vacated == 0 { String::new() } else { vacated.to_string() }));
         for (i, name) in NAMES.iter().enumerate() {
+            let unset = |keys| is_act(i) && self.slots.act_inputs(keys)[i - ACT_FIRST].is_none();
             if has_pad(i) {
                 let [a, b] = self.slots.pad[i];
-                out.push((format!("pad_{name}"), if b >= 0 { format!("{a},{b}") } else { a.to_string() }));
+                let text = if b >= 0 { format!("{a},{b}") } else { a.to_string() };
+                out.push((format!("pad_{name}"), if unset(false) { String::new() } else { text }));
             }
             let [a, b] = self.slots.key[i];
-            out.push((format!("key_{name}"), format!("{a},{b}")));
+            out.push((format!("key_{name}"), if unset(true) { String::new() } else { format!("{a},{b}") }));
         }
         out
     }
@@ -510,8 +576,8 @@ impl Table {
             }
             Set::Key => {
                 let Ok(new) = u8::try_from(code) else { return };
-                if is_note(button) && is_mouse(code) {
-                    return; // (a note is a key or a pad button, never a mouse click)
+                if !takes_mouse(button) && is_mouse(code) {
+                    return; // (a note or an In play control is a key or a pad button, never a mouse click)
                 }
                 if key_swaps(button) && new != 0 {
                     for (_, keys) in self.slots.key.iter_mut().enumerate().filter(|(i, _)| key_swaps(*i)) {
@@ -550,7 +616,7 @@ impl Table {
     pub fn rebind(&mut self, set: Set, button: usize, slot: usize, code: i32, approved: u64) -> (bool, u64) {
         let takes = match set {
             Set::Pad => button < N && pad_takes(button, code),
-            Set::Key => button < N && (1..=255).contains(&code) && !(is_note(button) && is_mouse(code)),
+            Set::Key => button < N && (1..=255).contains(&code) && (takes_mouse(button) || !is_mouse(code)),
         };
         if !takes || slot > 1 {
             return (false, 0);
@@ -764,6 +830,27 @@ impl Table {
                 break;
             }
         }
+    }
+
+    /// The In play layout's inputs bound on the gamepad ([`IN_PLAY_LAYOUTS`]): the game's (0) clears the keys too, the
+    /// others leave them alone. Another value binds nothing.
+    pub fn apply_in_play(&mut self, layout: i64) {
+        let Some((_, inputs)) = IN_PLAY_LAYOUTS.iter().find(|(l, _)| *l == layout) else { return };
+        for (i, &input) in (ACT_FIRST..=ACT_LAST).zip(inputs) {
+            self.slots.pad[i] = [pad_slot(i, input).unwrap_or(-1), -1];
+            if layout == 0 {
+                self.slots.key[i] = [0; 2];
+            }
+        }
+    }
+
+    /// The In play layout the bindings make now: one of [`IN_PLAY_LAYOUTS`], else 2, Custom (as the game's
+    /// with a key on a row is).
+    #[must_use]
+    pub fn detect_in_play(&self) -> i64 {
+        let pads = |inputs: &[i32; 6]| (ACT_FIRST..).zip(inputs).all(|(i, &c)| self.slots.inputs(false, i) == [c, -1]);
+        let keys = self.slots.act_inputs(true) != [None; 6];
+        IN_PLAY_LAYOUTS.iter().find(|(l, inputs)| pads(inputs) && !(*l == 0 && keys)).map_or(2, |(l, _)| *l)
     }
 
     /// The Layout preset the bindings make now: 0 Nintendo, 1 Xbox / PC, 2 Swap Face, 3 Switch 2 Pro (every button the

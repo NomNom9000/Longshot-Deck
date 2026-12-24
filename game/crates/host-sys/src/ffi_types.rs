@@ -203,9 +203,9 @@ pub struct PgStartupPlacement {
 #[derive(Debug, Clone, Copy)]
 pub struct GameBinds {
     /// Each control's gamepad inputs (`HOS_PAD_*`, -1 none).
-    pub pad: [[i8; 2]; 32],
+    pub pad: [[i8; 2]; 38],
     /// Its keys (Windows key codes, 0 none).
-    pub key: [[u8; 2]; 32],
+    pub key: [[u8; 2]; 38],
     /// Moves on when Sprint's control is reset.
     pub sprint_resets: u32,
     /// The Sprint row: 1 on.
@@ -213,4 +213,4 @@ pub struct GameBinds {
     /// Sprint's Toggle: 1 on.
     pub sprint_toggle: u8,
 }
-const _: () = assert!(size_of::<GameBinds>() == 136);
+const _: () = assert!(size_of::<GameBinds>() == 160);

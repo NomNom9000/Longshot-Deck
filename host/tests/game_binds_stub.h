@@ -1,6 +1,6 @@
 /* A stand-in for the game's controls' bindings (game.h game_binds_generation, game_binds_read, game_binding, game_bind)
    for a host fixture: the defaults, and a slot set as a case needs it (a key taken from the other controls, but the
-   ocarina's notes and the HUD shortcut; no mouse button on a note). The rules themselves are the game's
+   ocarina's notes, the In play controls and the HUD shortcut; no mouse button on the first two). The rules themselves are the game's
    (game/crates/binds, its Rust tests). Included once, after vk_api.h. */
 #pragma once
 #include <stdint.h>
@@ -8,8 +8,8 @@
 
 #ifndef LONGSHOT_GAME_GAME_H   /* (game.h declares it where a fixture includes it) */
 typedef struct GameBinds {
-    int8_t pad[32][2];
-    uint8_t key[32][2];
+    int8_t pad[HOS_KEY_N][2];
+    uint8_t key[HOS_KEY_N][2];
     uint32_t sprint_resets;
     uint8_t sprint, sprint_toggle;
 } GameBinds;
@@ -52,14 +52,14 @@ int game_binding(int set, int button, int slot) {
 
 void game_bind(int set, int button, int slot, int code) {
     (void)game_binds_generation();
-    const int note = button >= HOS_KEY_OC_NOTE_L && button <= HOS_KEY_OC_NOTE_X;
+    const int note = (button >= HOS_KEY_OC_NOTE_L && button <= HOS_KEY_OC_NOTE_X) || button >= HOS_KEY_ACT_JUMP;
     if (set == HOS_BIND_PAD) {
         stub_binds.pad[button][slot] = (int8_t)code;
     } else {
         if (note && (code == 1 || code == 2 || (code >= 4 && code <= 6))) return;
         for (int i = 0; i < HOS_KEY_N && code && !note && button != HOS_KEY_TOGGLE_HUD; i++)
             for (int k = 0; k < 2; k++)
-                if (!(i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) && i != HOS_KEY_TOGGLE_HUD &&
+                if (!(i >= HOS_KEY_OC_NOTE_L && i <= HOS_KEY_OC_NOTE_X) && i < HOS_KEY_ACT_JUMP && i != HOS_KEY_TOGGLE_HUD &&
                     stub_binds.key[i][k] == code)
                     stub_binds.key[i][k] = 0;
         stub_binds.key[button][slot] = (uint8_t)code;

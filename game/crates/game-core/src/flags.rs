@@ -481,8 +481,36 @@ impl GameData {
         )
     }
 
+    /// A String64 flag's text as the game's own reads give it this frame: a change that waits to be put in the flag (the
+    /// latest one), else [`text`](Self::text). A frame ahead of it when the flag has just changed.
+    #[must_use]
+    pub fn text_this_frame(self, hash: u32) -> Option<String> {
+        self.text_waiting(hash).or_else(|| self.text(hash))
+    }
+
+    fn text_waiting(self, hash: u32) -> Option<String> {
+        /// More than a frame ever has: a list read while it changes.
+        const MOST: u32 = 4096;
+        let container = self.0.checked_add(layout::TEXT.at).filter(|_| self.0 != 0 && hash != 0)?;
+        let n = layout::TEXT_WAITING.read(container)? & layout::TEXT_WAITING_MASK;
+        if n == 0 || n > layout::TEXT_WAITING_ROOM.read(container)?.min(MOST) {
+            return None;
+        }
+        let list = layout::TEXT_WAITING_LIST.read(container).filter(|&l| l != 0)?;
+        (0..u64::from(n))
+            .rev()
+            .map(|i| i * layout::TEXT_CHANGE_SIZE)
+            .find(|&at| mem::read::<u32>(list, at + layout::TEXT_CHANGE_HASH) == Some(hash))
+            .and_then(|at| Self::text_from(list, at))
+    }
+
     fn text_at(e: u64) -> Option<String> {
-        let p = mem::read_ptr(e, FlagKind::Text.container().value)?;
+        Self::text_from(e, FlagKind::Text.container().value)
+    }
+
+    /// The text whose pointer is at `at` from `base`.
+    fn text_from(base: u64, at: u64) -> Option<String> {
+        let p = mem::read_ptr(base, at)?;
         let mut buf = [0u8; 64];
         if !mem::read_bytes(p, 0, &mut buf) {
             return None;
@@ -814,7 +842,7 @@ pub fn fake_bools(base: u64, flags: &[(u32, bool)]) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use host_sys::fake;
 
@@ -868,6 +896,47 @@ mod tests {
         assert_eq!(g.number(FlagKind::Int, 0x30), None, "an empty slot ends the walk");
         assert_eq!(g.number(FlagKind::Int, 0), None, "a hash of 0 is no flag");
         assert_eq!(g.number(FlagKind::Float, 0x10), None, "no number for a Float");
+    }
+
+    /// Where [`text_changing`] has the list of waiting changes, and the texts.
+    const LIST: u64 = 0x8003_0000;
+    const WORDS: u64 = 0x8004_0000;
+
+    /// The game's data with one String64 flag, `now`, that a waiting change makes `next`.
+    pub(crate) fn text_changing(hash: u32, now: &str, next: &str) -> GameData {
+        container(FlagKind::Text, 1, 8, &[(hash, 0)]);
+        fake::map(LIST, 0x1000);
+        fake::map(WORDS, 0x1000);
+        for (at, word) in [(0u64, now), (0x40, next)] {
+            assert!(mem::write_bytes(WORDS + at, 0, format!("{word}\0").as_bytes()));
+        }
+        fake::write_u64(ENTRIES + layout::TEXT.value, WORDS);
+        fake::write_u64(LIST, WORDS + 0x40);
+        fake::write_u32(LIST + layout::TEXT_CHANGE_HASH, hash);
+        let c = MGR + layout::TEXT.at;
+        fake::write_u32(c + 0x28, 16);
+        fake::write_u64(c + 0x30, LIST);
+        fake::write_u32(c + 0x38, 1);
+        GameData::at(MGR)
+    }
+
+    #[test]
+    fn a_text_changed_this_frame_is_read_before_the_flag_has_it() {
+        let g = text_changing(0x42, "Empty", "Talk");
+        assert!(mem::write_bytes(WORDS + 0x80, 0, b"Have\0"));
+        let waiting = MGR + layout::TEXT.at + 0x38;
+        fake::write_u32(waiting, 0);
+        assert_eq!(g.text_this_frame(0x42).as_deref(), Some("Empty"), "nothing waits: the flag's own");
+        // (two changes of it and one of another flag's between them)
+        for (i, (hash, at)) in [(0x42u32, 0x40u64), (0x43, 0), (0x42, 0x80)].into_iter().enumerate() {
+            fake::write_u64(LIST + i as u64 * 88, WORDS + at);
+            fake::write_u32(LIST + i as u64 * 88 + 80, hash);
+        }
+        fake::write_u32(waiting, 0x4030_0000 | 3);
+        assert_eq!(g.text_this_frame(0x42).as_deref(), Some("Have"), "the latest");
+        assert_eq!(g.text(0x42).as_deref(), Some("Empty"), "the flag is a frame behind");
+        fake::write_u32(waiting, 17);
+        assert_eq!(g.text_this_frame(0x42).as_deref(), Some("Empty"), "more than the list holds: not read");
     }
 
     #[test]

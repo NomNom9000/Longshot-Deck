@@ -49,7 +49,7 @@ parts = [{block = "static int keyboard_counts("}, {block = "static int key("},
          {block = "static int bound_down("}, {block = "static uint64_t hud_pad_mask("}, {block = "static void hud_shortcut("},
          {block = "static void oc_notes("}, {block = "static uint64_t oc_pad_word("}, {block = "static int flight_jump_shortcut("},
          {block = "static uint64_t flight_climb("}, {block = "static int flight_takes_input("},
-         {block = "static uint64_t pads_for_game("}, {block = "static void read_input("}]
+         {block = "static uint64_t act_step("}, {block = "static uint64_t pads_for_game("}, {block = "static void read_input("}]
 
 [[input_hid_read.mutant]]
 name = "a key typed in a pop-out window reaches the game"
@@ -138,6 +138,10 @@ replace = [["played ? given.reorder :", "played ? 0 :"]]
 [[input_hid_npad.mutant]]
 name = "a repeated read routes the same raw movie pad a second time"
 replace = [["if (played == MOVIE_REPEAT_PAD)", "if (0)"]]
+
+[[input_hid_npad.mutant]]
+name = "a repeated movie pad begins an In play roll again"
+replace = [["if (played == MOVIE_PLAY_PAD) game_in_play_play_rolls(given.rolls);", "game_in_play_play_rolls(given.rolls);"]]
 
 [[input_hid_npad.mutant]]
 name = "a repeated movie pad uses the last published HID value"
@@ -561,11 +565,33 @@ replace = [["(uint64_t)kind << 32", "(uint64_t)(kind == PAD_PLAYER_GIVEN ? PAD_P
 
 [walk_read_input]
 source = "host/nn_hid.c"
-parts = [{block = "static uint64_t pads_for_game("}, {block = "static void read_input("}]
+parts = [{block = "static uint64_t act_step("}, {block = "static uint64_t pads_for_game("}, {block = "static void read_input("}]
 
 [[walk_read_input.mutant]]
 name = "the movement keys never walk"
 replace = [["game_walk_read(bound_down(HOS_KEY_WALK, 1), !hos_input_held())", "game_walk_read(0, !hos_input_held())"]]
+
+# (in_play: the In play controls' inputs, taken from their Switch buttons)
+[input_in_play]
+source = "host/nn_hid.c"
+parts = [{block = "static int bound_down("}, {block = "static uint64_t hud_pad_mask("},
+         {block = "static uint64_t bound_pad_buttons("}, {block = "static uint64_t act_step("}]
+
+[[input_in_play.mutant]]
+name = "a key an In play control took presses its own button too"
+replace = [["if (i < HOS_SW_N && act_taken_keys[vk]) continue;", ""]]
+
+[[input_in_play.mutant]]
+name = "a gamepad's input an In play control took presses its own button too"
+replace = [["else pads |= 1ULL << in[i].id;", ""]]
+
+[[input_in_play.mutant]]
+name = "a held key of an In play control hides the menus' cursor at every read"
+replace = [["if (!was[in[i].id]) player_used();", "player_used();"]]
+
+[[input_in_play.mutant]]
+name = "the game side asked with no In play control bound"
+replace = [["    if (!n) return 0;\n", ""]]
 
 # (xinput_thread, xinput_xbox_mode: pads_read and the XInput code before it)
 [xinput_touchpad]

@@ -595,10 +595,11 @@ const PLACED: Record<string, readonly string[]> = {
     "text", "image", "imageText", "appId", "modsMaySet",
   ],
   controls_page: [
-    "layout_preset", "keyboard_layout", "button_prompts", "# bindings", "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r",
+    "layout_preset", "keyboard_layout", "button_prompts", "in_play_layout", "# bindings", "bind_a", "bind_b", "bind_x", "bind_y", "bind_l", "bind_r",
     "bind_zl", "bind_zr", "bind_plus", "bind_minus", "bind_ls", "bind_rs", "bind_up", "bind_down", "bind_left",
     "bind_right", "bind_move_up", "bind_move_down", "bind_move_left", "bind_move_right", "bind_cam_up",
-    "bind_cam_down", "bind_cam_left", "bind_cam_right", "bind_walk", "bind_sprint", "bind_note_l", "bind_note_r",
+    "bind_cam_down", "bind_cam_left", "bind_cam_right", "bind_walk", "bind_sprint", "bind_act_jump", "bind_act_roll", "bind_act_pick_up", "bind_act_sword", "bind_act_put_away", "bind_act_talk",
+    "bind_note_l", "bind_note_r",
     "bind_note_a", "bind_note_y", "bind_note_x", "bind_toggle_hud", "bindings_reset",
     "# shortcuts", "menu_shortcut", "menu_esc", "compact_menu_key", "command_palette_key", "fast_forward_trigger",
     "# mod_bindings", "= mod_bindings", "# fixed_keys", "= fixed_keys",

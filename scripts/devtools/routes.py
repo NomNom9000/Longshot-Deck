@@ -37,7 +37,7 @@ HEADER_TEXT = {"format": re.compile(r"^ls-input-recording/2$"), "source": re.com
                "map": re.compile(r"^[0-9A-Za-z_-]{0,48}$"), "age": re.compile(r"^(child|adult|)$"),
                "profile": re.compile(r"^(route|full)$"), "save": re.compile(r"^[a-z0-9-]*$")}
 LINES = {
-    "pad": {"f", "cmd", "frames", "bits", "buttons", "lx", "ly", "rx", "ry", "fl", "fc", "fh", "cancel", "reorder"},
+    "pad": {"f", "cmd", "frames", "bits", "buttons", "lx", "ly", "rx", "ry", "fl", "fc", "fh", "cancel", "reorder", "rolls"},
     "tab": {"f", "cmd", "page"},
     "cam": {"f", "cmd", "n", "i", "native", "free", "held", "last", "dyaw", "dpitch"},
     "gyro": {"f", "cmd", "c", "i", "live", "top", "upto"},
@@ -136,7 +136,7 @@ def check_lines(lines, saves=SAVES):
         for k, v in e.items():
             if k == "cmd":
                 continue
-            if (cmd, k) in (("pad", "cancel"), ("pad", "reorder"), ("cam", "last")):
+            if (cmd, k) in (("pad", "cancel"), ("pad", "reorder"), ("pad", "rolls"), ("cam", "last")):
                 if type(v) is not int or v not in (0, 1):
                     problems.append("line %d (%s): %s must be the integer 0 or 1" % (n, cmd, k))
                 continue

@@ -55,6 +55,21 @@ static void sparse_pad_reads(void) {
     CHECK(done.f == 0 && done.frames == MOVIE_RUN_MAX + 4 && movie_pad_same(&done.pad, &held));
     CHECK(long_hold.f == MOVIE_RUN_MAX + 4 && long_hold.frames == 1);
 
+    /* An In play roll's frames are a run of their own, read back as they were. */
+    MovieRun press = {0};
+    MovieTape rolls = {0};
+    MoviePad roll = pad(1, 0, 32767);
+    CHECK(movie_parse_line(&rolls, "{\"format\":\"" MOVIE_FORMAT "\",\"fps\":60}") > 0);
+    roll.rolls = 1;
+    CHECK(!movie_rec_step(&press, 0, &roll, &done));
+    CHECK(!movie_rec_step(&press, 1, &roll, &done));
+    roll.rolls = 0;
+    CHECK(movie_rec_step(&press, 2, &roll, &done));
+    append_pad_run(&rolls, &done);
+    append_pad_run(&rolls, &press);
+    for (uint32_t f = 0; f <= 2; f++) CHECK(movie_tape_pad(&rolls, f, &got) && got.bits == 1 && got.rolls == (f < 2));
+    movie_tape_free(&rolls);
+
     /* A cancellation is a single UI command even when a sparse sample spans several ticks. */
     MovieRun edits = {0};
     MovieTape captures = {0};

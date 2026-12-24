@@ -25,6 +25,11 @@ pub const CLOSE_SCREEN_REG: usize = 0;
 pub const CLOSE_MODE_REG: usize = 19;
 /// The screen's button, as its update read it: an enum value's hash (one of [`BUTTONS`]).
 pub const SCREEN_BUTTON: Field<u32> = Field::new(0x2d0);
+/// The text the screen last put on a label, by its place in [`COMMANDS_FILE`]: the update skips a command whose text this
+/// is, whichever button it is on now. [`NO_TEXT`] for none.
+pub const SCREEN_TEXT: Field<u64> = Field::new(0x2e8);
+/// No text ([`SCREEN_TEXT`]), as the update has it before it looks one up.
+pub const NO_TEXT: u64 = u64::MAX;
 /// The screen's record: x19 in its update.
 pub const SCREEN_REG: usize = 19;
 /// The update's frame pointer, x29: the command's text pointer is at `+24` from it.

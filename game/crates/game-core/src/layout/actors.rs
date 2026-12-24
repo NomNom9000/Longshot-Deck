@@ -109,6 +109,16 @@ pub const LIFTABLE_STATE: Field<u32> = Field::new(0x2c);
 pub const LIFTABLE_THROWN: Field<[f32; 3]> = Field::new(0x17c);
 /// Of the liftable: its lifter, a checked link (QueryLiftableGetLifterLink's).
 pub const LIFTABLE_LIFTER: u64 = 0xc0;
+/// Of Link's components: his lifter, what carries (QueryLifterIsStateBindWithLiftable's).
+pub const LIFTER: Field<u64> = Field::new(0x2c8);
+/// Of the lifter: its state (u32), with something in its hands in [`LIFTER_HOLDS`] (f_82e70280).
+pub const LIFTER_STATE: Field<u32> = Field::new(0x2b0);
+/// Of the lifter: what it lifts, a checked link (QueryLifterIsEnableRequestPuttingAway's, f_82e716c0).
+pub const LIFTER_LIFTABLE: u64 = 0x1a8;
+/// Of the liftable: a byte, bit 0 it goes back in the bag when put away (the same query's).
+pub const LIFTABLE_PUTS_AWAY: Field<u8> = Field::new(0x279);
+/// Lifting, carrying.
+pub const LIFTER_HOLDS: [u32; 2] = [2, 3];
 /// Of the components: the BSA component (its action, as the game's queries read it).
 pub const BSA: Field<u64> = Field::new(0x188);
 /// Of the BSA component: its slot 0, a pointer to the action's record.

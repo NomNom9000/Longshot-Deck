@@ -1,4 +1,4 @@
-use super::control::{A, B, HUD, LS, PLUS, SPRINT, WALK, X, Y, ZL};
+use super::control::{A, ACT_FIRST, ACT_LAST, B, HUD, LS, PLUS, SPRINT, WALK, X, Y, ZL};
 use super::*;
 
 const R: usize = 6 + 1;
@@ -474,4 +474,85 @@ fn the_hud_shortcut_s_button_presses_no_control_as_in_play() {
     t.set(Set::Pad, HUD, 0, a);
     assert_eq!(t.binding(Set::Pad, A, 0), a, "A keeps it in the table");
     assert_eq!(t.controls_pressed(raw), 0);
+}
+
+#[test]
+fn the_in_play_layout_moves_no_other_control() {
+    for preset in 0..=3 {
+        let mut before = Table::default();
+        before.apply_preset(preset);
+        let mut t = before.clone();
+        t.apply_in_play(1);
+        assert_eq!(t.detect_in_play(), 1);
+        assert!((0..ACT_FIRST).all(|i| t.pad(i, 0) == before.pad(i, 0) && t.key(i, 0) == before.key(i, 0)));
+        assert_eq!(restarted(&t), t, "kept over a restart");
+        // (a Layout preset chosen after it leaves it, and no In play layout undoes it)
+        t.apply_preset(1);
+        assert_eq!(t.detect_in_play(), 1);
+        t.apply_preset(preset);
+        t.apply_in_play(0);
+        assert_eq!(t, before);
+    }
+}
+
+#[test]
+fn each_in_play_layout_is_its_own() {
+    let mut t = Table::default();
+    for (layout, inputs) in
+        [(3, [EAST, SOUTH, pad::WEST, NORTH, SOUTH, SOUTH]), (1, [SOUTH, EAST, pad::WEST, NORTH, SOUTH, NORTH])]
+    {
+        t.apply_in_play(layout);
+        assert_eq!((ACT_FIRST..=ACT_LAST).map(|i| t.pad(i, 0)).collect::<Vec<_>>(), inputs, "{layout}");
+        assert_eq!(t.detect_in_play(), layout);
+        assert_eq!(restarted(&t).detect_in_play(), layout, "kept over a restart");
+    }
+    let before = t.clone();
+    t.apply_in_play(2);
+    assert_eq!(t, before, "Custom binds nothing");
+}
+
+#[test]
+fn an_in_play_control_shares_its_input() {
+    let mut t = Table::default();
+    let (a, b) = (t.pad(A, 0), t.key(B, 0));
+    t.set(Set::Pad, ACT_FIRST, 0, a);
+    t.set(Set::Key, ACT_FIRST, 0, b);
+    t.set(Set::Key, ACT_LAST, 0, b);
+    assert_eq!((t.pad(A, 0), t.key(B, 0)), (a, b), "the Switch's buttons keep theirs");
+    assert_eq!((t.pad(ACT_FIRST, 0), t.key(ACT_FIRST, 0), t.key(ACT_LAST, 0)), (a, b, b));
+    assert_eq!(t.detect_in_play(), 2, "Custom");
+    t.set(Set::Key, ACT_FIRST, 1, 1);
+    assert_eq!(t.key(ACT_FIRST, 1), 0, "never a mouse click");
+    t.set(Set::Pad, ACT_FIRST, 0, -1);
+    assert_eq!(t.detect_in_play(), 2, "keys alone: Custom too");
+    t.apply_in_play(0);
+    assert_eq!(t, Table::default(), "the game's layout clears the keys");
+}
+
+#[test]
+fn an_in_play_control_s_prompt_is_the_face_on_its_input() {
+    let mut t = Table::default();
+    assert_eq!(t.slots().act_faces(false)[0], None);
+    t.apply_in_play(1);
+    // (Nintendo: the bottom button is the game's B; Xbox / PC: its A)
+    assert_eq!(t.slots().act_faces(false)[0], Some(B));
+    t.apply_preset(1);
+    assert_eq!(t.slots().act_faces(false)[0], Some(A));
+    assert_eq!(t.slots().act_inputs(false), [0, 1, 2, 3, 0, 3].map(Some));
+    assert_eq!((t.slots().act_inputs(true), t.slots().act_faces(true)), ([None; 6], [None; 6]), "no key bound");
+    assert_eq!(t.slots().act_faces(false), [A, B, X, Y, A, Y].map(Some));
+}
+
+#[test]
+fn an_in_play_control_in_the_file_is_no_mouse_click_and_has_no_line_until_it_is_set() {
+    let t = file("key_act_jump=1,74\nkey_a=1\n");
+    assert_eq!((t.key(ACT_FIRST, 0), t.key(ACT_FIRST, 1), t.key(A, 0)), (0, 74, 1));
+    let mut t = Table::default();
+    let act =
+        |t: &Table| t.lines().into_iter().filter(|(k, v)| k.contains("_act_") && !v.is_empty()).collect::<Vec<_>>();
+    assert_eq!(act(&t), []);
+    t.set(Set::Pad, ACT_FIRST, 0, 9);
+    assert_eq!(act(&t), [("pad_act_jump".to_owned(), "9".to_owned())]);
+    let empty = file("pad_act_jump=\nkey_act_jump=\n");
+    assert_eq!(empty, Table::default(), "taken away again");
 }

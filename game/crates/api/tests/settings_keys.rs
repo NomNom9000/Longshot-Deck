@@ -242,6 +242,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("mouse_aim_sensitivity", "&opts.mouse_aim_sensitivity"), // (new with the native mouse's aims, 2026-12-04)
     ("mouse_camera", "&opts.mouse_native"),
     ("minimap", "&opts.minimap"),
+    ("in_play_layout", "&opts.in_play_layout"), // (new with the In play controls)
     ("minimap_button", "&opts.minimap_button"),
     ("mouse_sensitivity", "&opts.mouse_sens"),
     ("mute_in_background", "&opts.mute_background"),
@@ -667,7 +668,7 @@ fn saved_keys_are_the_ones_players_files_hold() {
 }
 
 /// (the Controls page's controls, host/nn_hid.c bind_names: each a "binding" bind_<name>, its Toggle saved as toggle_<name>)
-const BINDINGS: [&str; 32] = [
+const BINDINGS: [&str; 38] = [
     "a",
     "b",
     "x",
@@ -700,6 +701,12 @@ const BINDINGS: [&str; 32] = [
     "walk",
     "toggle_hud",
     "sprint",
+    "act_jump",
+    "act_roll",
+    "act_sword",
+    "act_put_away",
+    "act_talk",
+    "act_pick_up",
 ];
 const CODECS: [&str; 14] = [
     "int",

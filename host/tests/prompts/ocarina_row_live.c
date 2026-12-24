@@ -1,7 +1,7 @@
 /* host/prompts.c hos_prompts_live, the Ocarina note rows in play, the face and the controls as served:
    - a note row set writes the font where the game keeps it, once, so the game side rewrites the ocarina's note line
      (game-core prompts.rs note_box, note_code) and follows the rows from then on; with no row set the font stays as served.
-     A write that failed is tried again at the next change of the face or the controls, not at every pass;
+     The In play controls write it live once too. A write that failed is tried again at the next change of the face or the controls, not at every pass;
    - the layouts are written again for the hint's spacing (hint_shift) once the texts show the rows' icons, and at each
      change of a row after: never spaced for icons the texts don't show (a failed write of another face's font leaves the
      texts on the font written before). */
@@ -16,6 +16,8 @@ enum { HOS_PROMPTS_LIVE_TEXTURES = 1, HOS_PROMPTS_LIVE_LAYOUTS = 2, HOS_PROMPTS_
 static struct { uint32_t found; } tex;
 static uint64_t game_prompts_layouts_at(void) { return 0x10000; }   /* (the layouts found where the game keeps them) */
 static uint64_t game_prompts_font_at(void) { return 0x20000; }      /* (and the font) */
+static int act_rows;   /* (In play controls on face buttons) */
+static int game_in_play_moves_hints(void) { return act_rows; }
 static int game_prompts_textures_found(uint32_t *found) { if (found) *found = 0; return 0; }
 static uint64_t lay_n;
 static volatile LONG romfs_state[3] = {2, 3, 2};   /* (the font and the layouts served; the textures a mod's) */
@@ -84,6 +86,16 @@ int main(void) {
     hos_prompts_live();
     if (fonts_written != 5 || layouts_written != 4) return fail("another face: the font and the layouts written", fonts_written);
     if (!spaced_rows) return fail("another face's font not written: the hint still spaced for the rows", spaced_rows);
+    /* (no note row, the In play controls set: the font written live once, the hint as served) */
+    for (int p = 0; p < PARTS; p++) row = -1, binds_now(part_bind[p]), part_face[p] = face_now;
+    font_live = lay_rows_part = font_fails = fonts_written = layouts_written = 0;
+    hos_prompts_live();
+    if (fonts_written) return fail("nothing set: the font as served", fonts_written);
+    act_rows = 1;
+    hos_prompts_live();
+    hos_prompts_live();
+    if (fonts_written != 1) return fail("the In play controls set: the font written once", fonts_written);
+    if (layouts_written) return fail("the In play controls set: the hint as served", layouts_written);
     puts("ok");
     return 0;
 }
