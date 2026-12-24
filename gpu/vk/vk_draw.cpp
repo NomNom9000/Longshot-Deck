@@ -14783,6 +14783,8 @@ struct FallbackSlots {
 };
 TLS_OBJECT(fallback_slot_buffers, FallbackSlots)
 uint32_t fallback_overlap_draws();
+bool fallback_overlap_on();
+bool fallback_compute_batchable(const Program& p);
 // (ProvokingFirst with MeshCountDraws: provoking_fallback's decision for that draw, which draw() draws and counts: the rotation list
 // its commands are drawn through, indexed, each triangle's last corner first (VK_NULL_HANDLE: drawn as they are) and the corners it
 // covers; why a dependent triangle program's are drawn as they are (logged and counted at the draw); the area words its header
@@ -15583,6 +15585,50 @@ bool fallback_record_count(VkCommandBuffer cmd, Program& p, const DrawArgs& d, F
 
 /// The dispatches of a mesh draw, outside any render pass, and the vertex count its graphics draw then covers (a count draw's:
 /// fallback_record_count).
+thread_local uint64_t shader_write_barrier_epoch = UINT64_MAX;   // (last_barrier_epoch when a writes_memory draw last ran)
+// (RX_VK_FALLBACK_SOLO_NARROW, off unless set: a direct draw drawn alone, whose compute samples no image and writes no
+// memory, ordered by the barriers its batch would have used (fallback_batch_flush) in place of the full one. Never an
+// indirect draw, a rotation list, a MeshBatch member, or the first use of a payload, whose copy needs the full one)
+struct FallbackSolo { bool narrow = false, clean_prev = false, pass_clean = false, prev_other = false; };
+static FallbackSolo fallback_solo_reset(VkCommandBuffer cmd, const Program& p, const DrawArgs& d, const FallbackBuffers& f,
+                                        bool rotated) {
+    static const bool asked = env_on("RX_VK_FALLBACK_SOLO_NARROW");
+    FallbackSolo solo;
+    solo.narrow = asked && fallback_narrow_barriers_on() && fallback_overlap_on() && !mesh_batch_slot && !d.indirect &&
+                  !rotated && !(f.payload && !f.dropped_cleared) && fallback_compute_batchable(p);
+    if (!solo.narrow) return solo;
+    static std::atomic<bool> told{false};
+    if (!told.exchange(true)) logf("vk: RX_VK_FALLBACK_SOLO_NARROW: narrow barriers for fallback draws drawn alone");
+    const bool prev_shader_write = barrier_cmd_is(cmd) && shader_write_barrier_epoch == barrier_last_epoch();
+    solo.prev_other = other_work_since_barrier;
+    solo.clean_prev = !solo.prev_other && !prev_shader_write && barrier_cmd_is(cmd);
+    solo.pass_clean = !solo.prev_other && barrier_or_frag_clean(cmd);
+    // (the shared pair's last reader done before it is reset)
+    stage_barrier(cmd,
+                  VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                  VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  "barrier (fallback solo reset)");
+    return solo;
+}
+// (as the batch's header barrier: the game's memory the stages read, written before)
+static void fallback_solo_header(VkCommandBuffer cmd, const FallbackSolo& solo) {
+    stage_barrier(cmd,
+                  solo.clean_prev ? VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT
+                                  : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                  VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                  VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_UNIFORM_READ_BIT |
+                  VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                  "barrier (fallback solo header)");
+}
+// (no full barrier was made: the pass starts clean only if it already was)
+static void fallback_solo_end(VkCommandBuffer cmd, const FallbackSolo& solo) {
+    if (solo.pass_clean) note_pass_start_clean(cmd);
+    else other_work_since_barrier = solo.prev_other;
+}
+
 bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (dw().prog != &p) {   // (the descriptors built are another program's: draw() rebuilds them for a fallback draw)
         static std::atomic<int> told{0};
@@ -15634,7 +15680,8 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
     if (gprof_on()) snprintf(label, sizeof label, "fallback prog %016llx", (unsigned long long)p.key);
     GprofSpan span(cmd, label);
     // (the shared pair: the last fallback draw on it, of any program of this thread, has read it before it is reset)
-    full_barrier(cmd);
+    const FallbackSolo solo = fallback_solo_reset(cmd, p, d, *f, rot.list);
+    if (!solo.narrow) full_barrier(cmd);
     if (input_arena) seg_gather(cmd, *input_pieces, input_arena, 0);   // (longshot, SegXfer: before the barrier after the fills)
     const uint32_t groups{(uint32_t)std::clamp(d.groups[0], 0, (int)capacity)};
     if (!p.fallback_task && !d.indirect && d.groups[0] > (int)capacity) mesh_tally.groups_past++;   // (MeshCountDraws: counted)
@@ -15681,10 +15728,12 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
         f->dropped_cleared = true;
     }
     fallback_draw_records = f->records;
+    if (solo.narrow) fallback_solo_header(cmd, solo);
+    else
     stage_barrier(cmd, VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                  VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
-                  VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
-                  "barrier (fallback header)");
+                      VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_DRAW_INDIRECT_BIT,
+                      VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT,
+                      "barrier (fallback header)");
     if (!bind_descriptors(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p)) return mesh_lost(kLostBind), false;
     push_constants(cmd, p, nullptr, d.first_task);
     size_t stages[2] = {p.stages.size(), p.stages.size()};
@@ -15737,7 +15786,8 @@ bool fallback_record(VkCommandBuffer cmd, Program& p, const DrawArgs& d) {
                   VK_ACCESS_2_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_2_SHADER_READ_BIT | VK_ACCESS_2_SHADER_WRITE_BIT |
                   VK_ACCESS_2_UNIFORM_READ_BIT | VK_ACCESS_2_TRANSFER_READ_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT,
                   "barrier (fallback draw)");   // (the records and the draw's command, which the draw reads as indirect arguments)
-    if (!writes_memory(p)) note_pass_start_clean(cmd);
+    if (solo.narrow) fallback_solo_end(cmd, solo);
+    else if (!writes_memory(p)) note_pass_start_clean(cmd);
     fallback_warp_counters(cmd, *f);
     if (p.fallback_task) fallback_dropped(cmd);
     mesh_census_copy(cmd);   // (the census rows for the area's growth, read once this recording has completed: mesh_area_need)
@@ -15835,7 +15885,6 @@ TLS_OBJECT(fallback_kept, FallbackCompute)   // (fallback_keep's, for the batch 
 thread_local VkBuffer fallback_batch_records = VK_NULL_HANDLE;   // (set while a batched draw is drawn at the batch's end)
 thread_local uint64_t fallback_batch_area = 0;   // (and its slice's area words, its header's: draw()'s FallbackRotation)
 thread_local bool fallback_no_batch = false;   // (a draw made again alone, its compute not kept: fallback_record refused it)
-thread_local uint64_t shader_write_barrier_epoch = UINT64_MAX;   // (last_barrier_epoch when a writes_memory draw last ran)
 std::atomic<int64_t> st_fb_batched{0}, st_fb_batches{0}, st_fb_alone{0};
 
 /// The descriptors draw() built (dw()), copied to outlive the next draw's: false where one is not copied as is
