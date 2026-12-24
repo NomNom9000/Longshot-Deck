@@ -61,7 +61,7 @@ jobs:
           cargo build --locked -p longshot-builder
           cargo build --locked --release -p longshot-builder
           target/release/longshot-builder --version
-      
+
       - name: Install Linux renderer tools
         run: |
           target/debug/longshot-builder dev tools install "$PWD" \
