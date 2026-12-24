@@ -9,6 +9,7 @@ use api::loader::{Edit, Page, PageStatus, TabRow, TabSnapshot};
 use api::perms::PermissionRow;
 use api::services::Services;
 use api::services::host::{CheatLine, ModsTabHost};
+use api::services::ui::SettingsPage;
 use api::settings::SettingValue;
 use game_sites::MainThread;
 use serde_json::{Value as J, json};
@@ -776,7 +777,7 @@ fn status_of(name: &str) -> PageStatus {
 /// `game.modsTab.put(tab)`: the tab from now on. Each mod `{ id, name?, enabled?, system?, required?, live?, detail?,
 /// note?, listNoted?, loadsLast?, folder? (the id's last part by default), warning?, asks?, build?, held?, dependents?, cheatsFolder?, page?: { state?, status?, version?, author?, canRestart?,
 /// changes?, debugKey? (its Open debug page key, last of its settings while debugPage), debugPage? (it has a debug page
-/// mounted) } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
+/// mounted), settingsPage? ("headed" or "bare": its own settings page, mounted) } }` (a mod with a page by default); and `changed`, `rebuild`, `listBad`, `builder`, `safeStart`, `reload: { later
 /// }`, `cheats: [{ name, folder, note?, kind, on }]`, `keybinds: [{ modId, action, label, key?, pad?, setting?, clashes? }]`,
 /// `commands: [{ modId, id, label, help? }]` (no arguments), `hud: [{ modId, key, label }]` (at its mod's own place),
 /// `prompt: { modId, modName, version, asked: [<permission>] }` (a permission prompt waiting, as turning a mod on
@@ -827,6 +828,12 @@ pub fn put(a: &J) -> Result<J, String> {
                         }
                     }),
                     debug_page: b(&p, "debugPage").unwrap_or(false),
+                    settings_page: match p.get("settingsPage") {
+                        None | Some(J::Null) => None,
+                        Some(x) if x == "headed" => Some(SettingsPage::Headed),
+                        Some(x) if x == "bare" => Some(SettingsPage::Bare),
+                        Some(x) => return Err(format!("settingsPage is \"headed\", \"bare\" or null, not {x}")),
+                    },
                     // (each { name, granted?, optional?, names? }: its words and risk the schema's)
                     permissions: p
                         .get("permissions")

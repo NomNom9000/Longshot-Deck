@@ -4377,6 +4377,41 @@ mount(jsx(Column, { children: [
     assert_eq!(status_of(&r, "its last row whole").status, Status::Passed, "{r:#?}");
 }
 
+/// A settings page's empty title is told the game (the Mods tab leaves out its heading over the page); any other title is
+/// taken and not used, as it always was. Neither shows once the player takes the permission back.
+#[test]
+fn a_settings_pages_empty_title_is_told_and_no_other() {
+    for (options, shown) in [
+        ("{ surface: 'settings', title: '' }", "'bare'"),
+        ("{ surface: 'settings', title: 'Mine' }", "'headed'"),
+        ("{ surface: 'settings' }", "'headed'"),
+        ("{ surface: 'hud', title: '' }", "null"),
+    ] {
+        let s = a_mod(
+            "settings-title",
+            &r#"import { Text, mount } from "longshot/ui";
+import { jsx } from "longshot/ui/jsx-runtime";
+mount(jsx(Text, { children: "inside" }), OPTIONS);"#
+                .replace("OPTIONS", options),
+            &r#"export default {
+  "its mount": async (game, assert) => {
+    await game.frames(1);
+    assert.equal(game.ui.settingsPage(), SHOWN);
+    game.revoke("ui.settings");
+    await game.frames(2);
+    assert.equal(game.ui.settingsPage(), null, "its permission taken back");
+    assert.deepEqual(game.faults, []);
+  },
+};"#
+            .replace("SHOWN", shown),
+        );
+        // (a settings page needs ui.settings)
+        s.write("mod.toml", crate::testing::toml_of(&MANIFEST.replace(r#""ui.hud"]"#, r#""ui.hud", "ui.settings"]"#)));
+        let r = run_dir(&s, None);
+        assert_eq!(status_of(&r, "its mount").status, Status::Passed, "{options}: {r:#?}");
+    }
+}
+
 #[test]
 fn the_debug_key_opens_and_closes_the_debug_page() {
     let s = a_mod(

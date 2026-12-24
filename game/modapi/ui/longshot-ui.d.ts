@@ -554,7 +554,8 @@ declare module "longshot/ui" {
     region?: "top-left" | "top" | "top-right" | "left" | "center" | "right" | "bottom-left" | "bottom" | "bottom-right";
     /** HUD layout saves the player's choice by id. Fallback numbers (#1, #2, ...) count only stacked roots. */
     id?: string;
-    /** The label for this stacked root in HUD layout. */
+    /** The label for this stacked root in HUD layout. A settings page's: `""` leaves out the Mods tab's "Its page" heading
+     *  over it, so its own Sections are the headings; any other text is not used there. */
     title?: string;
     /** A stacked HUD root's place across its cell (default its column's) and distance from the screen edges (32 virtual px). */
     anchor?: "start" | "center" | "end";

@@ -519,6 +519,24 @@ What each part gives, and where it lives:
   once, so no row appears after another; `end`, last in it, is how `Pages` knows. A page `keep` names stays drawn once
   left: going back to it costs nothing. What is out of sight (a panel of `Tabs` not shown, a `display: "none"` box) is not
   laid out at all. The Insert menu keeps its tabs so, and makes those not yet visited ready one at a time.
+- **The heading over it** (host): a mod mounts one page, with as many `Section`s in it as it likes. In the Mods tab they
+  are all under the tab's own heading, "Its page". Mount it with an empty title and that heading is left out, the page's
+  `Section`s the headings, each with its own name:
+
+  ```tsx
+  mount(
+    <Column>
+      <Section title="Keybinds">{/* rows */}</Section>
+      <Section title="Sounds">{/* rows */}</Section>
+    </Column>,
+    { surface: "settings", title: "" },
+  );
+  ```
+
+  To give the one heading another name, put the whole page in one `Section` of that name: any other `title` changes
+  nothing on a settings page. With the empty title, start the page with a `Section`: rows before the first one stand
+  under the tab's heading above them, as if they were the tab's. A Longshot older than this option shows "Its page" for
+  the empty title too.
 - **A page's place** (engine): a `Scroll` (or a `Box` in one) with `page` is a page by that name: where it was scrolled
   and the control focused last in it (by its `focusKey`) are kept while the game runs, and are there again when the page
   is, each page its own, two pages in one `Scroll` too. A mod's own page in the Mods tab, which the menu scrolls, is put
@@ -736,6 +754,7 @@ Feature `ui.buttonPrompt.gameIcon` (a build without it refuses the prop):
 | `canvas(target?)` | a Canvas's draw list as the game keeps it, a command an object (`{ op: "circle", x, y, r, fill, ... }`), its colours as `color()` gives them |
 | `image(target?)` | an image as the game has it: `{ src, state, width, height, bytes, why }` (`"ready"`, `"failed"` with the game's reason, `"loading"`) |
 | `host(mod, surface?, window?)`, `menu()`, `help()`, `openDebug(mod?)`, `closeDebug()`, `debugPage()`, `setDebugKey(key)`, `pressDebugKey()` | a page hosted as the Insert menu hosts one (a settings page, its top Tabs' titles on the banner; in a window of a size of its own), the Insert menu round it (`{ compact, density, card, help, banner, tabs, hints }`, pixels), the player opening and closing the debug page (its close box closes it too, `close()` above; and `nav("back")` when the page passes Back on to its host, as Esc in the game: with a Choice's dropdown open Back closes the dropdown, and an enabled control of the page with the focus key `@back` or `@no` is pressed in its place), and the debug page mounted (`{ mod, root, title, open }`: the one open, else the first mounted; null with none) |
+| `settingsPage()` | how the Mods tab shows the settings page the mod has mounted: `"headed"` (under "Its page"), `"bare"` (mounted with `title: ""`), `null` none or its permission taken back |
 | `commits`, `lastBatch` | the batches the mod's UI sent, and the last one's changes (`["text", id, text]`, `["draw", id]`, ...): an idle frame sends none |
 | `snapshot()` | the screen drawn by the reference renderer, as PNG bytes: compare against a file of the mod's |
 
@@ -862,7 +881,7 @@ mount(element, options?): Mounted
 | `"world"` | a `World` | over a point of the world ([below](#world-labels-over-the-world)); 64 a mod |
 | `"window"` | a `Window` | floating (or `fullscreen`), with a title bar the game draws (none with `titleBar={false}`); input only while it has the focus ([below](#windows-and-the-games-input)); 4 a mod |
 | `"pause"` | content for the page body | one [body mount](#pause-page-bodies) per page id registered by this mod |
-| `"settings"` | any node | the mod's page, which the host lays into its place: the Insert menu's body is `system/menu`'s, a mod's page in the Mods tab is a `ModPage` of it; one a mod |
+| `"settings"` | any node | the mod's page, which the host lays into its place: the Insert menu's body is `system/menu`'s, a mod's page in the Mods tab is a `ModPage` of it, under the heading "Its page" unless `title` is `""` ([above](#a-settings-page)); one a mod |
 | `"debug"` | a `Window` | the mod's debug page ([below](#a-debug-page)); one a mod |
 | `"slot"` | any node | into another mod's (or its own) `Slot`: `{ mod, name }` ([below](#slots-mods-ui-together)) |
 | `"map"` | any node | over the game's map screens while one is up: `map` `"pause"` (the default), `"minimap"` or `"both"`; its `MapAnchor`s over their spots, its `MapSide`s docked inside the pause map's edge ([below](#the-map-surface)); 8 a mod |

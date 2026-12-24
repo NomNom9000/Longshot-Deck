@@ -932,6 +932,11 @@ fn call(g: &mut Game, services: Option<&Services>, main: Option<&MainThread>, op
             let id = api::call::ModId::new(a.as_str().unwrap_or_default());
             Ok(J::Bool(services.is_some_and(|s| s.ui_flush_pending(&id))))
         }
+        "uiSettingsPage" => {
+            let id = api::call::ModId::new(a.as_str().unwrap_or_default());
+            let page = services.and_then(|s| s.ui_settings_page(&id));
+            Ok(page.map_or(J::Null, |p| J::from(p.name())))
+        }
         "menuReads" => Ok(super::menu::reads()),
         // (a cost test's ceiling is applied in the test, not here: it reduces scriptTime's frames itself (a median, or
         //  the least of several samples' most) and compares that with its ceiling times cpuScale, read once after the

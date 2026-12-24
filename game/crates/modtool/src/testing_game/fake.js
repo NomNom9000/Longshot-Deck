@@ -738,6 +738,9 @@
       /** The debug page mounted: { mod, root, title, open }, its root a node; null none. The one open, whichever
        *  mod's; with none open, the first mounted, by mod. */
       debugPage: () => uiDebug(),
+      /** How the Mods tab shows the settings page the mod has mounted: "headed" (under "Its page"), "bare" (mounted with
+       *  an empty title); null none, or its permission taken back. */
+      settingsPage: () => call("uiSettingsPage", info.id),
       /** The player opens a mod's debug page (this one's by default), as its key does; closeDebug() closes it. So
        *  does its close box (close() on what debugPage() gives), and nav("back") when the page passes Back on to its
        *  host, as Esc in the game: with a dropdown open Back closes the dropdown, and an enabled control of the page

@@ -487,10 +487,11 @@ function ModView({ cx, r }: { cx: Cx; r: ModsHostMod }) {
         <SettingSections cx={cx} modId={r.id} settings={settings}
           nav={<PartNav part={got?.part ?? 0} parts={got?.parts ?? 1} go={goPart(key)} />} />
       ) : null}
-      {p && p.permissions.some((q) => q.name === "ui.settings" && q.granted) ? (
-        // (the page the mod draws itself, if it mounted one: its own nodes and events)
-        <Section title={t("Its page")}><ModPage of={p.id} /></Section>
-      ) : null}
+      {/* (the page the mod draws itself, while it has one mounted: its own nodes and events; the menu's is the menu) */}
+      {!p?.settingsPage || p.id === SLOT.mod ? null : p.settingsPage === "bare" ? <ModPage of={p.id} /> : (
+        // (shut, it is this mod's alone that stays shut; the page is its only child: the kit follows that one's height)
+        <Section title={t("Its page")} id={fitKey(`@page:${p.id}`, "@section:")}><ModPage of={p.id} /></Section>
+      )}
       {p && p.debugPage ? (
         // (its debug page, while it has one mounted: the menu closes and the page opens in play, as its key opens it)
         <Button {...focusOf(cx, "@debug-page", t("Enter closes the menu and opens {name}'s debug page in play, if it has "

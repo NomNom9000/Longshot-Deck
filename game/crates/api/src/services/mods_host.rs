@@ -357,6 +357,7 @@ pub fn row_json(r: &TabRow) -> J {
             "settings": [],
             "settingCount": p.settings.len() + usize::from(p.debug_key_shown().is_some()),
             "debugKey": p.debug_key_shown().map(setting_json), "debugPage": p.debug_page,
+            "settingsPage": p.settings_page.map(crate::services::ui::SettingsPage::name),
             "permissions": p.permissions.iter().map(permission_json).collect::<Vec<_>>(),
             "changes": p.changes,
         })

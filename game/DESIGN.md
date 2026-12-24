@@ -465,7 +465,7 @@ reconciler sends its trees again. Ids are 1 to 2^31 - 1, the mod's.
 | `["insert", parent, id, before]` | `id` made a child of `parent` before `before` (0: last) |
 | `["remove", id]` | the node and what is under it gone (unmounted first) |
 | `["reset"]` | every node and style of the mod's gone |
-| `["mount", id, surface, opts]` | a root on `"hud"` (`{region, hideWithGame, id, title, anchor, margin}`), `"window"` (its root a `Window`; `{focus}`), `"settings"`, `"debug"`, `"world"` (its root a `World`), `"slot"` (`{mod, name}`, made `{hash}` by the main thread before the batch is checked) or `"map"` (`{map}`: `"pause"`, the default, `"minimap"` or `"both"`; `ui.hud`) |
+| `["mount", id, surface, opts]` | a root on `"hud"` (`{region, hideWithGame, id, title, anchor, margin}`), `"window"` (its root a `Window`; `{focus}`), `"settings"` (`{title}`, the Mods tab's to read), `"debug"`, `"world"` (its root a `World`), `"slot"` (`{mod, name}`, made `{hash}` by the main thread before the batch is checked) or `"map"` (`{map}`: `"pause"`, the default, `"minimap"` or `"both"`; `ui.hud`) |
 | `["unmount", id]` | off its surface |
 | `["lifetime", id, seconds]` | a mounted root goes after them on the UI thread's clock, playing its exit (`mount(..., { for })`); its mod hears `expire` and unmounts it |
 | `["draw", id, commands]` | a Canvas's commands, whole (today's channel's, colours may be tokens) |

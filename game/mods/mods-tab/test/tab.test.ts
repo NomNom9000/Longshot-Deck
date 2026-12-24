@@ -528,7 +528,8 @@ export default {
     const ids = ["a".repeat(64) + "/" + "b".repeat(63) + "c", "a".repeat(64) + "/" + "b".repeat(63) + "d"];
     const folder = "Ж".repeat(150), loose = "Ф".repeat(150), cheat = "Ч".repeat(150);
     await start(game, { mods: [...MODS.slice(0, 1), ...ids.map((id, i) => ({ id, name: `Long ${i}`, page: {
-      permissions: [{ name: "storage", optional: true }, { name: "ui.settings", granted: true }] } })),
+      permissions: [{ name: "storage", optional: true }, { name: "ui.settings", granted: true }],
+      settingsPage: "headed" } })),
       { id: `local/${folder}`, folder, page: null }], cheats: [{ name: cheat, folder: loose, kind: 1 }] });
     assert.deepEqual(game.faults, [], "the list drawn, no fault");
     const labelled = (f: (label: string) => boolean) => game.ui.nodes("slot")
@@ -631,6 +632,42 @@ export default {
     assert.equal(row.props.label, "Ouvrir la page de débogage", "the game's row of its key");
     assert.match(row.props.help, /^Une touche qui ouvre la page de débogage de ce mod/);
     game.menu.setLang("en");
+  },
+
+  "a mod's own page: under the tab's heading, bare under its own, and no heading for a mod with none": async (game: Game,
+    assert: Assert) => {
+    const permissions = [{ name: "ui.settings", granted: true }];
+    const mod = (id: string, settingsPage?: string) => ({ id: `local/${id}`, name: id, page: { permissions, settingsPage } });
+    await start(game, { mods: [...MODS.slice(0, 1), mod("one", "headed"), mod("two", "headed"), mod("bare", "bare"),
+      mod("none"), { id: "system/menu", name: "Menu", system: true, required: true, page: { settingsPage: "headed" } }] });
+    const slots = () => all(game, { kind: "Slot" }).map((n: any) => n.props?.of);
+    const headings = () => game.ui.nodes("slot").map((n: any) => String(n.props?.focusKey ?? ""))
+      .filter((k: string) => k.startsWith("@section:@page:"));
+    const open = (id: string) => key(game, `@section:@page:local/${id}`).props.selected === true;
+    await press(game, "local/bare");
+    assert.deepEqual([slots(), headings(), all(game, "Its page").length], [["local/bare"], [], 0], "bare: the page alone");
+    await press(game, "@back");
+    await press(game, "local/none");
+    assert.deepEqual([slots(), headings(), all(game, "Its page").length], [[], [], 0], "none mounted: no empty heading");
+    await press(game, "@back");
+    await press(game, "local/one");
+    assert.deepEqual([slots(), headings(), open("one")], [["local/one"], ["@section:@page:local/one"], true],
+      "headed");
+    await press(game, "@section:@page:local/one");
+    assert.equal(open("one"), false, "shut");
+    await press(game, "@back");
+    await press(game, "local/two");
+    assert.deepEqual([slots(), open("two")], [["local/two"], true], "another mod's stays open");
+    await press(game, "@back");
+    await press(game, "local/one");
+    assert.deepEqual([slots(), open("one")], [[], false], "the first's still shut");
+    await press(game, "@section:@page:local/one");
+    await press(game, "@back");
+    await press(game, "@section:@builtin");
+    await press(game, "system/menu");
+    assert.deepEqual([slots(), headings()], [[], []], "the menu's own page is the menu: nothing of it here");
+    await press(game, "@back");
+    await press(game, "@section:@builtin");
   },
 
   "a long list in parts: a mod's settings, Next page and Previous page": async (game: Game, assert: Assert) => {

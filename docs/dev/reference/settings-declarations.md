@@ -222,11 +222,11 @@ other values of a picker are not listed.
   permissions, Stopped, Failed, Not loaded, Cannot run; those the player acts on in `$warn`), the
   cheats of no mod, Commands and HUD layout, and in a safe start a line saying so.
 - **A mod's page**: its switch, its code's warning and Accept, its permissions, settings and cheats, its own settings
-  page in place (`ModPage`), its screen effects (each a `Checkbox` of the player's switch, from `renderer_effects`), Open
-  debug page and its key's row (each while the mod has a debug page mounted: `Page::debug_key_shown`; the key itself
-  works in play from the start), About, Start again and Move. Its settings' labels, help and
-  choices are in the menu's language, looked up in the mod's `strings/` (the loader's page); the game's own rows (Open
-  debug page, Sound volume) in the Mods tab's.
+  page in place while it has one mounted (`ModPage`; under "Its page", or bare when mounted with an empty title), its
+  screen effects (each a `Checkbox` of the player's switch, from `renderer_effects`), Open debug page and its key's
+  row (each while the mod has a debug page mounted: `Page::debug_key_shown`; the key itself works in play from the
+  start), About, Start again and Move. Its settings' labels, help and choices are in the menu's language, looked up in
+  the mod's `strings/` (the loader's page); the game's own rows (Open debug page, Sound volume) in the Mods tab's.
 - **Keybinds**, **Commands**, **HUD layout**, and **the permission prompt** over every page while one waits.
 
 A change heard (`profileChanged`, `stateChanged`) is read once at the next frame; what did not change keeps its objects,

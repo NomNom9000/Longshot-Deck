@@ -7197,6 +7197,45 @@ fn a_package_of_romfslite_alone_is_served() {
     std::fs::remove_dir_all(&d).unwrap();
 }
 
+/// The settings page a mod mounts is told the Mods tab: under the tab's heading, or bare when its title is empty; none
+/// while it has none mounted, or while the player has taken its permission back.
+#[test]
+fn the_mods_tab_is_told_of_a_mods_own_settings_page_while_it_may_show_one() {
+    let disk = Arc::new(MemDisk::new());
+    disk.put("/p/mods/a/on/mod.toml", script_mod("a/on", "") + "optionalPermissions = [\"ui.settings\"]\n");
+    disk.put("/p/mods/a/on/main.js", "");
+    disk.put("/p/profile.json", r#"{"v":1,"mods":[{"id":"a/on","on":true,"granted":["ui.settings"]}]}"#);
+    let main = MainThread::for_tests();
+    let (mut l, mut services) = started_on(&disk, config(&disk, &[]));
+    let told = |l: &mut Loader, services: &mut Services| {
+        let _ = l.tab().snapshot(true);
+        // (a switch of the player's: made in one frame, the mod's in the next)
+        for _ in 0..2 {
+            l.frame(&main, services, &mut Scripts::default());
+        }
+        let snap = l.tab().snapshot(false);
+        let row = snap.rows.iter().find(|r| r.id == "a/on").expect("its row");
+        crate::services::mods_host::row_json(row)["page"]["settingsPage"].clone()
+    };
+    let id = crate::call::ModId::new("a/on");
+    services.ui.borrow_mut().mods.insert(id.clone(), crate::services::ui::UiMod::default());
+    let grants = game_ui::shadow::Grants { hud: false, window: false, settings: true, world: false, pause: false };
+    let none = serde_json::Value::Null;
+    for (batch, page) in [
+        (r#"[["create",1,"Box",null]]"#, none.clone()),
+        (r#"[["mount",1,"settings",null]]"#, "headed".into()),
+        (r#"[["unmount",1]]"#, none.clone()),
+        (r#"[["mount",1,"settings",{"title":""}]]"#, "bare".into()),
+    ] {
+        services.ui_commit_text(&id, grants, batch, &[], &mut |_| false).unwrap();
+        assert_eq!(told(&mut l, &mut services), page, "{batch}");
+    }
+    for (on, page) in [(false, none), (true, "bare".into())] {
+        l.tab().edit(Edit::Permission { id: "a/on".into(), name: "ui.settings".into(), on });
+        assert_eq!(told(&mut l, &mut services), page, "its permission: {on}");
+    }
+}
+
 /// #4048: a mod's page in the Mods tab has its own settings' label, help and choices in the menu's language, each looked
 /// up in its `strings/` (a mod not started: read from its folder; one running: as its `t` reads them), else as written;
 /// the game's own rows (Sound volume) as they are, worded by the Mods tab.

@@ -814,6 +814,9 @@ declare module "longshot/testing" {
     /** The debug page mounted: its root, title, and whether it is open (hosted). The one open, whichever mod's; with
      *  none open, the first mounted, by mod. Null with none mounted. */
     debugPage(): { mod: number; root: UiTreeNode; title: string; open: boolean } | null;
+    /** How the Mods tab shows the settings page the mod has mounted: "headed" (under its "Its page" heading) or "bare"
+     *  (mounted with `title: ""`, its own Sections the headings); null none, or its permission taken back. */
+    settingsPage(): "headed" | "bare" | null;
     /** The player opens a mod's debug page (this one's by default), as its key does. closeDebug() closes it. So does
      *  its close box (close() on what debugPage() gives), and nav("back") when the page passes Back on to its host, as
      *  Esc in the game: with a dropdown open Back closes the dropdown, and an enabled control of the page with the

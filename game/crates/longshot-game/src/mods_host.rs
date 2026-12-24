@@ -189,6 +189,7 @@ mod tests {
             settings: vec![keybind("open", r#"{"key":"F2","pad":null}"#), keybind("none", r#"{"key":null,"pad":"L"}"#)],
             debug_key: Some(keybind("$debugKey", r#"{"key":"F9","pad":null}"#)),
             debug_page: false,
+            settings_page: None,
             changes: String::new(),
             permissions: Vec::new(),
         };

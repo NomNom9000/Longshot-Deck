@@ -82,6 +82,9 @@ export interface ModsHostPage {
   readonly debugKey: ModsHostSetting | null;
   /** It has a debug page mounted now (`edit("debug", ...)` opens it). */
   readonly debugPage: boolean;
+  /** The settings page it has mounted now: \"headed\" under the tab's heading, \"bare\" with its own Sections as its
+   *  headings (mounted with an empty title); null none, or its permission taken back. */
+  readonly settingsPage: "headed" | "bare" | null;
   readonly permissions: readonly ModsHostPermission[];
   /** What its last stop undid (`""` none). */
   readonly changes: string;

@@ -445,7 +445,9 @@ mod's: a mod that is off or stopped shows its help alone, and its rows take the 
 more, the game's too, while it has a debug page mounted: **Open debug page**, a keybind with no key until the player
 sets one, kept in the mod's settings store as `$debugKey` (not longshot_options.ini), which opens the page in play; the
 mod cannot read it either. A key set stays set while the page is not mounted, and opens the page once it is. Then its
-own settings page, when it mounts one; while it has a debug page mounted, **Open debug page**, which opens it; and
+own settings page, when it mounts one, under the heading "Its page", or, mounted with an empty title, under the
+page's own `Section`s ([A settings page](ui.md#a-settings-page)); nothing in `mod.toml` changes that heading; while it
+has a debug page mounted, **Open debug page**, which opens it; and
 "About": its version and author, its state, its files and notes, **Start again** for a mod stopped by its faults or
 whose start failed. A mod's cheats are on its page, under Cheats, before About (a folder of the emulators' layout: a mod with
 `mod.toml` brings none).

@@ -1630,6 +1630,9 @@
       if (r.opts.underFrame)
         o.underFrame = true;
     }
+    // (a settings page with no heading over it: only the empty title says so, any other stays unused)
+    if (r.surface === "settings" && r.opts.title === "")
+      o.title = "";
     if (r.surface === "window" && r.opts.focus !== undefined)
       o.focus = !!r.opts.focus;
     if (r.surface === "slot") {   // (the main thread makes the two one hash)

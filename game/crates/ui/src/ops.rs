@@ -1207,7 +1207,9 @@ fn surface(name: &Value, opts: Option<&Value>) -> R<Surface> {
     let allowed: &[&str] = match name.as_str() {
         Some("hud") => &["region", "hideWithGame", "id", "title", "anchor", "margin", "stack"],
         Some("window") => &["focus"],
-        Some("settings" | "debug" | "world") => &[],
+        // (its title is the Mods tab's to read)
+        Some("settings") => &["title"],
+        Some("debug" | "world") => &[],
         Some("slot") => &["hash"],
         Some("map") => &["map"],
         Some("pause") => &["id", "underFrame"],

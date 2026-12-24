@@ -87,6 +87,8 @@ pub struct UiMod {
     live_key: Option<LiveKey>,
     /// Its HUD roots' names and titles (their mounts' `id` and `title`), by root.
     hud: BTreeMap<u32, HudName>,
+    /// The root its settings page was last mounted with, and how the Mods tab shows it.
+    page: Option<(u32, SettingsPage)>,
     /// The ops of its batches kept so far (`inspect()`'s).
     ops: u64,
     /// An engine tree's events since they were last taken (it has no `onEvents`: [`Services::engine_ui_take_events`]).
@@ -137,9 +139,34 @@ fn moved(a: Option<WorldPlace>, b: Option<WorldPlace>) -> bool {
     }
 }
 
+/// How the Mods tab shows the settings page a mod has mounted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsPage {
+    /// Under the tab's own heading.
+    Headed,
+    /// As it is, its own Sections its headings (mounted with `title: ""`).
+    Bare,
+}
+
+impl SettingsPage {
+    /// As `longshot/mods-host` and `game.ui.settingsPage()` name it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Headed => "headed",
+            Self::Bare => "bare",
+        }
+    }
+}
+
 /// A batch's mounts made what the Shadow checks: a slot's owner and name made its hash; a HUD root's `id` and
-/// `title` kept aside (`hud`). The ops' shapes are the Shadow's to check: what is not a mount of these is left.
-fn mounts_read(batch: &mut serde_json::Value, hud: &mut BTreeMap<u32, HudName>) {
+/// `title` kept aside (`hud`), and the settings page's root and whether its `title` is empty (`page`). The ops' shapes
+/// are the Shadow's to check: what is not a mount of these is left.
+fn mounts_read(
+    batch: &mut serde_json::Value,
+    hud: &mut BTreeMap<u32, HudName>,
+    page: &mut Option<(u32, SettingsPage)>,
+) {
     use serde_json::Value as J;
     let Some(ops) = batch.as_array_mut() else { return };
     for op in ops {
@@ -166,6 +193,10 @@ fn mounts_read(batch: &mut serde_json::Value, hud: &mut BTreeMap<u32, HudName>) 
                     a[3].get(k).and_then(J::as_str).filter(|t| !t.is_empty() && t.len() <= 64).map(Arc::<str>::from)
                 };
                 hud.insert(id, (text("id"), text("title")));
+            }
+            Some("settings") => {
+                let untitled = a[3].get("title").and_then(J::as_str) == Some("");
+                *page = Some((id, if untitled { SettingsPage::Bare } else { SettingsPage::Headed }));
             }
             _ => {}
         }
@@ -370,8 +401,8 @@ impl Services {
         let (serial, changes, open) = {
             let mut g = self.ui.borrow_mut();
             let Some(u) = g.mods.get_mut(id) else { return Err("the mod has no UI".into()) };
-            let mut hud = u.hud.clone();
-            mounts_read(&mut batch, &mut hud);
+            let (mut hud, mut page) = (u.hud.clone(), u.page);
+            mounts_read(&mut batch, &mut hud, &mut page);
             let c = u.shadow.commit_with(&batch, blob, grants, &|s| images::ui_src_ok(s)).map_err(|e| e.to_string())?;
             u.ops = u.ops.saturating_add(batch.as_array().map_or(0, |a| a.len() as u64));
             for ch in &c {
@@ -402,6 +433,7 @@ impl Services {
             }
             hud.retain(|i, _| shown.contains(i));
             u.hud = hud;
+            u.page = page;
             u.pause_grab = u.pause_grab.filter(|&node| {
                 matches!(u.shadow.surface(node), Some(Surface::Pause { .. }))
                     && u.shadow.props(node).is_some_and(|p| p.want & game_ui::ops::want::GRAB != 0)
@@ -529,6 +561,17 @@ impl Services {
     #[must_use]
     pub fn ui_has_debug(&self, id: &ModId) -> bool {
         self.ui.borrow().mods.get(id).is_some_and(|u| u.shadow.mounts().any(|(_, s)| s == game_ui::ops::Surface::Debug))
+    }
+
+    /// The settings page the mod has mounted, as the Mods tab shows it (`None`: it has none, or the player has taken
+    /// its permission back, which leaves the page itself mounted).
+    #[must_use]
+    pub fn ui_settings_page(&self, id: &ModId) -> Option<SettingsPage> {
+        let g = self.ui.borrow();
+        let u = g.mods.get(id)?;
+        // (read at every frame the tab shows, for every mod: its root looked up, not its tree gone through)
+        let (_, page) = u.page.filter(|(root, _)| u.shadow.surface(*root) == Some(Surface::Settings))?;
+        self.holds_p(id, crate::bindings::Permission::UiSettings).then_some(page)
     }
 
     /// `onEvents(fn)`.
@@ -1069,6 +1112,34 @@ mod tests {
         services.ui_update_end(&main, &mut scripts);
 
         assert_eq!(scripts.calls, vec![Some(FIRST_FLUSH_NS), Some(FIRST_FLUSH_NS), None]);
+    }
+
+    #[test]
+    fn the_mods_tab_is_told_of_a_settings_page_and_of_one_with_an_empty_title() {
+        let services = Services::for_tests(Arc::new(MemDisk::default()));
+        let id = ModId::new("me/page");
+        services.ui.borrow_mut().mods.insert(id.clone(), UiMod::default());
+        services.perms.borrow_mut().started(id.as_str(), crate::perms::Grants::from_names(["ui.settings"]));
+        let grants = Grants { hud: true, window: false, settings: true, world: false, pause: false };
+        let commit = |b: &str| services.ui_commit_text(&id, grants, b, &[], &mut |_| false);
+        assert_eq!(services.ui_settings_page(&id), None, "none mounted");
+        assert_eq!(services.ui_settings_page(&ModId::new("me/none")), None, "no UI at all");
+        commit(r#"[["create",1,"Box",null],["create",2,"Box",null],["mount",2,"hud",{"title":""}]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), None, "a HUD root is no page");
+        commit(r#"[["mount",1,"settings",null]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), Some(SettingsPage::Headed));
+        commit(r#"[["unmount",1]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), None, "gone with its root");
+        commit(r#"[["mount",1,"settings",null]]"#).unwrap();
+        let bad = r#"[["unmount",1],["mount",1,"settings",{"title":""}],["mount",9,"settings",null]]"#;
+        commit(bad).unwrap_err();
+        assert_eq!(services.ui_settings_page(&id), Some(SettingsPage::Headed), "a refused batch changes nothing");
+        commit(r#"[["unmount",1],["mount",1,"settings",{"title":""}]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), Some(SettingsPage::Bare));
+        commit(r#"[["create",3,"Box",null]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), Some(SettingsPage::Bare), "a later batch leaves it as it is");
+        commit(r#"[["unmount",1],["mount",1,"settings",null]]"#).unwrap();
+        assert_eq!(services.ui_settings_page(&id), Some(SettingsPage::Headed));
     }
 
     #[test]

@@ -9,6 +9,7 @@ use super::{Loader, RowKind, State};
 use crate::perms::{Grants, PermissionRow, PromptView};
 use crate::services::Services;
 use crate::services::shared::{HudPlace, SharedView};
+use crate::services::ui::SettingsPage;
 use crate::settings::SettingRow;
 
 /// A row's status, as the mod's page shows it.
@@ -61,6 +62,8 @@ pub struct Page {
     pub debug_key: Option<SettingRow>,
     /// It has a debug page mounted now: the page's Open debug page line shows.
     pub debug_page: bool,
+    /// The settings page it has mounted now, as its page here shows it (`None`: none, or its permission taken back).
+    pub settings_page: Option<SettingsPage>,
     /// Its permissions' rows (required, then optional).
     pub permissions: Vec<PermissionRow>,
     /// What its last stop undid of its writes to the game's state, while it is off or stopped (`""` none):
@@ -393,7 +396,9 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
         };
         let running = r.state == State::Running;
         let stopped = matches!(status, PageStatus::Off | PageStatus::Stopped | PageStatus::Failed);
-        let debug_page = running && services.is_some_and(|s| s.ui_has_debug(&crate::call::ModId::new(r.id.as_str())));
+        let mounted = services.filter(|_| running).map(|s| (s, crate::call::ModId::new(r.id.as_str())));
+        let debug_page = mounted.as_ref().is_some_and(|(s, id)| s.ui_has_debug(id));
+        let settings_page = mounted.as_ref().and_then(|(s, id)| s.ui_settings_page(id));
         Page {
             id: m.id.clone(),
             name: m.name.clone(),
@@ -411,6 +416,7 @@ pub(super) fn row_of(l: &Loader, i: usize, services: Option<&Services>) -> TabRo
             }),
             debug_key: services.and_then(|s| s.settings.borrow().debug_key_row(&r.id, m, &s.storage.borrow())),
             debug_page,
+            settings_page,
             permissions: services.map_or_else(Vec::new, |s| {
                 s.perms.borrow().rows(&r.id, m, r.system || matches!(r.kind, RowKind::NativeSystem(_)))
             }),
