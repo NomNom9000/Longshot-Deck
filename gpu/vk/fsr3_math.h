@@ -56,4 +56,77 @@ inline float view_distance(const Camera& c, float device_depth) {
     return c.device_to_view_depth[1] / (device_depth - c.device_to_view_depth[0]);
 }
 
+/// World-space camera basis (position and normalized right/up/forward vectors) derived from unjittered projection `p`
+/// and view-projection `vp` (row-major, clip = M * pos, OpenGL/Vulkan right-handed camera looking down -Z).
+/// Required by AMD FSR 4 Frame Generation (ffxDispatchDescFrameGenerationPrepareV2).
+struct CameraBasis {
+    float position[3]{};
+    float up[3]{};
+    float right[3]{};
+    float forward[3]{};
+};
+
+inline bool invert_mat4(const float a[16], float out[16]) {
+    for (int i = 0; i < 16; i++)
+        if (!std::isfinite(a[i])) return false;
+    double m[4][8]{};
+    for (int r = 0; r < 4; r++) {
+        for (int c = 0; c < 4; c++) m[r][c] = (double)a[r * 4 + c];
+        m[r][r + 4] = 1.0;
+    }
+    for (int i = 0; i < 4; i++) {
+        int piv = i;
+        for (int r = i + 1; r < 4; r++)
+            if (std::fabs(m[r][i]) > std::fabs(m[piv][i])) piv = r;
+        if (std::fabs(m[piv][i]) < 1e-12 || !std::isfinite(m[piv][i])) return false;
+        if (piv != i)
+            for (int c = 0; c < 8; c++) {
+                const double t = m[i][c];
+                m[i][c] = m[piv][c];
+                m[piv][c] = t;
+            }
+        const double inv = 1.0 / m[i][i];
+        for (int c = 0; c < 8; c++) m[i][c] *= inv;
+        for (int r = 0; r < 4; r++) {
+            if (r == i) continue;
+            const double f = m[r][i];
+            for (int c = 0; c < 8; c++) m[r][c] -= f * m[i][c];
+        }
+    }
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) {
+            if (!std::isfinite(m[r][c + 4])) return false;
+            out[r * 4 + c] = (float)m[r][c + 4];
+        }
+    return true;
+}
+
+inline bool camera_basis_from_matrices(const float projection[16], const float view_projection[16], CameraBasis& out) {
+    out = CameraBasis{};
+    float ip[16], view[16], cam[16];
+    if (!invert_mat4(projection, ip)) return false;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) {
+            double s = 0.0;
+            for (int k = 0; k < 4; k++) s += (double)ip[r * 4 + k] * (double)view_projection[k * 4 + c];
+            if (!std::isfinite(s)) return false;
+            view[r * 4 + c] = (float)s;
+        }
+    if (!invert_mat4(view, cam)) return false;
+    auto norm3 = [](float v[3]) {
+        const double l = std::sqrt((double)v[0] * v[0] + (double)v[1] * v[1] + (double)v[2] * v[2]);
+        if (!(l > 1e-6) || !std::isfinite(l)) return false;
+        v[0] = (float)(v[0] / l), v[1] = (float)(v[1] / l), v[2] = (float)(v[2] / l);
+        return true;
+    };
+    for (int i = 0; i < 3; i++) {
+        out.position[i] = cam[i * 4 + 3];
+        out.right[i] = cam[i * 4 + 0];
+        out.up[i] = cam[i * 4 + 1];
+        out.forward[i] = -cam[i * 4 + 2];
+        if (!std::isfinite(out.position[i])) return false;
+    }
+    return norm3(out.right) && norm3(out.up) && norm3(out.forward);
+}
+
 } // namespace mkwvk::fsr3_math

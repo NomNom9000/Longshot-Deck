@@ -111,6 +111,7 @@ bool take(Frame& f) { f = Frame{}; f.frame = frame_no; return take_ok; }
 uint64_t motions_taken() { return 0; }
 }
 bool fsr_given = false;
+bool fsr4_fg_wanted() { return false; }
 namespace fsr3fi {
 bool wanted = true;
 uint32_t frames_wanted() { return wanted ? 1u : 0u; }

@@ -57,6 +57,10 @@ pub const COMPUTED: &[(&str, &[&str])] = &[
     // (Frame generation as it runs: while a change of it waits for a restart (the replay's queue's priority follows
     // it), the start's; else the row's)
     ("fg.running", &["status.fgBits", "status.fgRunning", "frame_generation"]),
+    // (Frame generation by as it runs: RX_VK_FSR4_FG=1 forces 3 regardless of saved value; otherwise keeps saved choice)
+    ("framegen.by", &["value", "caps.fsr4Fg"]),
+    // (1 when RX_VK_FSR4_FG=1 forces FSR 4 FG over Frame generation by: LsCapabilities.framegen_by_fixed == 2)
+    ("framegen.fsr4Forced", &["caps.fsr4Fg"]),
     // (RX_VK_DLSS_PRESET's letter, a string)
     ("dlss.envPresetLetter", &["status.dlssEnvPreset"]),
     // (the Aspect ratio's monitor's shape (value 1) against 16:9: 2 wider, 3 narrower, 4 16:9, 0 not known or the
@@ -340,6 +344,11 @@ impl Ctx<'_> {
                 )
             }
             "rayTracing.preset" => Val::Int(ray_tracing::preset_of(&ray_tracing::values(get))),
+            "framegen.by" => {
+                let v = if self.caps.is_some_and(|c| c.framegen_by_fixed == 2) { 3 } else { self.value };
+                Val::Int(v)
+            }
+            "framegen.fsr4Forced" => Val::Int(i64::from(self.caps.is_some_and(|c| c.framegen_by_fixed == 2))),
             "render.w" | "render.h" => {
                 // (picture_size holds the picture's whole output size; snap to the exact running upscaler as the renderer does)
                 let full = self.status.map_or([0, 0], |s| [u32::from(s.picture_size[0]), u32::from(s.picture_size[1])]);

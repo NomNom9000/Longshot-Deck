@@ -377,6 +377,173 @@ fn framegen_auto_names_its_maker_and_by_says_why_dlss_fg_cannot_run_or_is_paused
 }
 
 #[test]
+fn frame_generation_by_fsr4_fg_explicit_and_forced() {
+    let d = declared();
+    let mut a = At::new();
+    let cap_bit = |name: &str| {
+        1u32 << host_sys::settings_link::CAP_NAMES.iter().position(|n| *n == name).expect("capability name")
+    };
+    let amd_without_fsr4 = cap_bit("builtinFg") | cap_bit("fsr3Fg");
+    let amd_with_fsr4 = amd_without_fsr4 | cap_bit("fsr4Fg");
+    a.caps = Some(LsCapabilities { has: amd_with_fsr4, ..Default::default() });
+    a.s.fg_unavailable = 2;
+    a.s.dlss_why = 3;
+    a.settings.insert("frame_generation", 2);
+
+    // Default saved 0 stays 0 (FSR 3.1 FG on non-DLSS GPUs) until the player explicitly chooses FSR 4 FG (3).
+    assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(0)));
+    assert_eq!(a.ctx(1, |c| c.get("framegen.by")), Some(Val::Int(1)));
+    assert_eq!(a.ctx(2, |c| c.get("framegen.by")), Some(Val::Int(2)));
+    assert_eq!(a.ctx(3, |c| c.get("framegen.by")), Some(Val::Int(3)));
+    assert_eq!(a.text(&d, "frame_generation_by", 3), Some(t("FSR 4 FG")));
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", 3),
+        Some(t("AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x)."))
+    );
+
+    // Saved 3 without fsr4Fg explains the fallback to FSR 3.1 FG; caps = None stays neutral until caps arrive.
+    a.caps = Some(LsCapabilities { has: amd_without_fsr4, ..Default::default() });
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", 3),
+        Some(t("FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead."))
+    );
+    a.caps = None;
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", 3),
+        Some(t("AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x)."))
+    );
+    a.caps = Some(LsCapabilities { has: amd_with_fsr4, ..Default::default() });
+
+    // Forced FSR 4 FG (RX_VK_FSR4_FG=1, framegen_by_fixed == 2) forces value 3, label "FSR 4 FG", and locked hint.
+    a.caps.as_mut().unwrap().framegen_by_fixed = 2;
+    assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(3)));
+    assert_eq!(a.ctx(1, |c| c.get("framegen.by")), Some(Val::Int(3)));
+    assert_eq!(a.text(&d, "frame_generation_by", 3), Some(t("FSR 4 FG")));
+    assert_eq!(
+        a.hint(&d, "frame_generation_by", 3),
+        Some(with("%s is set: it chooses for this run.", vec![json!("RX_VK_FSR4_FG=1")]))
+    );
+    a.caps.as_mut().unwrap().framegen_by_fixed = 0;
+
+    // Forced DLSS FG (RX_VK_DLSS_FG=1) keeps value 0.
+    a.s.fg_unavailable = 0x80;
+    assert_eq!(a.ctx(0, |c| c.get("framegen.by")), Some(Val::Int(0)));
+}
+
+#[test]
+fn frame_generation_by_fsr4_fg_through_settings_host() {
+    use crate::bindings::SettingsHostApi;
+    use crate::call::{CallCx, CallHost, Settled, Settlements};
+    use crate::manifest::{Reader, Version, parse_toml};
+    use crate::services::Services;
+    use crate::services::settings_host::FAKE_RENDERER;
+    use crate::settings::decl::{SettingDecl, decl_of};
+    use crate::settings::options::{MemOptions, OptionsFile};
+    use crate::{ApiResult, CallbackId, Json, ModId, Promise, Value};
+    use host_sys::settings_link::{CAP_NAMES, fake_set};
+    use std::sync::Arc;
+
+    struct NoHost;
+    impl CallHost for NoHost {
+        fn promise(&mut self) -> Promise {
+            unreachable!()
+        }
+        fn call_now(&mut self, _: CallbackId) -> ApiResult<Value> {
+            unreachable!()
+        }
+        fn keep(&mut self, _: CallbackId) {}
+        fn release(&mut self, _: CallbackId) {}
+        fn charge(&mut self, _: usize) -> Option<crate::call::HeapCharge> {
+            None
+        }
+        fn fault(&mut self, _: &str, _: &str) {}
+    }
+
+    let _one = FAKE_RENDERER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    host_sys::fake::reset();
+    let cap_bit = |name: &str| 1u32 << CAP_NAMES.iter().position(|n| *n == name).expect("capability name");
+    let amd_without_fsr4 = cap_bit("builtinFg") | cap_bit("fsr3Fg");
+    let amd_with_fsr4 = amd_without_fsr4 | cap_bit("fsr4Fg");
+    let status = LsRendererStatus { fg_unavailable: 2, dlss_why: 3, fg_running: 2, ..Default::default() };
+
+    let main = game_sites::MainThread::for_tests();
+    let path = format!("{}/../../mods/graphics/mod.toml", env!("CARGO_MANIFEST_DIR"));
+    let man = parse_toml(&std::fs::read(path).expect("graphics mod.toml"), Reader::System).expect("parse");
+    let decls: Vec<SettingDecl> = man.settings.iter().map(decl_of).collect();
+    let options = Arc::new(MemOptions::default());
+    options.set_line("frame_generation", "2");
+    options.set_line("frame_generation_by", "3");
+    let services = Services::for_tests(Arc::new(crate::disk::MemDisk::new()));
+    *services.settings.borrow_mut() = crate::settings::service::Settings::new(options.clone(), Box::new(|_, _| None));
+    services.settings.borrow_mut().declare_native("system/graphics", Version::new(1, 0, 0), &decls);
+    let fire = || services.settings.borrow_mut().fire(&main, &mut services.storage.borrow_mut(), &[]);
+    fire();
+
+    let menu = ModId::new("system/menu");
+    let mut host = NoHost;
+    let mut cx = CallCx::on_main(&main, &menu, &mut host);
+    let keys = Json::from_value(&json!(["frame_generation_by"])).expect("keys");
+    let pages = Json::from_value(&json!([])).expect("pages");
+    let settlements = Arc::new(Settlements::default());
+    let settle_action = |cx: &mut CallCx<'_>, id: u64, val: Option<i64>| -> Result<(), String> {
+        match val {
+            Some(v) => {
+                SettingsHostApi::set(&services, cx, "frame_generation_by", v, settlements.promise(id)).expect("set")
+            }
+            None => {
+                SettingsHostApi::reset(&services, cx, "frame_generation_by", settlements.promise(id)).expect("reset")
+            }
+        }
+        let (_, settled) = settlements.take(&main).into_iter().next().expect("settled");
+        match settled {
+            Settled::Whole(Ok(_)) => {
+                fire();
+                Ok(())
+            }
+            Settled::Whole(Err(e)) => Err(e.fields[0].clone().unwrap_or_default()),
+            Settled::Part { .. } => unreachable!(),
+        }
+    };
+
+    // 1. Saved 3 on AMD without fsr4Fg: choiceNeeds hides 0 and 3 from picking, row keeps 3 and shows fallback hint.
+    fake_set(Some(LsCapabilities { has: amd_without_fsr4, ..Default::default() }), Some(status.clone()));
+    let d_no = SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
+    assert_eq!(d_no["decls"][0]["notPickable"], json!([0, 3]));
+    let r_fb = SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value");
+    assert_eq!(r_fb[0]["value"], json!(3));
+    assert_eq!(r_fb[0]["text"], json!("FSR 4 FG"));
+    assert_eq!(r_fb[0]["hint"], json!("FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead."));
+    assert_eq!(settle_action(&mut cx, 1, Some(3)), Err("off_step".to_owned()), "3 is notPickable without fsr4Fg");
+    assert_eq!(settle_action(&mut cx, 2, Some(2)), Ok(()), "stepping to FSR 3.1 FG (2) works");
+    assert_eq!(options.line("frame_generation_by").as_deref(), Some("2"));
+
+    // 2. AMD with fsr4Fg: choiceNeeds hides only 0; stepping to 3/2/1 works, 0 rejected.
+    // Note: system/graphics rows are shared system mods, so SettingsHostApi::reset rejects with unknown_row
+    // and rows.tsx's resetRow calls set(d, default = 0), which is off_step on non-DLSS GPUs (pre-existing).
+    fake_set(Some(LsCapabilities { has: amd_with_fsr4, ..Default::default() }), Some(status));
+    let d_yes = SettingsHostApi::decls(&services, &mut cx, &keys, &pages).expect("decls").to_value().expect("value");
+    assert_eq!(d_yes["decls"][0]["notPickable"], json!([0]));
+    assert_eq!(d_yes["decls"][0]["default"], json!(0));
+    assert_eq!(
+        settle_action(&mut cx, 3, Some(0)),
+        Err("off_step".to_owned()),
+        "0 (DLSS FG) is notPickable without dlssFg"
+    );
+    assert_eq!(settle_action(&mut cx, 4, Some(3)), Ok(()), "stepping to FSR 4 FG (3) works when fsr4Fg is present");
+    assert_eq!(options.line("frame_generation_by").as_deref(), Some("3"));
+    let r_ok = SettingsHostApi::rows(&services, &mut cx, &keys).expect("rows").to_value().expect("value");
+    assert_eq!(
+        r_ok[0]["hint"],
+        json!("AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).")
+    );
+    assert_eq!(settle_action(&mut cx, 5, Some(1)), Ok(()), "stepping to Built-in FG (1) works");
+    assert_eq!(options.line("frame_generation_by").as_deref(), Some("1"));
+    assert_eq!(settle_action(&mut cx, 6, None), Err("unknown_row".to_owned()), "host.reset is player-mod only");
+
+    fake_set(None, None);
+}
+
+#[test]
 fn dynamic_resolution_says_nothing_before_the_start() {
     let d = declared();
     let a = At::new();
@@ -742,6 +909,7 @@ const UNTRANSLATED: &[&str] = &[
     "CNN (E)",
     "Preset %c (RX_VK_DLSS_PRESET)",
     "%d.%02d",
+    "FSR 4 FG",
 ];
 
 #[test]

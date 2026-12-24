@@ -304,6 +304,11 @@ const FSR_FILES: &[File] = &[
         "amd_fidelityfx_upscaler_vk.dll",
     ),
     f(
+        "Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll",
+        "d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4",
+        "amd_fidelityfx_framegeneration_vk.dll",
+    ),
+    f(
         "Kits/FidelityFX/docs/license.md",
         "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb",
         "LICENSE-AMD-FSR-SDK.md",

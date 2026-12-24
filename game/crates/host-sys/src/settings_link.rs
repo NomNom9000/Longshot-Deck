@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 28;
+pub const CAPS_LAYOUT: u32 = 29;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -50,7 +50,7 @@ pub const STATUS_TEXT_BYTES: usize = 256;
 pub const FX_WHY_BYTES: usize = 128;
 
 /// The capabilities' bits, `LS_CAP_*`, by name: the names `api::settings::decl::CAPABILITIES` lists, in its order.
-pub const CAP_NAMES: [&str; 24] = [
+pub const CAP_NAMES: [&str; 25] = [
     "dlss",
     "fsr3",
     "fsr4",
@@ -75,6 +75,7 @@ pub const CAP_NAMES: [&str; 24] = [
     "sgsr2",
     "rayTracing",
     "vrs",
+    "fsr4Fg",
 ];
 
 /// `LsSize`: an output size.
@@ -153,7 +154,9 @@ pub struct LsCapabilities {
     pub sizes: [LsSize; CAPS_SIZES],
     pub monitors: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
     pub gpus: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
+    /// Most made frames per frame for DLSS FG or FSR 4 FG (`1` = 2x), `0` none.
     pub dlss_fg_most: u8,
+    /// `1`: `RX_VK_DLSS_FG=1` forced DLSS FG; `2`: `RX_VK_FSR4_FG=1` forced FSR 4 FG.
     pub framegen_by_fixed: u8,
     pub n_reshade_files: u16,
     pub n_outputs: u16,

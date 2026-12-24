@@ -1350,5 +1350,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "Sombrea partes de la imagen con menor detalle para aumentar la tasa de cuadros cuando limita la tarjeta gráfica. Calidad conserva más detalle, Rendimiento menos, y Foco fijo solo reduce los bordes exteriores. Activarlo requiere reiniciar; después, los cambios se aplican al instante.",
   "Restart the game to use this overlay.": "Reinicia el juego para usar esta superposición.",
   "VRS focal protection": "Protección focal de VRS",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Mantiene a Link, tu objetivo Z y el objetivo de Navi en detalle 1x1 completo mientras el sombreado de tasa variable está activo."
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Mantiene a Link, tu objetivo Z y el objetivo de Navi en detalle 1x1 completo mientras el sombreado de tasa variable está activo.",
+  "Auto (FSR 4 FG)": "Automático (FSR 4 FG)",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "Generación de cuadros de AMD FSR 4 (ML), hecha a partir de la profundidad, el movimiento y la cámara de la escena (hasta 2x).",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "FSR 4 FG no puede ejecutarse en esta configuración: FSR 3.1 FG genera los cuadros en su lugar.",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generation funciona a 2x."
 }

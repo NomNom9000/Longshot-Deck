@@ -344,7 +344,8 @@ TEST_CASE("every vkCmd* is counted, or known to need no count") {
             unwrapped.insert(name);
         }
         if (ext == ".cpp") {
-            const char* call = name == "vk_dlss.cpp" ? kNgx : name == "vk_fsr4.cpp" ? R"(\bl\s*\.\s*dispatch\s*\()"
+            const char* call = name == "vk_dlss.cpp" ? kNgx
+                             : (name == "vk_fsr4.cpp" || name == "vk_fsr4_fg.cpp") ? R"(\bl\s*\.\s*dispatch\s*\()"
                              : name == "vk_xess.cpp" ? R"(\bl\s*\.\s*execute\s*\()"
                              : name == "vk_rt_scene.cpp" ? R"((?:^|[^\w.>:])(?:as_build|mm_build)\s*\()" : nullptr;
             for (const std::string& b : library_problems(raw, call)) FAIL_CHECK(b);

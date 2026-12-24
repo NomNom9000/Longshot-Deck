@@ -1,6 +1,7 @@
 // The Insert menu's frame generation and latency rows (#1633): the Graphics tab's section after Resolution and upscaling.
-// Frame generation and who makes the frames (NVIDIA DLSS FG, the built-in one, AMD FSR 3.1: vk_framegen.h, vk_dlss.h), the
-// game's frame rate cap, and NVIDIA Reflex and AMD Anti-Lag 2 where they run (vk_reflex.h, vk_antilag.h).
+// Frame generation and who makes the frames (NVIDIA DLSS FG, the built-in one, AMD FSR 3.1, AMD FSR 4: vk_framegen.h,
+// vk_dlss.h, vk_fsr4_fg.h), the game's frame rate cap, and NVIDIA Reflex and AMD Anti-Lag 2 where they run (vk_reflex.h,
+// vk_antilag.h).
 // On the Debug tab, for testing and not a player's choice: Frame pacing, when each made frame is shown (vk_framegen.cpp).
 #include "settings/module.h"
 
@@ -13,11 +14,11 @@
 #include "vk_dlssg.h"
 #include "vk_framegen.h"
 #include "vk_fsr3fi.h"
+#include "vk_fsr4_fg.h"
 #include "vk_reflex.h"
 #include "settings/settings_apply.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <string>
 
@@ -35,22 +36,24 @@ int antilag_row() { return live_antilag.load(std::memory_order_relaxed); }
 
 /// (longshot) Whether the Frame generation by row offers DLSS FG: where DLSS-G can run in this process as far as is known
 /// (vk_dlss.cpp dlss_fg_unavailable). Where it cannot, the row has FSR 3.1 FG (0, the default, and 2 the same) and Built-in
-/// FG, and its line at FSR 3.1 FG says why not DLSS FG
+/// FG (and FSR 4 FG where available), and its line at FSR 3.1 FG says why not DLSS FG
 bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; }
-/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (vk_dlss.cpp dlss_fg_forced)
-bool framegen_by_fixed() { return dlss_fg_forced(); }
+/// Whether the Frame generation by row offers AMD FSR 4 FG (3)
+bool framegen_by_fsr4_offered() { return fsr4_fg_unavailable() == FSR4_FG_SKIP_NONE; }
+/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 or RX_VK_FSR4_FG=1 chooses for the run
+bool framegen_by_fixed() { return dlss_fg_forced() || fsr4_fg_forced(); }
 
 /// Why frame_generation_multiplier cannot change here now (a reason code), nullptr when it can. A lock only: the cap on the
 /// multiplier that runs is framegen_capped (vk_framegen.cpp), taken in framegen_now where it runs, not here
 static const char* lock_frame_generation_multiplier() {
-    if (fgr::fixed_top(dlss_fg_most()) > 2) return nullptr;
-    return "framegen_2x";   // (reason code)
+    if (fgr::fixed_top(framegen_most()) > 2) return nullptr;
+    return fsr4_fg_wanted() ? "framegen_2x_fsr4" : "framegen_2x";   // (reason code)
 }
 
 // (the Visual FPS target as Auto frame generation reads it, vk_framegen.cpp: the game's, any thread)
 int framegen_target_row() { return std::clamp(settings_now().frame_generation_target, 0, 4); }
 // (#2434: Frame generation from the game's snapshot: Off, Auto, or Fixed at its own multiplier's line. The renderer holds it
-// while an Output resolution preview is under way: held_now. What DLSS FG makes on this GPU caps it where it runs
+// while an Output resolution preview is under way: held_now. What DLSS FG or FSR 4 FG makes on this GPU caps it where it runs
 // (vk_framegen.cpp framegen_now, framegen_capped; dlssg_rules.h for NVIDIA Streamline), not here: dlss_fg_most reads the
 // Frame generation by and Upscaler rows, which other appliers take, before or after this one, so a cap here could be the
 // snapshot before's and stay until another setting moved)

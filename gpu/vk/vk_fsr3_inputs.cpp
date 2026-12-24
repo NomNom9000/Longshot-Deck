@@ -24,6 +24,7 @@
 #include "vk_draw.h"   // (descriptors_disturbed)
 #include "vk_fsr3.h"
 #include "vk_fsr3fi.h"
+#include "vk_fsr4_fg.h"
 #include "settings/options.h"
 #include "vk_temporal.h"   // (temporal_camera_cut)
 #include "jitter_tie_bias.h"   // (scene_key: the jittered scene depth for vk_draw.cpp tie_bias_wanted)
@@ -228,12 +229,13 @@ VkImageView depth_view(Texture* t) {
 
 } // namespace
 
-bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0; }
+bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted(); }
 
 bool scene_format(VkFormat format) {
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
     // (frame interpolation at any multiplier and at Auto: frames_wanted says whether Frame generation is on and asks for it)
-    return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() && fsr3fi::frames_wanted() != 0;
+    return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() &&
+           (fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted());
 }
 
 bool colour_pair(VkFormat input, VkFormat output) {
@@ -371,9 +373,16 @@ bool prepare(VkCommandBuffer cmd, Texture* in, VkImageView in_view, Frame& out) 
     const auto t = std::chrono::steady_clock::now();
     Frame f;
     f.color = s.color.view, f.depth = s.depth.view, f.motion = s.motion.view;
+    f.depth_image = s.depth.image, f.motion_image = s.motion.image;
     f.width = rw, f.height = rh;
     dlss_math::jitter_to_pixels(cam.jitter, rw, rh, f.jitter);   // (in render pixels, x right and y down: FSR's, as DLSS's)
     f.camera = camera;
+    if (fsr4_fg_wanted()) {
+        float unjittered_vp[16];
+        std::memcpy(unjittered_vp, cam.current, sizeof unjittered_vp);
+        dlss_math::unjitter(unjittered_vp, cam.jitter);
+        f.has_basis = fsr3_math::camera_basis_from_matrices(projection, unjittered_vp, f.basis);
+    }
     f.reset = reset;
     f.frame_ms = s.last_time.time_since_epoch().count() && !reset
                      ? (float)std::min(250.0, std::chrono::duration<double, std::milli>(t - s.last_time).count())

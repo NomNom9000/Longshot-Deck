@@ -19,6 +19,7 @@ const char* framegen_maker_name() {
     switch (framegen_maker()) {
     case FgMaker::Dlss: return "DLSS FG";
     case FgMaker::Fsr3: return "FSR 3.1 FG";
+    case FgMaker::Fsr4: return "FSR 4 FG";
     case FgMaker::BuiltIn: return "Built-in FG";
     case FgMaker::DlssPaused: return "DLSS FG paused";
     default: return nullptr;

@@ -4,7 +4,9 @@
 namespace mkwvk {
 /// Whether the Frame generation by row offers DLSS FG (where it cannot, 0 and 2 are FSR 3.1 FG: set_row)
 bool framegen_by_dlss_offered();
-/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 chooses DLSS FG for the run (row_fixed)
+/// Whether the Frame generation by row offers AMD FSR 4 FG (3)
+bool framegen_by_fsr4_offered();
+/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 or RX_VK_FSR4_FG=1 chooses for the run (row_fixed)
 bool framegen_by_fixed();
 /// The renderer status's LS_FG_* bits (game/settings_caps.h): NVIDIA Streamline (vk_dlssg.h: it runs, it would start or
 /// stop at a restart, the Upscaler keeps it out) and Frame generation's change waiting for a restart where the replay's

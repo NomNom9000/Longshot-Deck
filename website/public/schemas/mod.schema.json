@@ -2007,7 +2007,8 @@
                 "simTurf",
                 "sgsr2",
                 "rayTracing",
-                "vrs"
+                "vrs",
+                "fsr4Fg"
               ]
             },
             "type": "array"
@@ -2360,7 +2361,8 @@
               "simTurf",
               "sgsr2",
               "rayTracing",
-              "vrs"
+              "vrs",
+              "fsr4Fg"
             ]
           },
           "notPickable": {

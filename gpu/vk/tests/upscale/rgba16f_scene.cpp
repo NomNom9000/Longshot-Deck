@@ -51,6 +51,8 @@ static uint64_t chain_memory() { return 0; }
 namespace independent {
 static uint64_t frame = 10;
 static bool fsr3_wanted() { return false; }
+static bool fsr4_on = false;
+static bool fsr4_fg_wanted() { return fsr4_on; }
 static uint64_t texture_frame_no() { return frame; }
 static uint64_t texture_destroy_generation() { return 1; }
 static bool memory_read_as_submitted(uint64_t, float* c, size_t n) {
@@ -116,19 +118,22 @@ TEST_CASE("FSR frame generation's own camera and colour pair") {
     Texture depth;
     for (const bool t : {false, true})
         for (const unsigned wanted : {0u, 1u})
-            for (const int format : {122, 97, 44, 0}) {
-                tone = t, fg = wanted, state.cam = {};
-                Texture source{format};
-                note_scene_draw(&source, 1280, 720, &depth, 1, 0x230);
-                CHECK(state.cam.valid == (wanted && (format == 122 || (format == 97 && t))));
-                for (const int multiplier : {0, 1, 2, 3, 8}) {   // (any multiplier: frames_wanted says whether it is on)
-                    opts.framegen = multiplier;
-                    for (const int out : {0, 44, 97, 122}) {
-                        CHECK(scene_format(format) == (format == 122 || (t && wanted && format == 97)));
-                        CHECK(colour_pair(format, out) == (format == out && (format == 122 || (t && wanted && format == 97))));
+            for (const bool fsr4 : {false, true})
+                for (const int format : {122, 97, 44, 0}) {
+                    tone = t, fg = wanted, fsr4_on = fsr4, state.cam = {};
+                    Texture source{format};
+                    note_scene_draw(&source, 1280, 720, &depth, 1, 0x230);
+                    const bool need = wanted || fsr4;
+                    CHECK(state.cam.valid == (need && (format == 122 || (format == 97 && t))));
+                    for (const int multiplier : {0, 1, 2, 3, 8}) {   // (any multiplier: frames_wanted / fsr4_fg_wanted say whether it is on)
+                        opts.framegen = multiplier;
+                        for (const int out : {0, 44, 97, 122}) {
+                            CHECK(scene_format(format) == (format == 122 || (t && need && format == 97)));
+                            CHECK(colour_pair(format, out) == (format == out && (format == 122 || (t && need && format == 97))));
+                        }
                     }
                 }
-            }
+    fsr4_on = false;
 }
 
 TEST_CASE("FSR frame generation's HDR colour constants and its resets") {

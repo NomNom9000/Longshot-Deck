@@ -46,3 +46,7 @@ ls_test(fg_bandwidth_spirv SOURCES fg_bandwidth_spirv.cpp NEEDS glslang)
 # (batch 27-28)
 # (batch 40: the HUD laid over the made frames by how see-through it is, #1565)
 ls_test(fsr3fi_hud_layer SOURCES fsr3fi_hud_layer.cpp CUTS fgl_fit fgl_over FLAGS -O1 -Wno-unused-function WARN)
+ls_test(fsr4_fg SOURCES fsr4_fg.cpp CUTS fsr4_fg_state fsr4_fg_frames_fn fsr4_fg_run_fn fg_h2d_state fg_auto_slots fg_h2d_record fg_hold_restart_value fg_hold
+        fg_applier_framegen fg_applier_rows NEEDS vulkan_headers
+        INCLUDES "${REPO}/gpu/vk" "${REPO}/third_party/fidelityfx"
+        FLAGS -O1 -Wno-missing-field-initializers -Wno-unused-function -Wno-unused-parameter -Wno-unknown-pragmas WARN)

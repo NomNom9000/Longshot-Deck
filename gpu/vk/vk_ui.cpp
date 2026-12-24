@@ -40,6 +40,7 @@
 #include "vk_game_font.h"   // (the game's own menu font, for the UI's fallbacks)
 #include "vk_dlss.h"        // (dlss_probe, dlss_fg_probe: asked as the game's page first opens)
 #include "vk_fsr4.h"        // (fsr4_probe)
+#include "vk_fsr4_fg.h"     // (fsr4_fg_probe)
 #include "vk_xess.h"        // (xess_probe)
 #include "vk_paint.h"       // (the lists; user_texture, user_texture_kept: the pages' and images' textures)
 #include "settings/options.h"        // (settings_now: the Menu theme)
@@ -834,7 +835,7 @@ static uint32_t begin_present(bool front) {
     if (modal && !modal_now.load(std::memory_order_relaxed)) {
         menu_pointer_moved(true, 0, 0);
         // (what a settings page says this PC has, asked once)
-        dlss_probe(), dlss_fg_probe(), fsr4_probe(), xess_probe();
+        dlss_probe(), dlss_fg_probe(), fsr4_probe(), fsr4_fg_probe(), xess_probe();
         // (opened by a controller's button still held: the controller's look, its glyphs and focus from its first present)
         if (host->pad_raw && host->pad_raw() != 0) pad_last = true;
     }

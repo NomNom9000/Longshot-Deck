@@ -140,6 +140,7 @@ hintWhen = [
 ]
 textWhen = [
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 2", text = "Auto (DLSS FG)" },
+  { when = "value == 1 && fg.running == 1 && status.fgMaker == 5", text = "Auto (FSR 4 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 3", text = "Auto (FSR 3.1 FG)" },
   { when = "value == 1 && fg.running == 1 && status.fgMaker == 1", text = "Auto (Built-in FG)" },
 ]
@@ -212,13 +213,21 @@ place = { tab = "display", section = "framegen" }
 
 [[settings]]
 id = "frame_generation_by"
+valueFrom = "framegen.by"
 textWhen = [
   { when = "status.fgUnavailable % 128 == 0 && (value == 0 || bit(status.fgUnavailable, 128)) && bit(status.fgBits, 1)", text = "DLSS FG (Streamline)" },
+  { when = "value == 3 && !bit(status.fgUnavailable, 128)", text = "FSR 4 FG" },
+]
+lockedWhen = [
+  { when = "framegen.fsr4Forced == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_FSR4_FG=1'"] },
 ]
 hintWhen = [
+  { when = "framegen.fsr4Forced == 1", text = "%s is set: it chooses for this run.", vars = ["'RX_VK_FSR4_FG=1'"] },
   { when = "bit(status.fgBits, 2) && bit(status.fgBits, 1)", text = "NVIDIA Streamline runs until the game restarts, and no other maker can run beside it: until then no frames are made. This choice applies after a restart." },
   { when = "bit(status.fgBits, 2)", text = "After a restart, NVIDIA Streamline makes DLSS FG's frames and shows them at even times. Until then, NVIDIA's NGX makes them." },
   { when = "value == 1 && !bit(status.fgUnavailable, 128)" },
+  { when = "value == 3 && !bit(status.fgUnavailable, 128) && caps && !caps.fsr4Fg", text = "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead." },
+  { when = "value == 3 && !bit(status.fgUnavailable, 128)", text = "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x)." },
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 1", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: not in this build (built without NVIDIA's DLSS SDK, see the readme)." }] },
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 2", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: off for this run (RX_VK_DLSS=0)." }] },
   { when = "status.fgUnavailable % 128 == 2 && status.dlssWhy == 3", text = "DLSS FG cannot run: %s", vars = [{ text = "DLSS and DLAA: need an NVIDIA RTX GPU." }] },
@@ -257,6 +266,7 @@ options = [
   { label = "DLSS FG", hint = "NVIDIA DLSS Frame Generation (RTX 40 and newer), made from the Upscaler's depth and motion.", needs = "dlssFg" },
   { label = "Built-in FG", hint = "The renderer's own: made from the finished picture alone.", needs = "builtinFg" },
   { label = "FSR 3.1 FG", hint = "AMD FSR 3.1 frame interpolation, made from the scene's depth and motion: any GPU.", needs = "fsr3Fg" },
+  { label = "FSR 4 FG", hint = "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).", needs = "fsr4Fg" },
 ]
 shownIf = "frame_generation"
 label = "Frame generation by"

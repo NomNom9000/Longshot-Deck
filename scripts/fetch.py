@@ -18,8 +18,9 @@ is accepted (its flag, or a typed yes when asked; nothing is downloaded without 
           --build-only: only what the build reads, not the runtimes (CI's link check)
         Then build with longshot-builder --ngx-sdk <sdk folder> (dev.py: LONGSHOT_NGX_SDK=<sdk folder>).
     python -I scripts/fetch.py fsr [--accept-amd-license] [--game <game folder>] [<folder>]
-        AMD's FSR runtime for Vulkan (FSR SDK 2.4: FSR 4.1.2), for AMD FSR 4 (gpu/vk/vk_fsr4.cpp), into <folder> (default
-        sdk/ffx in the development folder): amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll and
+        AMD's FSR runtime for Vulkan (FSR SDK 2.4: FSR 4.1.2, FSR Frame Generation 4.0.2), for AMD FSR 4
+        (gpu/vk/vk_fsr4.cpp, gpu/vk/vk_fsr4_fg.cpp), into <folder> (default sdk/ffx in the development folder):
+        amd_fidelityfx_loader_vk.dll, amd_fidelityfx_upscaler_vk.dll, amd_fidelityfx_framegeneration_vk.dll and
         LICENSE-AMD-FSR-SDK.md. Windows only: AMD publishes the runtime for Windows alone (Linux takes a Vulkan FSR 4 library
         of its own: the readme)
     python -I scripts/fetch.py xess [--accept-intel-license] [--game <game folder>] [<folder>]
@@ -305,6 +306,8 @@ FSR SDK license (saved as LICENSE-AMD-FSR-SDK.md beside them):
          "38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e5769b323b200dc1f142bab9", "amd_fidelityfx_loader_vk.dll"),
         ("Kits/FidelityFX/signedbin/amd_fidelityfx_upscaler_vk.dll",
          "4a7e895af6e0b615d40a84d59eb8c2b1054ad91cdd0c739567940270d51bdab7", "amd_fidelityfx_upscaler_vk.dll"),
+        ("Kits/FidelityFX/signedbin/amd_fidelityfx_framegeneration_vk.dll",
+         "d002dabff8c5e71eaa715fc99438cd4dc81230262a7897b16bc402efec3498b4", "amd_fidelityfx_framegeneration_vk.dll"),
         ("Kits/FidelityFX/docs/license.md",
          "32357259b965d6a8001e9e508ba60eda6034027c5923a7d226ffbaff813c2bfb", "LICENSE-AMD-FSR-SDK.md"),
     ])

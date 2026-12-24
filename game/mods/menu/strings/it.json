@@ -1345,5 +1345,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "Ombreggia parti dell'immagine in modo più grossolano per aumentare il frame rate quando limita la scheda video. Qualità mantiene più dettagli, Prestazioni meno, e Fuoco fisso riduce solo i bordi esterni. L'attivazione richiede un riavvio; poi le modifiche si applicano subito.",
   "Restart the game to use this overlay.": "Riavvia il gioco per usare questo overlay.",
   "VRS focal protection": "Protezione focale VRS",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Mantiene Link, il bersaglio Z e il bersaglio di Navi al pieno dettaglio 1x1 quando l'ombreggiatura a frequenza variabile è attiva."
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Mantiene Link, il bersaglio Z e il bersaglio di Navi al pieno dettaglio 1x1 quando l'ombreggiatura a frequenza variabile è attiva.",
+  "Auto (FSR 4 FG)": "Auto (FSR 4 FG)",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "Generazione fotogrammi AMD FSR 4 (ML), creata dalla profondità, dal movimento e dalla telecamera della scena (fino a 2x).",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "FSR 4 FG non può essere eseguito su questa configurazione: FSR 3.1 FG genera i fotogrammi al suo posto.",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generation funziona a 2x."
 }

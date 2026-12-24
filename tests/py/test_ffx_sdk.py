@@ -38,7 +38,8 @@ class TableTests(unittest.TestCase):
 
     def test_files(self):
         names = [name for _, _, name in fsr.files]
-        self.assertEqual(names, ["amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll", "LICENSE-AMD-FSR-SDK.md"])
+        self.assertEqual(names, ["amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll",
+                                 "amd_fidelityfx_framegeneration_vk.dll", "LICENSE-AMD-FSR-SDK.md"])
         for path, sha, _ in fsr.files:
             self.assertTrue(path.startswith("Kits/FidelityFX/"), path)
             self.assertRegex(sha, r"^[0-9a-f]{64}$")
@@ -52,10 +53,10 @@ class FetchTests(unittest.TestCase):
             opener = Opener(self.data)
             said = []
             fsr.fetch(os.path.join(tmp, "sdk"), opener=opener, say=said.append)
-            self.assertEqual(len(said), 3)
+            self.assertEqual(len(said), len(fsr.files))
             self.assertTrue(fsr.complete(os.path.join(tmp, "sdk")))
             fsr.fetch(os.path.join(tmp, "sdk"), opener=opener, say=said.append)   # (there already: nothing asked)
-            self.assertEqual(len(opener.asked), 3)
+            self.assertEqual(len(opener.asked), len(fsr.files))
             game_ffx = fsr.install(os.path.join(tmp, "sdk"), os.path.join(tmp, "game", "ffx"))
             self.assertTrue(fsr.complete(game_ffx))
 

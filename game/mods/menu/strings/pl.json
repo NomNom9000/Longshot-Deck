@@ -1344,5 +1344,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "Cieniuje części obrazu mniej szczegółowo, aby zwiększyć liczbę klatek, gdy ograniczeniem jest karta graficzna. Jakość zachowuje najwięcej detali, Wydajność najmniej, a Stałe skupienie upraszcza tylko zewnętrzne krawędzie. Włączenie wymaga restartu; potem zmiany działają od razu.",
   "Restart the game to use this overlay.": "Uruchom ponownie grę, aby użyć tej nakładki.",
   "VRS focal protection": "Ochrona ogniskowa VRS",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Utrzymuje Linka, cel Z i cel Navi w pełnych detalach 1x1, gdy zmienne cieniowanie jest aktywne."
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Utrzymuje Linka, cel Z i cel Navi w pełnych detalach 1x1, gdy zmienne cieniowanie jest aktywne.",
+  "Auto (FSR 4 FG)": "Auto (FSR 4 FG)",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "Generowanie klatek AMD FSR 4 (ML), tworzone z głębi, ruchu i kamery sceny (do 2x).",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "FSR 4 FG nie może działać w tej konfiguracji: zamiast niego klatki tworzy FSR 3.1 FG.",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generation działa w trybie 2x."
 }

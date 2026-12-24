@@ -15,6 +15,7 @@ const TEXTS: &[(&str, &str)] = &[
         "DLAA only: set the Render resolution to Native. DLSS's other modes draw the 3D smaller than the picture, which this cannot go back into.",
     ),
     ("framegen_2x", "DLSS Frame Generation runs at 2x on this GPU."),
+    ("framegen_2x_fsr4", "FSR 4 Frame Generation runs at 2x."),
     (
         "window_is_output",
         "The window is the Output resolution's size: nothing to scale. The choice is kept for another size.",

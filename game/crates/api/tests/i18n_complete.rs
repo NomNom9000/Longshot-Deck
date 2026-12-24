@@ -21,7 +21,7 @@ const DEVELOPER_MODS: [&str; 3] = ["developer", "fps-counter", "mod-inspector"];
 const DEVELOPER_TABS: [&str; 2] = ["debug", "recordings"];
 
 /// Names: the same in every language.
-const NAMES: [&str; 49] = [
+const NAMES: [&str; 50] = [
     "A",
     "B",
     "X",
@@ -47,6 +47,7 @@ const NAMES: [&str; 49] = [
     "DLSS FG",
     "DLSS FG (Streamline)",
     "FSR 3.1 FG",
+    "FSR 4 FG",
     "CNN (E)",
     "CNN (F)",
     "FP16",

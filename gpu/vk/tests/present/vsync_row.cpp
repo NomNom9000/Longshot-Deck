@@ -29,6 +29,7 @@ namespace headset { bool is = false; bool on() { return is; } }
 enum class Sw { vsync_auto_fifo };
 struct { struct { bool vsync_auto_fifo = false; bool set(Sw) const { return false; } } policy; } dev;
 #include "cut/vsync_dlss.inc"
+int framegen_most() { return dlss_fg_most(); }
 #include "cut/fg_capped.inc"
 #include "cut/vsync_framegen_now.inc"
 #include "cut/vsync_swapchain_lines.inc"

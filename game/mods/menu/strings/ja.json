@@ -1353,5 +1353,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "GPUがボトルネックのとき、画面の一部を粗めにシェーディングしてフレームレートを上げます。品質は細部を最も保ち、パフォーマンスは最も粗化し、固定フォーカスは外周のみ粗化します。有効化には再起動が必要ですが、その後は即座に切り替えられます。",
   "Restart the game to use this overlay.": "このオーバーレイを使うにはゲームを再起動してください。",
   "VRS focal protection": "VRSフォーカス保護",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "可変レートシェーディング有効時に、リンク・注目対象・ナビの注目先を1x1の高精細に保ちます。"
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "可変レートシェーディング有効時に、リンク・注目対象・ナビの注目先を1x1の高精細に保ちます。",
+  "Auto (FSR 4 FG)": "自動（FSR 4 FG）",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "AMD FSR 4 フレーム生成（ML）。シーンの深度・動き・カメラから生成します（最大 2x）。",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "この環境では FSR 4 FG を実行できません。代わりに FSR 3.1 FG がフレームを生成します。",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generationは2xで動作します。"
 }

@@ -49,6 +49,22 @@ float hdr_uv[4]{};
 int blits = 0, clears = 0, initializations = 0, sizes = 0, dispatches = 0, copies = 0;
 uint32_t allocated_w = 0, allocated_h = 0;
 namespace fsr3fi { bool wanted = false; bool frames_wanted() { return wanted; } }
+namespace fsr3_inputs {
+struct Frame {};
+bool take(Frame&) { return true; }
+}
+bool fsr4_wanted = false;
+bool fsr4_fg_wanted() { return fsr4_wanted; }
+bool dlss_fg_forced() { return false; }
+bool fsr4_fg_forced() { return false; }
+int fsr4_calls = 0;
+bool fsr4_fg_run(VkCommandBuffer, const fsr3_inputs::Frame&, int, Img&, uint32_t, uint32_t, VkFormat, int ask, bool blend,
+                 bool, uint64_t, bool* took = nullptr) {
+    ++fsr4_calls;
+    const bool ok = ask == 1 && blend;
+    if (took) *took = ok;
+    return ok;
+}
 // (NVIDIA DLSS Frame Generation through NGX, vk_dlss.cpp: not asked for here, so the sets are the renderer's own; its HUD
 // (vk_dlss.h DlssFgHud, vk_framegen.cpp hud_for_dlss_fg) none, as no picture is copied here)
 bool dlss_fg_wanted() { return false; }
@@ -61,7 +77,7 @@ int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, VkFormat format, uint3
 }
 uint64_t reflex_frame() { return 0; }   // (vk_reflex.cpp: NVIDIA Reflex not on here)
 // (who made each set's frames, for the Insert menu's Frame generation by row: the last one noted)
-enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused };
+enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 FgMaker last_maker = FgMaker::Dlss;
 void note_maker(FgMaker m) { last_maker = m; }
 // (vk_dlss.cpp dlss_fg_holds: DLSS FG chosen, and no Upscaler picture for the set, as in the game's own menus)
@@ -76,7 +92,7 @@ bool hud_source(VkCommandBuffer, VkImageView, VkFormat, uint32_t, uint32_t, int,
 int fsr_calls = 0, fsr_result = 1;
 bool last_native_pq = false;
 int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t w, uint32_t h, uint64_t sequence, bool native_pq, const float* t,
-                  const int* slot, int count) {
+                  const int* slot, int count, const fsr3_inputs::Frame* = nullptr) {
     CHECK((w == allocated_w && h == allocated_h && sequence > 0));
     CHECK((count == 0 || (count == 1 && t[0] == 0.5f && slot[0] == 0)));
     last_native_pq = native_pq; ++fsr_calls; return fsr_result ? count : 0;
@@ -137,6 +153,7 @@ static void reset() {
     blits = clears = initializations = sizes = dispatches = copies = 0;
     allocated_w = allocated_h = 0;
     fsr3fi::wanted = false; fsr_calls = 0; fsr_result = 1; holds = false;
+    fsr4_wanted = false; fsr4_calls = 0;
     std::memset(copy_pc, 0, sizeof copy_pc);
 }
 static void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {
@@ -173,6 +190,12 @@ static void check(uint32_t sw, uint32_t sh, const int* crop, uint32_t x, uint32_
         CHECK((framegen_record(nullptr, 1, sw, sh, crop, false, 0, 0) && fsr_calls == 2 && fg.recorded->made == 0));
         CHECK((last_maker == FgMaker::DlssPaused && dispatches == 11 && copies == 0 && fg.recorded->game_ring >= 0));   // (its copy and luma passes only)
         holds = false;
+        fsr4_wanted = true;
+        fg.have_prev = true;
+        for (auto& set : fg.sets) { set.busy = false; set.game_ring = -1; }
+        CHECK((framegen_record(nullptr, 1, sw, sh, crop, false, 0, 0) && fsr4_calls == 1 && fsr_calls == 2 && fg.recorded->made == 1));
+        CHECK((last_maker == FgMaker::Fsr4 && fg.recorded->game_ring >= 0));
+        fsr4_wanted = false;
         CHECK((copy_pc[0] == int(x) && copy_pc[1] == int(y) && copy_pc[2] == int(w) && copy_pc[3] == int(h)));
     } else {
         CHECK((dispatches == 0 && copies == 0 && !fg.recorded));

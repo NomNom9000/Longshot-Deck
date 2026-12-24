@@ -863,7 +863,7 @@ fn plan_renderer(i: &Inputs, p: &mut Plan, tracy_flags: &[String]) -> Result<()>
             "vk_version.cpp" => f.push(i.version.clone()),
             "vk_main.cpp" => f.push(i.api_version.clone()),
             "vk_dlss.cpp" => f.extend(ngx_flags.iter().cloned()),
-            "vk_fsr4.cpp" => f.extend(fsr_flags.iter().cloned()),
+            "vk_fsr4.cpp" | "vk_fsr4_fg.cpp" => f.extend(fsr_flags.iter().cloned()),
             "vk_xess.cpp" => f.extend(xess_flags.iter().cloned()),
             b if SL_SOURCES.contains(&b) => f.extend(sl_flags.iter().cloned()),
             _ => {}

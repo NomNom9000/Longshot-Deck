@@ -235,8 +235,23 @@ namespace fsr3fi {
 bool wanted = true;   // (DLSS FG on the row: FSR 3.1 is asked too, for the sets DLSS-G does not make)
 uint32_t frames_wanted() { return wanted ? 1u : 0u; }
 }
+namespace fsr3_inputs {
+struct Frame {};
+bool take(Frame&) { return false; }
+}
+bool fsr4_wanted = false;
+bool fsr4_fg_wanted() { return fsr4_wanted; }
+bool dlss_fg_forced() { return false; }
+bool fsr4_fg_forced() { return false; }
+int fsr4_calls = 0;
+bool fsr4_fg_run(VkCommandBuffer, const fsr3_inputs::Frame&, int, Img&, uint32_t, uint32_t, VkFormat, int, bool, bool,
+                 uint64_t, bool* took = nullptr) {
+    if (took) *took = false;
+    return ++fsr4_calls, false;
+}
 int fsr_calls = 0;
-int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t, uint32_t, uint64_t, bool, const float*, const int*, int) {
+int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t, uint32_t, uint64_t, bool, const float*, const int*, int,
+                  const fsr3_inputs::Frame* = nullptr) {
     return ++fsr_calls, 0;
 }
 int64_t clock_ns = 1000000000;
@@ -508,6 +523,16 @@ static int run_case(const char* name) {
         EXPECT(copies.size() == c && passes.size() == p,
                "the HUD copies are made with neither FSR 3.1 nor DLSS FG making the frames: memory and GPU time for none");
     }
+    // (FSR 4 FG alone: HUD-less copy and layer are still made for FSR 4 FG with FSR 3.1 and DLSS FG off)
+    fg_now = 2, fg_most = 0, fsr3fi::wanted = false, fsr4_wanted = true;
+    {
+        const size_t c = copies.size(), p = passes.size();
+        framegen_hud_before(cmd, &picture, 0);
+        EXPECT(hud_source_at(cmd, 0, 2560, 1440, 0, 0, 2560, 1440, false) && copies.size() > c && passes.size() > p &&
+                   hud.layered,
+               "with FSR 4 FG alone (FSR 3.1 and DLSS FG off), no HUD-less copy/layer was made for FSR 4 FG");
+    }
+    fsr4_wanted = false;
     fg_now = 2, fg_most = 3;
     // (Native HDR, PQ: the copy is the game's linear picture, not the presented PQ frame. Under the HUD it is encoded again
     // as HDR10 (hudless_pq: PQ of Rec. 2020 at the paper white, as hdr_encode.comp), and given so)

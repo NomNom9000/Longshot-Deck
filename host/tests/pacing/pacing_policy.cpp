@@ -100,6 +100,7 @@ int dlss_fg_most() { return ngx_most; }
 bool dlssg_active() { return false; }   // (NVIDIA Streamline making DLSS FG's frames, vk_dlssg.cpp: not in these rows)
 int framegen_running() { return opts.framegen; }   // (vk_framegen.cpp: the row's value, no change waiting for a restart)
 std::atomic<int> auto_dlss_settled{-1};   // (vk_framegen.cpp: Auto's multiplier by DLSS FG, none here)
+int framegen_most() { return ngx_most; }
 void logf(const char*, ...) {}
 struct VkSwapchainCreateInfoKHR {
     int type;

@@ -11,6 +11,9 @@ namespace headset { bool on() { return false; } }   /* (vk_headset.h: no headset
 static int most = 0;        /* (DLSS FG's runtime's most made frames: 0 when it does not make them) */
 static int slot_left = 1;   /* (the menu had a slot for the row: row_takes_restart's answer) */
 int dlss_fg_most() { return most; }
+int fsr4_fg_most() { return 0; }
+bool dlss_fg_forced() { return false; }
+bool fsr4_fg_forced() { return false; }
 static int sl_steps = 0;    /* (NVIDIA Streamline makes DLSS FG's frames for the first sl_steps steps, then gives up) */
 static int step_at = 0;
 bool dlssg_active() { return step_at < sl_steps; }

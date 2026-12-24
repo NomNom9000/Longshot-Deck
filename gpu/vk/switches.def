@@ -486,6 +486,7 @@ SW(RX_VK_FRAME_TRACE, diag, bool, "off: no frame trace", "Writes a line a presen
 SW(RX_VK_FSR, player, int, "unset: the menu's Upscaler row decides", "0 never runs FSR 3.1, 1 runs it over the Upscaler row and over RX_VK_DLSS / RX_VK_FSR4.")
 SW(RX_VK_FSR3_CHAIN, kill, bool, "on: FSR 3.1 draws on the temporal chain", "=0 runs FSR 3.1 with its own inputs (vk_fsr3_inputs.cpp), as before.")
 SW(RX_VK_FSR4, player, int, "unset: the menu's Upscaler row decides", "0 never runs AMD FSR 4, 1 runs FSR 4 (runs FSR 4 Native AA when saved Render resolution is 100%, since 100% on FSR 4 is Native AA), and 2 forces its Native AA over the Upscaler row.")
+SW(RX_VK_FSR4_FG, player, enum, "the Insert menu's Frame generation by row", "0 rules AMD FSR 4 frame generation out for the run, 1 forces it, over the Frame generation by row.")
 SW(RX_VK_FSR4_HDR, kill, bool, "on: FSR 4 takes the game's HDR colour while it presents PQ", "=0 keeps FSR 4's LDR context and clamped colour with native HDR too.")
 SW(RX_VK_FSR4_STANDIN, kill, bool, "on: where AMD's library lists no FSR 4 model for the GPU, its INT8 Lite model stands in", "=0 leaves AMD FSR 4 off on a GPU AMD's library lists no FSR 4 model for.")
 SW(RX_VK_FSR_DIR, diag, string, "AMD's DLLs looked for beside the executable and in the game folder", "Another folder AMD's FSR 4 library is looked for in first.")

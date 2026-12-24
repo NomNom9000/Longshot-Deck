@@ -128,7 +128,7 @@ players turn them on is in [advanced setup](../../user/advanced.md#optional-upsc
 | Engine | `--upscaler` | What the build puts in the game folder | The game looks in, in order |
 |---|---|---|---|
 | DLSS | `dlss`: DLSS v310.9.16; built in from NVIDIA's SDK (`LONGSHOT_NGX_SDK` overrides it, and nothing of NVIDIA's DLSS SDK is downloaded) | `nvngx_dlss`, `nvngx_dlssg` in `ngx/` | `RX_VK_DLSS_DIR`, the game folder's `ngx`, then `%LOCALAPPDATA%\Longshot\ngx` (Windows) or `$XDG_DATA_HOME/longshot/ngx`, else `~/.local/share/longshot/ngx` (Linux). NGX takes the newest runtime it finds across them |
-| FSR 4 | `fsr4`: built in from AMD's MIT headers in `third_party/fidelityfx` | Windows: FSR SDK v2.4.0 (FSR 4.1.2), `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_upscaler_vk.dll`, with `LICENSE-AMD-FSR-SDK.md`, beside the game | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
+| FSR 4 | `fsr4`: built in from AMD's MIT headers in `third_party/fidelityfx` | Windows: FSR SDK v2.4.0 (FSR 4.1.2, FSR Frame Generation 4.0.2), `amd_fidelityfx_loader_vk.dll`, `amd_fidelityfx_upscaler_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll`, with `LICENSE-AMD-FSR-SDK.md`, beside the game | `RX_VK_FSR_DIR`, the executable's folder (`bin`), then the game folder |
 | XeSS | `xess` (in every Windows build) | Windows: `libxess.dll` 2.0.2.68 (78 MB), with Intel's license and notices, beside the game | `RX_VK_XESS_DIR`, the executable's folder, then the game folder |
 | DLSS FG through Streamline | `dlss` on Windows: compiled from NVIDIA Streamline 2.14.16's MIT headers in `third_party/streamline` ([the build](build.md#the-upscalers-runtimes)), or from a developer's `LONGSHOT_SL_SDK=<sdk folder>` (`scripts/fetch.py streamline --accept-nvidia-license`) | For a profile that takes Streamline ([the build](build.md#the-upscalers-runtimes)): its runtime and NVIDIA's licenses beside `longshot-game.exe`. Else nothing: `scripts/fetch.py streamline --game <game folder>` puts Streamline's runtime (`sl.interposer.dll`, `sl.common.dll`, `sl.dlss_g.dll`, `sl.reflex.dll`, `sl.pcl.dll`, `nvngx_dlssg.dll`, `NvLowLatencyVk.dll`) beside `longshot-game.exe` | Beside `longshot-game.exe` only, and only `sl.interposer.dll` with NVIDIA's signature ([below](#dlss-fg-through-streamline)) |
 
@@ -781,6 +781,22 @@ Pitfalls:
 - `RX_VK_DLSSG_LAYER_CSV=<file>` writes every present the layer sees and every half second the reader read, for
   measurements (its header comment lists the lines).
 
+### FSR 4 Frame Generation
+
+AMD FSR 4 Frame Generation (`vk_fsr4_fg.cpp`, `opts.framegen_by == 3` / `RX_VK_FSR4_FG`) uses AMD FidelityFX SDK v2.4.0's
+ML Frame Generation (version 4.0.2) via `amd_fidelityfx_loader_vk.dll` and `amd_fidelityfx_framegeneration_vk.dll` on
+supported AMD GPUs (up to 2x, 1 generated frame). It runs standalone on the replay command buffer without FFX's proxy
+swapchain (`FFX_FRAMEGENERATION_FLAG_NO_SWAPCHAIN_CONTEXT_NOTIFY`), executing `ffxConfigure`,
+`ffxDispatchDescFrameGenerationPrepareV2` (fed with the reversed depth, render-pixel actor motion and world-space camera
+basis from `vk_fsr3_inputs`), and `ffxDispatchDescFrameGeneration`. Where available, it reuses the same HUD-less capture
+and learned HUD layer composite as FSR 3.1 FG (and in Native HDR feeds the 10-bit PQ HUD-less picture from `hudless_pq`
+before compositing the 10-bit PQ HUD via `fg_hud_fsr4_pq.comp`, falling back to FSR 3.1 FG's HUD-marked path if PQ
+HUD-less encoding is unavailable). Reset dispatches (including Frame 0 / post-gap seeding) return `0` while keeping
+`s.have_frame = true` so un-interpolated reset frames are never shown and Fixed 2x never warps Built-in optical flow
+across a camera cut. Under Auto frame generation, FSR 4 FG runs only on a steady 2:1 midpoint cadence (`n == 2 && made_n == 1 && t[1] > 0.999f && |made_t[0] - 0.5| <= 0.15` for at least 2 consecutive matching Auto frames); non-2:1, 1x, off-midpoint, and 3x+ Auto frames reset the streak, skip
+`fsr4_fg_run` (no wasted `PrepareV2`), and fall back to FSR 3.1 FG or Built-in FG (with FSR 3.1 FI seamlessly covering
+the single reset frame entering Auto 2:1).
+
 ### Setup failures
 
 Built-in interpolation is optional. Each pipeline and image is published only when complete. A failed pipeline,
@@ -820,7 +836,7 @@ All switches are in [`switches.def`](../../../gpu/vk/switches.def) and [switches
 | `RX_VK_FSR4_HDR=0`, `RX_VK_XESS_HDR=0` | FSR 4 and XeSS on their LDR contexts with native HDR |
 | `RX_VK_REFLEX_LOG=1` | NVIDIA Reflex's latency timings in the log every 300 frames while Reflex is on |
 | `RX_VK_FRAMEGEN=0`; `LONGSHOT_SET=system/graphics:frame_generation=2,system/graphics:frame_generation_multiplier=<n>` | Frame generation off, or a fixed multiplier for one run |
-| `RX_VK_DLSS_FG`, `RX_VK_FSR_FG` | Force or forbid DLSS-G or FSR 3.1 interpolation |
+| `RX_VK_DLSS_FG`, `RX_VK_FSR4_FG`, `RX_VK_FSR_FG` | Force or forbid DLSS-G, FSR 4 FG or FSR 3.1 interpolation |
 | `RX_VK_DLSSG=0` | Never start Streamline: NGX's DLSS-G makes DLSS FG's frames ([Streamline](#dlss-fg-through-streamline)) |
 | `RX_VK_DLSSG_HOLD=<us>`, `RX_VK_DLSSG_HOLD_GRID=<us>`, `RX_VK_DLSSG_TOGGLE=<us>` | A/B the pacing of Streamline's presents, `0` each part off ([the laws](#the-drivers-two-metering-laws)); the toggle's hold set, in place of the one from the screen's floor. With the hold off, turn the toggle off too: the reader then reads the uneven law most of the time and asks a few times a minute, each a 28 to 31 ms screen gap |
 | `RX_VK_DLSSG_LAYER=0`, `RX_VK_DLSSG_LAYER_CSV=<file>`, `RX_VK_DLSSG_RECT=0` | Without Longshot's layer under Streamline (so no toggle); what the layer sees, in a file; DLSS-G given the whole swapchain image, bars included (as even on the RTX 4090, 0.8 ms more latency) |

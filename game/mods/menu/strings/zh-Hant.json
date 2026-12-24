@@ -1353,5 +1353,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "當顯示卡成為瓶頸時，對畫面局部進行更粗略的著色以提高幀率。畫質保留最多細節，效能保留最少，固定焦點僅粗化外側邊緣。首次開啟需重新啟動，之後切換立即生效。",
   "Restart the game to use this overlay.": "重新啟動遊戲即可使用此覆蓋層。",
   "VRS focal protection": "VRS 焦點保護",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "在啟用可變速率著色時，讓林克、Z鎖定目標與娜薇的關注目標維持完整 1x1 細節。"
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "在啟用可變速率著色時，讓林克、Z鎖定目標與娜薇的關注目標維持完整 1x1 細節。",
+  "Auto (FSR 4 FG)": "自動（FSR 4 FG）",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "AMD FSR 4 影格生成（ML）：依據場景的深度、動態與攝影機生成（最高 2x）。",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "目前環境無法執行 FSR 4 FG，改由 FSR 3.1 FG 生成影格。",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 幀產生固定以 2x 執行。"
 }

@@ -91,6 +91,55 @@ static std::string squash(const std::string& t, const std::regex& re) {
     return std::regex_replace(std::regex_replace(b, std::regex("//[^\n]*"), ""), re, " ");
 }
 
+TEST_CASE("camera basis recovery from projection and view-projection matrices") {
+    auto near3 = [](const float a[3], const float b[3], float eps = 1e-4f) {
+        return std::fabs(a[0] - b[0]) <= eps && std::fabs(a[1] - b[1]) <= eps && std::fabs(a[2] - b[2]) <= eps;
+    };
+    auto dot3 = [](const float x[3], const float y[3]) { return x[0] * y[0] + x[1] * y[1] + x[2] * y[2]; };
+    auto mul4 = [](const float a[16], const float b[16], float out[16]) {
+        for (int r = 0; r < 4; r++)
+            for (int c = 0; c < 4; c++) {
+                float s = 0.0f;
+                for (int k = 0; k < 4; k++) s += a[r * 4 + k] * b[k * 4 + c];
+                out[r * 4 + c] = s;
+            }
+    };
+    // Camera at (10, 5, -3), rotated 90 deg yaw around +Y: right=(0,0,-1), up=(0,1,0), forward=(1,0,0), back=(-1,0,0)
+    const float pos[3] = {10.0f, 5.0f, -3.0f};
+    const float right[3] = {0.0f, 0.0f, -1.0f};
+    const float up[3] = {0.0f, 1.0f, 0.0f};
+    const float fwd[3] = {1.0f, 0.0f, 0.0f};
+    const float back[3] = {-fwd[0], -fwd[1], -fwd[2]};
+    const float view[16] = {
+        right[0], right[1], right[2], -dot3(right, pos),
+        up[0],    up[1],    up[2],    -dot3(up, pos),
+        back[0],  back[1],  back[2],  -dot3(back, pos),
+        0.0f,     0.0f,     0.0f,     1.0f,
+    };
+    const float n = 0.1f, f = 1000.0f;
+    const float p[16] = {
+        1.2f, 0.0f, 0.0f, 0.0f,
+        0.0f, 1.8f, 0.0f, 0.0f,
+        0.0f, 0.0f, -(f + n) / (f - n), -2.0f * f * n / (f - n),
+        0.0f, 0.0f, -1.0f, 0.0f,
+    };
+    float vp[16];
+    mul4(p, view, vp);
+    fm::CameraBasis b;
+    REQUIRE(fm::camera_basis_from_matrices(p, vp, b));
+    CHECK(near3(b.position, pos));
+    CHECK(near3(b.right, right));
+    CHECK(near3(b.up, up));
+    CHECK(near3(b.forward, fwd));
+
+    const float zero[16]{};
+    CHECK_FALSE(fm::camera_basis_from_matrices(zero, vp, b));
+    float nan_p[16];
+    std::memcpy(nan_p, p, sizeof nan_p);
+    nan_p[3] = std::numeric_limits<float>::quiet_NaN();
+    CHECK_FALSE(fm::camera_basis_from_matrices(nan_p, vp, b));
+}
+
 TEST_CASE("fsr3_prep.comp: dlss_prep.comp's push constants, and its header made from it") {
     const std::regex ws("\\s+");
     CHECK(squash(read_repo_file("gpu/vk/shaders/fsr3_prep.comp"), ws) == squash(read_repo_file("gpu/vk/shaders/dlss_prep.comp"), ws));

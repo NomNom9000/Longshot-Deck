@@ -23,6 +23,8 @@ void fg_latency_swapchain_gone();
 /// `dlss_most` > 0, as it runs. Taken where it runs, framegen_now, from the rows of the time: never when the setting is
 /// taken, as dlss_fg_most reads rows other appliers take (settings/framegen.cpp)
 int framegen_capped(int framegen, int dlss_most);
+/// Most generated frames per game frame while DLSS FG or AMD FSR 4 FG caps the multiplier (0: no cap)
+int framegen_most();
 int framegen_now();
 /// (longshot) Each present, on the replay's thread before framegen_record (vk_replay.cpp): Auto's multiplier by NVIDIA DLSS
 /// Frame Generation, framegen_rows.h auto_dlss_multiplier of the display's refresh (display_refresh_mhz; the Visual FPS
@@ -83,7 +85,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
 /// Frame generation by row and the FPS counter name. None: none made (Off, nothing to blend from, none for half a second).
 /// DlssPaused: DLSS FG chosen, and the sets were the game's frames alone, with no Upscaler picture to make frames from (the
 /// game's own menus, movies and loading screens: vk_dlss.cpp dlss_fg_holds)
-enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused };
+enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 FgMaker framegen_maker();
 /// The first frame the last framegen_record made (null when it made none), w x h, GENERAL; with RX_VK_SHOT_MADE=all, each
 /// call the next of its made frames in turn, its place in the set in index

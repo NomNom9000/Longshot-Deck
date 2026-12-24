@@ -30,9 +30,13 @@ struct Frame {
     VkImageView color = VK_NULL_HANDLE;    ///< RGBA16F: the network's input as it samples it, 0..1
     VkImageView depth = VK_NULL_HANDLE;    ///< R32F, reversed (fsr3_math.h Camera::flip_depth)
     VkImageView motion = VK_NULL_HANDLE;   ///< RG16F, render pixels toward the frame before, x right and y down, no jitter
+    VkImage depth_image = VK_NULL_HANDLE;  ///< R32F depth image backing `depth` (for FFX API frame generation)
+    VkImage motion_image = VK_NULL_HANDLE; ///< RG16F motion image backing `motion` (for FFX API frame generation)
     uint32_t width = 0, height = 0;
     float jitter[2]{};                      ///< this frame's, in render pixels as FSR takes it (x right, y down)
     fsr3_math::Camera camera;
+    fsr3_math::CameraBasis basis;           ///< world-space camera basis (for AMD FSR 4 frame generation)
+    bool has_basis = false;                 ///< true when `basis` was derived cleanly from this frame's matrices
     bool reset = false;                     ///< no history: the first frame, a new size, or a gap of more than two frames
     float frame_ms = 16.667f;               ///< since the frame before's
     uint64_t frame = 0;                     ///< texture_frame_no() when prepared

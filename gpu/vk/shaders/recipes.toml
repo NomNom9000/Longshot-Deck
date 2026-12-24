@@ -53,6 +53,7 @@ builtin = [
     { name = "fg_flow_untiled_comp", source = "fg_flow.comp", target = "vulkan1.2", defines = ["FG_FLOW_UNTILED=1"] },
     { name = "fg_hud_comp", source = "fg_hud.comp", target = "vulkan1.3" },
     { name = "fg_hud_pq_comp", source = "fg_hud.comp", target = "vulkan1.3", defines = ["FG_NATIVE_PQ"] },
+    { name = "fg_hud_fsr4_pq_comp", source = "fg_hud_fsr4_pq.comp", target = "vulkan1.2" },
     { name = "fg_hud_composite_comp", source = "fg_hud_composite.comp", target = "vulkan1.3" },
     { name = "fg_hud_composite_rgba8_comp", source = "fg_hud_composite.comp", target = "vulkan1.3", defines = ["FG_HUD_LAYER_RGBA8"] },
     { name = "fg_hud_layer_comp", source = "fg_hud_layer.comp", target = "vulkan1.3" },

@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 28u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 29u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -44,6 +44,8 @@ enum {
     LS_CAP_RAY_TRACING = 1u << 22,
     /* (Variable Rate Shading (VRS): VK_KHR_fragment_shading_rate attachment shading + R8_UINT storage image supported) */
     LS_CAP_VRS = 1u << 23,
+    /* (AMD FSR 4 Frame Generation runs here: gpu/vk/vk_fsr4_fg.h) */
+    LS_CAP_FSR4_FG = 1u << 24,
 };
 
 #define LS_CAPS_SIZES 64     /* output sizes, at most */
@@ -97,8 +99,8 @@ typedef struct LsCapabilities {
     char monitors[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* names as the system gives them: data, never a sentence */
     char gpus[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
     /* what the renderer's rows knew alone, as data the game formats */
-    uint8_t dlss_fg_most;     /* the most frames DLSS Frame Generation makes a frame here (2x on an RTX 40), 0 none */
-    uint8_t framegen_by_fixed;   /* 1: Frame generation by has nothing to choose (RX_VK_DLSS_FG=1 chose DLSS FG) */
+    uint8_t dlss_fg_most;     /* the most frames DLSS FG or FSR 4 FG (1 = 2x) makes a frame here, 0 none */
+    uint8_t framegen_by_fixed;   /* 1: RX_VK_DLSS_FG=1 chose DLSS FG; 2: RX_VK_FSR4_FG=1 chose FSR 4 FG */
     uint16_t n_reshade_files; /* the ReShade user presets' files (reshade/presets), in the User preset file's order */
     uint16_t n_outputs;       /* the audio output devices, in the Output device's order after Default */
     uint16_t n_mics;          /* the microphones, in the Microphone's order after Off and Default */
@@ -176,7 +178,7 @@ typedef struct LsRendererStatus {
     uint32_t auto_load_serial; /* moves on with each measurement: the game takes each once */
     /* (the rows' lines the game words, #2434: the renderer's state, each by its own enum) */
     uint8_t fg_maker;         /* who makes the frames now: vk_framegen.h FgMaker (0 none, 1 built-in, 2 DLSS, 3 FSR 3.1,
-                                 4 DLSS paused) */
+                                 4 DLSS paused, 5 FSR 4) */
     uint8_t fg_unavailable;   /* why DLSS FG cannot run this run: vk_dlss.h FG_SKIP_* (0 it can), bit 7 RX_VK_DLSS_FG=1 chooses */
     uint8_t fg_skip;          /* why DLSS FG does not make the frames now: FG_SKIP_* (dlss_fg_skip) */
     uint8_t fg_most;          /* and its runtime's most made frames (FG_SKIP_TOO_MANY) */

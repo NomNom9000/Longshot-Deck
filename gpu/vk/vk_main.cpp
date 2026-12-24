@@ -45,6 +45,7 @@
 #include "vk_dlssg.h"
 #include "vk_dlssg_layer.h"
 #include "vk_fsr4.h"
+#include "vk_fsr4_fg.h"
 #include "vk_xess.h"
 #include "vk_headset.h"
 #include "vk_reflex.h"
@@ -2957,6 +2958,7 @@ void mkwvk_close_asked(void) {
     dlss_nr_close();   // (DLSS 5: made no more, let go once its frames are done on the GPU, while frames still come, vk_dlss.cpp)
     dlss_fg_close();   // (NVIDIA DLSS Frame Generation through NGX: its feature let go before the process exits, vk_dlss.cpp)
     headset::close();   // (longshot: the headset's session ended, its thread joined)
+    fsr4_fg_close();   // (AMD FSR 4 Frame Generation: its context let go before the process exits, vk_fsr4_fg.cpp)
     if (dlssg_shutdown()) return;   // (Streamline: its own shutdown, which keeps the present and queue locks to the end)
     // (longshot) let go of the window's swapchain and everything it pins while the process is still here. The compositor
     // (gamescope on the Deck, any Wayland/X server) reprograms the display right as the window goes away, and on the Deck an

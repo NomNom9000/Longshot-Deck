@@ -1357,5 +1357,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "Упрощает шейдинг части кадра, чтобы повысить частоту кадров при упоре в видеокарту. Качество сохраняет больше всего деталей, Производительность — меньше всего, а Фиксированный фокус упрощает только внешние края. Включение требует перезапуска; затем изменения применяются сразу.",
   "Restart the game to use this overlay.": "Перезапустите игру, чтобы использовать этот оверлей.",
   "VRS focal protection": "Фокусная защита VRS",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Сохраняет полную детализацию 1x1 для Линка, цели Z и цели Нави при активной переменной частоте шейдинга."
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "Сохраняет полную детализацию 1x1 для Линка, цели Z и цели Нави при активной переменной частоте шейдинга.",
+  "Auto (FSR 4 FG)": "Авто (FSR 4 FG)",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "Генерация кадров AMD FSR 4 (ML) по глубине, движению и камере сцены (до 2x).",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "FSR 4 FG не может работать на этой системе: вместо него кадры создаёт FSR 3.1 FG.",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generation работает в режиме 2x."
 }

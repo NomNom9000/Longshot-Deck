@@ -56,7 +56,7 @@ why = "Auto frame generation steps by framegen_auto.h's guard (RX_VK_FG_AUTO_GUA
 [[rule]]
 file = "gpu/vk/vk_framegen.cpp"
 has = [
-  "const bool fsr_wanted = on && fsr3fi::frames_wanted();",
+  "const bool fsr_wanted = on && fsr3fi::frames_wanted() && !fsr4_used;",
   "if (!fsr_wanted) fsr3fi::off();",
 ]
 why = "framegen_idle forgets a refused allocation's wait on each present without FSR 3.1: off and on tries again at once"

@@ -209,7 +209,7 @@ parts = [{block = "bool scene_format("}, {block = "bool colour_pair("}, {block =
 
 [[rs_independent.mutant]]
 name = "frame generation's camera taken from an RGBA16F scene with Native HDR off"
-replace = [["scene_rgba16f() && fsr3fi::frames_wanted() != 0", "fsr3fi::frames_wanted() != 0"]]
+replace = [["scene_rgba16f() &&", ""]]
 
 [rs_fi_colour]
 source = "gpu/vk/vk_fsr3fi.cpp"

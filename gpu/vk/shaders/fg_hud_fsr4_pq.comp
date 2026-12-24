@@ -1,0 +1,15 @@
+#version 450
+// Frame generation (vk_framegen.cpp): this frame's 10-bit PQ HUD over an AMD FSR 4 FG generated frame in Native HDR.
+// Where hud_source marked a pixel as HUD (mask alpha < 0.5, i.e. before != after), copies the exact 10-bit PQ pixel from
+// the presented frame (fg.frames[cur]); leaves all non-HUD pixels untouched so FSR 4 FG's 10-bit output is preserved.
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0, rgb10_a2) uniform writeonly image2D made;
+layout(binding = 1) uniform sampler2D shown;
+layout(binding = 2) uniform sampler2D mask;
+layout(push_constant) uniform P { ivec2 size; } pc;
+void main() {
+    const ivec2 g = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(g, pc.size))) return;
+    if (texelFetch(mask, g, 0).a >= 0.5) return;
+    imageStore(made, g, vec4(texelFetch(shown, g, 0).rgb, 1.0));
+}

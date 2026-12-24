@@ -108,7 +108,11 @@ namespace fsr3fi {
     static bool wanted_flag = false;
     static uint32_t frames_wanted() { return wanted_flag ? 1u : 0u; }
 }
-static bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && fsr3fi::frames_wanted() != 0; }
+static bool g_fsr4_wanted = false;
+static bool fsr4_fg_wanted() { return g_fsr4_wanted; }
+static bool dlss_fg_forced() { return false; }
+static bool fsr4_fg_forced() { return false; }
+static bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && (fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted()); }
 static bool sharpen_depth_wanted() { return false; }
 static bool world_layer_any() { return false; }
 static bool world_depth_wanted() { return false; }
@@ -187,10 +191,10 @@ struct Frame {
     uint64_t frame = 0;
 };
 static bool scene_match = true;
-static bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0; }
+static bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted(); }
 static bool scene_format(VkFormat f) {
     if (f == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
-    return f == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() && fsr3fi::frames_wanted() != 0;
+    return f == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() && (fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted());
 }
 static bool colour_pair(VkFormat i, VkFormat o) { return i == o && scene_format(i); }
 static bool is_scene(const Texture* in) { return in && scene_match; }
@@ -198,6 +202,10 @@ static bool prepare(VkCommandBuffer, Texture* in, VkImageView in_view, Frame& ou
     if (!in || !in_view) return false;
     out.color = in_view; out.depth = in_view; out.motion = in_view;
     out.width = in->width; out.height = in->height; out.frame = g_frame_no;
+    return true;
+}
+static bool take(Frame& out) {
+    out.width = 1280; out.height = 720; out.frame = g_frame_no;
     return true;
 }
 static uint32_t jitter_size(int) { return 8; }
@@ -343,7 +351,7 @@ static bool ensure_size(VkCommandBuffer, uint32_t w, uint32_t h, VkFormat format
 static void display_main() { std::abort(); }
 static uint64_t reflex_frame() { return 0; }
 static uint64_t antilag_frame() { return 0; }
-enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused };
+enum class FgMaker { None, BuiltIn, Dlss, Fsr3, DlssPaused, Fsr4 };
 static FgMaker g_last_maker = FgMaker::None;
 static void note_maker(FgMaker m) { g_last_maker = m; }
 static bool hud_source(VkCommandBuffer, VkImageView, VkFormat, uint32_t, uint32_t, int, int, uint32_t, uint32_t, bool) {
@@ -362,11 +370,19 @@ static int dlss_fg_frames(VkCommandBuffer, VkImage, VkImageView, VkFormat, uint3
     fg_skip.store(FG_SKIP_NONE, std::memory_order_relaxed);
     return count;
 }
+static int g_fsr4_calls = 0;
+static bool fsr4_fg_run(VkCommandBuffer, const fsr3_inputs::Frame&, int, Img&, uint32_t, uint32_t, VkFormat, int ask,
+                        bool blend, bool, uint64_t, bool* took = nullptr) {
+    ++g_fsr4_calls;
+    const bool ok = ask == 1 && blend;
+    if (took) *took = ok;
+    return ok;
+}
 static int g_fsr3fi_calls = 0;
 static int g_fsr3fi_prime_calls = 0;
 static int g_fsr3fi_interp_calls = 0;
 static int fsr3fi_frames(VkCommandBuffer, OutSet&, int, uint32_t, uint32_t, uint64_t, bool, const float*, const int*,
-                         int count) {
+                         int count, const fsr3_inputs::Frame* = nullptr) {
     ++g_fsr3fi_calls;
     if (count == 0) ++g_fsr3fi_prime_calls;
     else ++g_fsr3fi_interp_calls;
@@ -398,9 +414,10 @@ static void reset_all(int upscaler, bool fsr3_chain, int fg_mode, int maker_kind
     g_fsr3_on_chain = fsr3_chain;
     g_fg_on = fg_mode >= 1;
     g_scene_rgba16f = rgba16f;
-    // maker_kind: 0 = DLSS FG, 1 = FSR 3.1 FI, 2 = Built-in FG
+    // maker_kind: 0 = DLSS FG, 1 = FSR 3.1 FI, 2 = Built-in FG, 3 = FSR 4 FG
     g_fg_asked_dlss = (maker_kind == 0);
     fsr3fi::wanted_flag = (maker_kind == 1);
+    g_fsr4_wanted = (maker_kind == 3);
     fg_skip.store(FG_SKIP_NONE, std::memory_order_relaxed);
     g_dlss_fg_inputs_ready = 0;
     g_ts.cam = {};
@@ -410,6 +427,7 @@ static void reset_all(int upscaler, bool fsr3_chain, int fg_mode, int maker_kind
     g_ts.asked_frame.store(0, std::memory_order_relaxed);
     g_draw_engine_calls = g_stretch_calls = 0;
     fsr3::upscale_calls = g_taau_calls = 0;
+    g_fsr4_calls = 0;
     g_fsr3fi_calls = g_fsr3fi_prime_calls = g_fsr3fi_interp_calls = 0;
     g_flow_dispatches = g_synth_dispatches = 0;
     g_auto_slots_calls = 0;
@@ -473,10 +491,10 @@ static void run_2d_matrix() {
         {"FSR 4", ur::FSR4, true},
         {"DLSS", ur::DLSS, true},
     };
-    const char* makers[] = {"DLSS FG", "FSR 3.1 FI", "Built-in FG"};
+    const char* makers[] = {"DLSS FG", "FSR 3.1 FI", "Built-in FG", "FSR 4 FG"};
     const int modes[] = {1, 2}; // Auto, 2x
     char buf[160];
-    for (int mk = 0; mk < 3; ++mk) {
+    for (int mk = 0; mk < 4; ++mk) {
         for (const auto& up : upscalers) {
             for (int fg_mode : modes) {
                 std::snprintf(buf, sizeof buf, "2D|%s|%s|%s", makers[mk], up.name, fg_mode == 1 ? "Auto" : "2x");
@@ -488,7 +506,7 @@ static void run_2d_matrix() {
                 const bool ok = record_one_present();
                 EXPECT(ok);
                 EXPECT(fg.recorded->made == 0);
-                EXPECT(g_fsr3fi_calls == 0);
+                EXPECT(g_fsr3fi_calls == 0 && g_fsr4_calls == 0);
                 EXPECT(g_flow_dispatches == 0 && g_synth_dispatches == 0);
                 if (fg_mode == 1) {
                     EXPECT(fg.recorded->shown == 1 && fg.recorded->game[0]);
@@ -523,10 +541,10 @@ static void run_3d_gameplay_matrix() {
         {"DLSS (known)", ur::DLSS, true, false, false, true, false},
         {"DLSS (fixed-share)", ur::DLSS, true, false, false, false, false},
     };
-    const char* makers[] = {"DLSS FG", "FSR 3.1 FI", "Built-in FG"};
+    const char* makers[] = {"DLSS FG", "FSR 3.1 FI", "Built-in FG", "FSR 4 FG"};
     const int modes[] = {1, 2}; // Auto, 2x
     char buf[192];
-    for (int mk = 0; mk < 3; ++mk) {
+    for (int mk = 0; mk < 4; ++mk) {
         for (const auto& rt : routes) {
             for (int fg_mode : modes) {
                 std::snprintf(buf, sizeof buf, "3D|%s|%s|%s", makers[mk], rt.name, fg_mode == 1 ? "Auto" : "2x");
@@ -554,14 +572,18 @@ static void run_3d_gameplay_matrix() {
                 else if (rt.row == ur::OFF) EXPECT(g_stretch_calls > 0);
                 else if (rt.taau) EXPECT(g_taau_calls > 0);
                 else if (temporal_wanted()) EXPECT(g_draw_engine_calls > 0);
+                // (Auto FSR 4 FG requires 2 consecutive 2:1 midpoint frames before entering)
+                if (mk == 3 && fg_mode == 1) EXPECT(record_one_present() && fg.recorded->made >= 1);
                 const bool ok = record_one_present();
                 EXPECT(ok);
                 EXPECT(fg.recorded->made >= 1);
                 if (fg_mode == 1) {
-                    if (mk == 1) EXPECT(g_last_maker == FgMaker::Fsr3 && g_fsr3fi_calls == 1);
+                    if (mk == 3) EXPECT(g_last_maker == FgMaker::Fsr4 && g_fsr4_calls == 1);
+                    else if (mk == 1) EXPECT(g_last_maker == FgMaker::Fsr3 && g_fsr3fi_calls == 1);
                     else EXPECT(g_last_maker == FgMaker::BuiltIn && g_flow_dispatches > 0 && g_synth_dispatches > 0);
                 } else {
                     if (mk == 0 && temporal_wanted()) EXPECT(g_last_maker == FgMaker::Dlss);
+                    else if (mk == 3) EXPECT(g_last_maker == FgMaker::Fsr4 && g_fsr4_calls == 1);
                     else if (mk == 1) EXPECT(g_last_maker == FgMaker::Fsr3 && g_fsr3fi_calls == 1);
                     else EXPECT(g_last_maker == FgMaker::BuiltIn && g_flow_dispatches > 0 && g_synth_dispatches > 0);
                 }

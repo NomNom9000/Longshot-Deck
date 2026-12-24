@@ -78,8 +78,11 @@ struct Frame {
 bool take(Frame& f) { f = Frame{}, f.frame = frame_no; return true; }
 uint64_t motions_taken() { return 0; }
 }  // namespace fsr3_inputs
+bool fsr4_wanted = false;
+bool fsr4_fg_wanted() { return fsr4_wanted; }
 namespace fsr3fi {
-uint32_t frames_wanted() { return 1u; }
+bool wanted = true;
+uint32_t frames_wanted() { return wanted ? 1u : 0u; }
 struct Inputs {
   VkImageView color = VK_NULL_HANDLE;
   VkImage color_image = VK_NULL_HANDLE;
@@ -99,7 +102,7 @@ struct Inputs {
 uint32_t generate(VkCommandBuffer, const Inputs&, const float*, uint32_t count) { return count; }
 VkImage made_image(uint32_t) { return (VkImage)(uintptr_t)0x77; }
 }  // namespace fsr3fi
-bool framegen_hud_wanted() { return fsr3fi::frames_wanted(); }
+bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || fsr4_fg_wanted(); }
 bool dlss_fg_takes_hud() { return false; }
 bool dlssg_takes_hud() { return false; }
 VkSampler hud_nearest() { return fg.nearest; }
@@ -140,6 +143,12 @@ TEST_CASE("the HUD layer is RGBA8 in SDR, RGBA16F in HDR; a failed pipeline pair
   fail_pipe_code = FG_HUD_COMPOSITE_RGBA8_COMP_SPV[0];
   CHECK_FALSE(hud_layer(cmd, 0, 0, 2880, 1800, false));
   CHECK((hud.layer_failed && !hud.fit_pipe_rgba8.pipe && !hud.over_pipe_rgba8.pipe && dropped_pipes == 1));
+  // (FSR 4 FG alone, with FSR 3.1 off: hud_source still builds the HUD layer for FSR 4 FG)
+  hud.layer_failed = false, fail_pipe_code = 0, fsr3fi::wanted = false, fsr4_wanted = true, opts.hdr = 0, dev.hdr = false;
+  framegen_hud_before(cmd, &picture, 0);
+  REQUIRE(hud_source(cmd, fg.frames[0].view, fg.color_format, 2880, 1800, 0, 0, 2880, 1800, false));
+  CHECK(hud.layered);
+  fsr4_wanted = false, fsr3fi::wanted = true;
 }
 namespace glsl {   // (vec3/vec4 enough for pack_layer and unpack_layer)
 struct vec3 {

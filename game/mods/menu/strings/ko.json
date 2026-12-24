@@ -1356,5 +1356,9 @@
   "Shades parts of the picture more coarsely to raise the frame rate when the graphics card is the limit. Quality keeps the most detail, Performance the least, and Fixed focal coarsens only the outer borders. Turning it on takes a restart; after that, changes apply at once.": "그래픽 카드가 병목일 때 화면 일부의 셰이딩을 단순화해 프레임률을 높입니다. 품질은 디테일을 가장 많이 유지하고, 성능은 가장 적게 유지하며, 고정 초점은 바깥쪽 테두리만 단순화합니다. 켤 때는 재시작이 필요하며, 그 이후에는 즉시 적용됩니다.",
   "Restart the game to use this overlay.": "이 오버레이를 사용하려면 게임을 다시 시작하세요.",
   "VRS focal protection": "VRS 초점 보호",
-  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "가변 비율 셰이딩이 켜져 있을 때 링크, Z-타깃, 나비의 주시 대상을 1x1 전체 디테일로 유지합니다."
+  "Keeps Link, your Z-target, and Navi's attention target at full 1x1 detail while Variable Rate Shading is active.": "가변 비율 셰이딩이 켜져 있을 때 링크, Z-타깃, 나비의 주시 대상을 1x1 전체 디테일로 유지합니다.",
+  "Auto (FSR 4 FG)": "자동 (FSR 4 FG)",
+  "AMD FSR 4 frame generation (ML), made from the scene's depth, motion and camera (up to 2x).": "AMD FSR 4 프레임 생성(ML)으로, 장면의 깊이, 움직임, 카메라로 만듭니다(최대 2x).",
+  "FSR 4 FG cannot run on this setup: FSR 3.1 FG makes the frames instead.": "이 환경에서는 FSR 4 FG를 실행할 수 없습니다. 대신 FSR 3.1 FG가 프레임을 생성합니다.",
+  "FSR 4 Frame Generation runs at 2x.": "FSR 4 Frame Generation이 2x로 동작합니다."
 }
