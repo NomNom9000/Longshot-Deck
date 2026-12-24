@@ -1,10 +1,14 @@
-//! Model and vegetation hooks adapted from siantm (#3082) and Jiro113 (#1784).
+//! Model and vegetation hooks adapted from siantm (#3082) and Jiro113 (#1784). Steady model detail: [`steady`].
+mod steady;
+
 use api::error::ApiError;
 use api::mods::{Mod, ModCx, ModError};
+use api::services::LogLevel;
 use api::services::native::SiteHandler;
 use api::settings::{SettingValue, view_distance as view};
+use game_core::camera::lens;
 use game_core::mem;
-use game_sites::{SiteCx, SiteId};
+use game_sites::{SharedSiteFn, SiteCx, SiteId};
 use guest::GuestCtx;
 use std::sync::{
     Arc,
@@ -125,10 +129,22 @@ pub struct Detail {
     effects: [Arc<AtomicU32>; 2],
     factors: [Arc<AtomicU32>; 3],
     dof_off: Option<SiteHandler>,
+    /// Steady model detail's handlers, on the sites only while the setting is on, and when its line was last said (ns).
+    steady: Vec<SiteHandler>,
+    steady_told: i64,
 }
+
+/// Steady model detail's setting.
+const STEADY: &str = "steady_detail";
+/// How often steady model detail's line is said while it is on.
+const STEADY_EVERY_NS: i64 = 30_000_000_000;
 impl Detail {
     fn refresh(&mut self, cx: &mut ModCx<'_>) {
         self.revision = view::revision();
+        let steady = matches!(cx.settings().get(STEADY), Ok(SettingValue::Bool(true)));
+        if steady != !self.steady.is_empty() {
+            self.set_steady(cx, steady);
+        }
         for ((key, _), factor) in EFFECTS.into_iter().zip(&self.effects) {
             let value = match cx.settings().get(key) {
                 Ok(SettingValue::Int(c)) => scale(c),
@@ -158,6 +174,79 @@ impl Detail {
         }
         Ok(())
     }
+}
+impl Detail {
+    /// Steady model detail on or off: its handlers put on the sites or taken off, so with it off nothing of it
+    /// runs at the sites, and the core keeps camera zero's lens only while it is on.
+    fn set_steady(&mut self, cx: &mut ModCx<'_>, on: bool) {
+        for handler in self.steady.drain(..) {
+            cx.api.site_handler_remove(handler);
+        }
+        lens::keep_own(on);
+        if !on {
+            steady::retire();
+            return;
+        }
+        let round = steady::forget();
+        // (the counts start with the line: none left from before the setting went off)
+        steady::take();
+        let mut sites: Vec<(&'static str, SharedSiteFn)> = vec![
+            ("lod.snapshotBuilt", Arc::new(move |scx: &mut SiteCx<'_, '_>| steady::on_built(scx, round))),
+            ("lod.modelSize", Arc::new(move |scx: &mut SiteCx<'_, '_>| steady::on_routine(scx, round))),
+        ];
+        for (name, item, offset, snapshot, place) in steady::INLINE {
+            sites.push((
+                name,
+                Arc::new(move |scx: &mut SiteCx<'_, '_>| steady::on_inline(scx, item, offset, snapshot, place, round)),
+            ));
+        }
+        for (name, item, offset, value, read) in steady::READS {
+            sites.push((
+                name,
+                Arc::new(move |scx: &mut SiteCx<'_, '_>| steady::on_read(scx, item, offset, value, read, round)),
+            ));
+        }
+        let added = all_or_none(
+            cx,
+            sites,
+            |cx: &mut ModCx<'_>, name, handler| cx.api.site_handler(name, 0, handler),
+            |cx: &mut ModCx<'_>, handler| cx.api.site_handler_remove(handler),
+        );
+        match added {
+            Ok(handlers) => {
+                self.steady = handlers;
+                self.steady_told = host_sys::time::now_ns();
+            }
+            Err((name, e)) => {
+                lens::keep_own(false);
+                steady::retire();
+                cx.api.log(LogLevel::Warn, &format!("steady model detail: {name}: {e}; the setting does nothing"));
+            }
+        }
+    }
+}
+
+/// Each of `items` put on with `add`, all or none: at the first that fails, the ones already on are taken off with
+/// `remove`, in the order they were put on, and the name that failed comes back with its error.
+fn all_or_none<C, T, H, E>(
+    cx: &mut C,
+    items: Vec<(&'static str, T)>,
+    add: impl Fn(&mut C, &'static str, T) -> Result<H, E>,
+    remove: impl Fn(&mut C, H),
+) -> Result<Vec<H>, (&'static str, E)> {
+    let mut on = Vec::with_capacity(items.len());
+    for (name, item) in items {
+        match add(cx, name, item) {
+            Ok(handler) => on.push(handler),
+            Err(e) => {
+                for handler in on {
+                    remove(cx, handler);
+                }
+                return Err((name, e));
+            }
+        }
+    }
+    Ok(on)
 }
 impl Mod for Detail {
     fn start(&mut self, cx: &mut ModCx<'_>) -> Result<(), ModError> {
@@ -195,6 +284,23 @@ impl Mod for Detail {
         if self.revision != view::revision() {
             self.refresh(cx);
         }
+        if self.steady.is_empty() {
+            return;
+        }
+        let now = host_sys::time::now_ns();
+        if now - self.steady_told >= STEADY_EVERY_NS {
+            self.steady_told = now;
+            let [steady, behind, other, unlike, unread, full, picked, missed] = steady::take();
+            cx.api.log(
+                LogLevel::Info,
+                &format!(
+                    "steady model detail: {steady} models by distance, {behind} more with their middle on or \
+                     behind the view's plane, {picked} level picks given them; {other} of other views left; \
+                     {unlike} not read as their place, {unread} with a value missing or unusable, {missed} picks \
+                     given the game's value, {full} views with no slot"
+                ),
+            );
+        }
     }
     fn setting_changed(&mut self, cx: &mut ModCx<'_>, key: &str) {
         if key == DOF_KEY {
@@ -205,11 +311,45 @@ impl Mod for Detail {
     }
     fn stop(&mut self, _cx: &mut ModCx<'_>) {
         self.dof_off = None;
+        self.steady.clear();
+        lens::keep_own(false);
+        steady::retire();
     }
 }
 api::native_mod!(Detail::default(), keys: [
-    "lod_distance", "foliage_distance", "ground_detail_distance", "view_distance_preset", "bloom_resolution", "depth_of_field", "fog_resolution_limit"
+    "lod_distance", "foliage_distance", "ground_detail_distance", "view_distance_preset", "bloom_resolution", "depth_of_field", "fog_resolution_limit",
+    "steady_detail"
 ]);
+#[test]
+fn a_registration_that_fails_takes_off_every_handler_put_on_before_it() {
+    // (handlers put on and taken off, in a log; the third of five fails)
+    let names = ["a", "b", "c", "d", "e"];
+    let mut log: Vec<String> = Vec::new();
+    let added = all_or_none(
+        &mut log,
+        names.iter().map(|&n| (n, ())).collect(),
+        |log: &mut Vec<String>, name, ()| {
+            if name == "c" {
+                return Err("refused");
+            }
+            log.push(format!("on {name}"));
+            Ok(name)
+        },
+        |log: &mut Vec<String>, name| log.push(format!("off {name}")),
+    );
+    assert_eq!(added, Err(("c", "refused")), "the name that failed, with its error");
+    assert_eq!(log, ["on a", "on b", "off a", "off b"], "nothing of it left on a site");
+    let mut log: Vec<String> = Vec::new();
+    let added = all_or_none(
+        &mut log,
+        names.iter().map(|&n| (n, ())).collect(),
+        |_: &mut Vec<String>, name, ()| Ok::<_, ()>(name),
+        |log: &mut Vec<String>, name| log.push(format!("off {name}")),
+    );
+    assert_eq!(added, Ok(names.to_vec()), "all put on, none taken off");
+    assert!(log.is_empty());
+}
+
 #[test]
 fn ground_keeps_fade_shape() {
     assert_eq!(ground(35., 125., 4.), Some((140., 2000.)));

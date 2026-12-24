@@ -1150,6 +1150,8 @@
   "View Distance & Vegetation": "视距与植被",
   "View distance preset": "视距预设",
   "Object detail distance": "物体细节距离",
+  "Steady model detail": "稳定的模型细节",
+  "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice.": "按模型与摄像机的距离和游戏自身的视野选择每个模型的细节，转动摄像机或放宽视野都不会改变它。关闭时保持游戏的选择。",
   "Tree and bush distance": "树木与灌木距离",
   "Ground detail distance": "地面细节距离",
   "Decorative grass distance": "装饰草距离",

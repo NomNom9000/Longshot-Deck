@@ -1153,6 +1153,8 @@
   "View Distance & Vegetation": "가시거리 및 식생",
   "View distance preset": "가시거리 프리셋",
   "Object detail distance": "물체 세부 묘사 거리",
+  "Steady model detail": "모델 세부 묘사 고정",
+  "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice.": "각 모델의 세부 묘사를 카메라와의 거리와 게임 본래의 시야각으로 정하므로, 카메라를 돌리거나 시야를 넓혀도 바뀌지 않습니다. 끄면 게임의 선택을 유지합니다.",
   "Tree and bush distance": "나무와 덤불 거리",
   "Ground detail distance": "지면 장식 거리",
   "Decorative grass distance": "장식용 풀 거리",

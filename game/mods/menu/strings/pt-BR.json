@@ -1140,6 +1140,8 @@
   "View Distance & Vegetation": "Distância de visão e vegetação",
   "View distance preset": "Perfil de distância",
   "Object detail distance": "Distância de detalhes dos objetos",
+  "Steady model detail": "Detalhe de modelos estável",
+  "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice.": "Escolhe o detalhe de cada modelo pela distância até a câmera e pelo campo de visão próprio do jogo, então girar a câmera ou ampliar a visão não o muda. Desligado mantém a escolha do jogo.",
   "Tree and bush distance": "Distância de árvores e arbustos",
   "Ground detail distance": "Distância de detalhes do solo",
   "Decorative grass distance": "Distância da grama decorativa",

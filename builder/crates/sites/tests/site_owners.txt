@@ -16,8 +16,10 @@
 # player.lockOnPick (Link's preferred lock-on target) after actors.lights, 2026-12-15; map.placeShown (a place an
 # override shows always) after map.minimapTicks, 2026-12-18; foliage.grassReach (Grass distance where the foliage view
 # makes the short blades' reach) after foliage.groundDetail, 2026-12-19; particles.name and particles.id (the mods'
-# hidden and replaced particle effects, #4221) after player.lockOnPick, 2026-12-20; particles.list, listStart,
-# listFull, links and ended (the mods' effect limit, #4221) after them, 2026-12-21.
+# hidden and replaced particle effects, #4221) after player.lockOnPick, 2026-12-20; particles.list, listStart, listFull,
+# links and ended (the mods' effect limit, #4221) after them, 2026-12-21; steady model detail's lod.snapshotBuilt,
+# lod.modelSize, lod.modelSizeInline1-5 and its level picks' loads (lod.pickRoutine* and lod.pickInline1-5*) after
+# lod.modelCoefRead8, 2026-12-23.
 
 text.letterStep	system/text
 opening.request	core
@@ -239,6 +241,37 @@ lod.modelCoefRead5	system/detail
 lod.modelCoefRead6	system/detail
 lod.modelCoefRead7	system/detail
 lod.modelCoefRead8	system/detail
+lod.snapshotBuilt	system/detail
+lod.modelSize	system/detail
+lod.modelSizeInline1	system/detail
+lod.modelSizeInline2	system/detail
+lod.modelSizeInline3	system/detail
+lod.modelSizeInline4	system/detail
+lod.modelSizeInline5	system/detail
+lod.pickRoutineSizeLoop	system/detail
+lod.pickRoutineSizeTable	system/detail
+lod.pickRoutineDepthFade	system/detail
+lod.pickRoutineDepthTable	system/detail
+lod.pickInline4SizeLoop	system/detail
+lod.pickInline4SizeTable	system/detail
+lod.pickInline4DepthFade	system/detail
+lod.pickInline4DepthTable	system/detail
+lod.pickInline1SizeLoop	system/detail
+lod.pickInline1SizeTable	system/detail
+lod.pickInline1DepthFade	system/detail
+lod.pickInline1DepthTable	system/detail
+lod.pickInline5SizeLoop	system/detail
+lod.pickInline5SizeTable	system/detail
+lod.pickInline5DepthFade	system/detail
+lod.pickInline5DepthTable	system/detail
+lod.pickInline2SizeLoop	system/detail
+lod.pickInline2SizeTable	system/detail
+lod.pickInline2DepthFade	system/detail
+lod.pickInline2DepthTable	system/detail
+lod.pickInline3SizeLoop	system/detail
+lod.pickInline3SizeTable	system/detail
+lod.pickInline3DepthFade	system/detail
+lod.pickInline3DepthTable	system/detail
 foliage.lodDistances	system/detail
 foliage.undergrowthDistances	system/detail
 foliage.groundDetail	system/detail

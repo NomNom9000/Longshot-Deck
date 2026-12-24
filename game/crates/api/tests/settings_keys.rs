@@ -157,6 +157,7 @@ const FROZEN: &[(&str, &str)] = &[
     ("lod_distance", "game:DETAIL"),
     ("foliage_distance", "game:DETAIL"),
     ("ground_detail_distance", "game:DETAIL"),
+    ("steady_detail", "game:DETAIL"), // (new with Steady model detail, 2026-12-15)
     ("shadow_distance", "game:SHADOWS"),
     ("grass_distance", "&opts.grass_distance"),
     ("ground_mist_off", "game:FLUID_EFFECTS"),

@@ -8,7 +8,7 @@ license = "GPL-3.0-or-later"
 api = "0.1"
 permissions = ["hooks.unsafe"]
 system = { enabled = "always" }
-sites = ["lod.modelCoefRead1", "lod.modelCoefRead2", "lod.modelCoefRead3", "lod.modelCoefRead4", "lod.modelCoefRead5", "lod.modelCoefRead6", "lod.modelCoefRead7", "lod.modelCoefRead8", "foliage.lodDistances", "foliage.undergrowthDistances", "foliage.groundDetail", "bloom.resolutionScale", "volumeFog.resScale", "dof.enable"]
+sites = ["lod.modelCoefRead1", "lod.modelCoefRead2", "lod.modelCoefRead3", "lod.modelCoefRead4", "lod.modelCoefRead5", "lod.modelCoefRead6", "lod.modelCoefRead7", "lod.modelCoefRead8", "lod.snapshotBuilt", "lod.modelSize", "lod.modelSizeInline1", "lod.modelSizeInline2", "lod.modelSizeInline3", "lod.modelSizeInline4", "lod.modelSizeInline5", "lod.pickRoutineSizeLoop", "lod.pickRoutineSizeTable", "lod.pickRoutineDepthFade", "lod.pickRoutineDepthTable", "lod.pickInline4SizeLoop", "lod.pickInline4SizeTable", "lod.pickInline4DepthFade", "lod.pickInline4DepthTable", "lod.pickInline1SizeLoop", "lod.pickInline1SizeTable", "lod.pickInline1DepthFade", "lod.pickInline1DepthTable", "lod.pickInline5SizeLoop", "lod.pickInline5SizeTable", "lod.pickInline5DepthFade", "lod.pickInline5DepthTable", "lod.pickInline2SizeLoop", "lod.pickInline2SizeTable", "lod.pickInline2DepthFade", "lod.pickInline2DepthTable", "lod.pickInline3SizeLoop", "lod.pickInline3SizeTable", "lod.pickInline3DepthFade", "lod.pickInline3DepthTable", "foliage.lodDistances", "foliage.undergrowthDistances", "foliage.groundDetail", "bloom.resolutionScale", "volumeFog.resScale", "dof.enable"]
 
 [[settings]]
 id = "view_distance_preset"
@@ -47,6 +47,16 @@ help = "How far scenery and terrain keep their more detailed models."
 store = "options"
 presetExempt = true
 place = { tab = "sim_turf_settings", section = "world", order = 1 }
+
+[[settings]]
+id = "steady_detail"
+type = "toggle"
+label = "Steady model detail"
+help = "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice."
+default = false
+store = "options"
+presetExempt = true
+place = { tab = "sim_turf_settings", section = "world", after = "lod_distance" }
 
 [[settings]]
 id = "foliage_distance"

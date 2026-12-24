@@ -30,6 +30,11 @@ journal, composed on the main thread into one f32 the callback reads with a rela
 Event cameras, other views and a broken link keep the game's angle, and s0 is written only when it changes. The Field of
 view setting is a TypeScript mod over that call (`game/mods/fov`).
 
+While a feature asks for it (`lens::keep_own`: Steady model detail in `game/mods/detail`), the callback first keeps camera
+zero's projection (x20) and the angle the game gave it, before anything changes it (`lens::own_lens`); the snapshots the
+game builds from that projection are then known by its address, not by their angle. A projection kept that the site sees
+on another camera is let go.
+
 Last, the callback opens the angle of every 16:9 camera (the camera's own ratio, +0x140), events' too, on a picture
 narrower than 16:9: a picture of another shape adds to the 16:9 frame and never crops it (Metal Goose Solid's rule). The
 game holds the vertical angle, so a wider picture adds at the sides with its ratio alone (`wide.*`), and a narrower one

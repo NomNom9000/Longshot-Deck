@@ -1154,6 +1154,8 @@
   "View Distance & Vegetation": "Дальность обзора и растительность",
   "View distance preset": "Профиль дальности",
   "Object detail distance": "Дальность детализации объектов",
+  "Steady model detail": "Стабильная детализация моделей",
+  "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice.": "Выбирает детализацию каждой модели по её расстоянию до камеры и собственному углу обзора игры, поэтому поворот камеры или более широкий обзор её не меняют. Выкл.: выбор игры.",
   "Tree and bush distance": "Дальность деревьев и кустов",
   "Ground detail distance": "Дальность деталей на земле",
   "Decorative grass distance": "Дальность декоративной травы",

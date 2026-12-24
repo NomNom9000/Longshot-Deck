@@ -576,7 +576,7 @@ const PLACED: Record<string, readonly string[]> = {
     "stop_playback", "last_recording", "= no_recordings",
   ],
   sim_turf_settings: [
-    "# world", "view_distance_preset", "lod_distance", "# vegetation", "foliage_distance", "ground_detail_distance", "grass_distance",
+    "# world", "view_distance_preset", "lod_distance", "steady_detail", "# vegetation", "foliage_distance", "ground_detail_distance", "grass_distance",
     "# simulated", "sim_turf_actor_renderer", "sim_turf_actor_preset", "sim_turf_actor_blades", "sim_turf_actor_reach",
     "sim_turf_actor_fade_start", "# sun", "shadow_distance", "view_reset_auto", "view_reset_original",
   ],

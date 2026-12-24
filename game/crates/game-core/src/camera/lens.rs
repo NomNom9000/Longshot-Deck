@@ -19,7 +19,8 @@
 //! angle all say what the 16:9 frame shows, and mean the same on every screen. It is done before the game makes its
 //! projection, so what it culls by is opened with what it draws. A camera of another ratio (a portrait) is left alone.
 
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use guest::GuestCtx;
 
@@ -31,6 +32,42 @@ static SCALE: AtomicU32 = AtomicU32::new(0x3f80_0000);
 
 /// The picture's width over its height, an f32's bits (0: the game's own 16:9).
 static PICTURE: AtomicU32 = AtomicU32::new(0);
+
+/// The game's own lens, kept for the features that ask for it ([`keep_own`]).
+struct Own {
+    /// The activation: moved on each time the keeping is turned on or off.
+    activation: u64,
+    /// Camera zero's projection (x20 at the site) as its last update built it, and the vertical angle the game gave it
+    /// then, before a factor, an override or a taller picture changed it. The snapshots the game culls and picks model
+    /// detail with are built from that projection (`system/detail`'s steady model detail knows them by this address, not
+    /// by an angle).
+    lens: Option<(u64, f32)>,
+}
+static OWN: Mutex<Own> = Mutex::new(Own { activation: 0, lens: None });
+
+/// The activation camera updates keep the lens for, 0 while nothing keeps it: the site's one load.
+static OWN_KEPT: AtomicU64 = AtomicU64::new(0);
+
+fn own() -> MutexGuard<'static, Own> {
+    OWN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Keep camera zero's projection and its own angle at each camera update from now on (steady model detail turns it
+/// on while it is on); off, the lens site does nothing more for it than one load. Either way the lens kept so far is let
+/// go and a new activation begins: a camera update that began in an earlier one and finishes late keeps nothing.
+pub fn keep_own(on: bool) {
+    let mut own = own();
+    own.activation += 1;
+    own.lens = None;
+    OWN_KEPT.store(if on { own.activation } else { 0 }, Ordering::Release);
+}
+
+/// Camera zero's projection and the game's own vertical angle for it (radians), as its last camera update had them,
+/// events' cameras included; `None` before one, or while nothing keeps them.
+#[must_use]
+pub fn own_lens() -> Option<(u64, f32)> {
+    own().lens.filter(|&(_, angle)| is_lens(angle))
+}
 
 /// The ratio the 16:9 cameras are drawn at from the next camera update on (the widescreen mod's); one that is not
 /// finite and above 0 is the game's own 16:9.
@@ -85,19 +122,22 @@ pub fn compose(factors: impl IntoIterator<Item = f64>) -> f32 {
     k
 }
 
-/// Whether `camera` builds the gameplay view: its view is a `sead::LookAtCamera`, the view CameraMgr's camera zero
-/// supplies (the same ownership check as the free camera's), and no event runs.
+/// Whether `camera` builds the gameplay view: camera zero's ([`is_camera_zero`]), and no event runs.
 #[must_use]
 pub fn is_gameplay_camera(camera: u64) -> bool {
+    is_camera_zero(camera) && crate::state::event() != Some(true)
+}
+
+/// Whether `camera`'s view is a `sead::LookAtCamera`, the view CameraMgr's camera zero supplies (the same ownership check
+/// as the free camera's), an event's or not.
+#[must_use]
+pub fn is_camera_zero(camera: u64) -> bool {
     let Some(views) = layout::CAMERA_VIEWS.read_ptr(camera) else { return false };
     let Some(view) = layout::VIEWS_FIRST.read_ptr(views) else { return false };
     if mem::read::<u64>(view, 0) != Some(layout::LOOK_AT_CAMERA_VTABLE) {
         return false;
     }
-    if main_camera_view() != Some(view) {
-        return false;
-    }
-    crate::state::event() != Some(true)
+    main_camera_view() == Some(view)
 }
 
 /// The view CameraMgr's first camera builds, `None` when there is no manager or no camera.
@@ -135,7 +175,8 @@ pub fn angle_at(angle: f32, k: f32) -> Option<f32> {
 /// `camera.lens`'s logic, the core's engine callback there: the vertical angle in s0 of camera zero's gameplay view
 /// (the camera in x19) becomes the game's times the mods' factor ([`scale`]); a mod's camera hears it, and an
 /// override's angle takes its place (and its near plane the projection's, x20). Any 16:9 camera's angle is then opened
-/// for a picture narrower than 16:9 ([`picture`]). s0 is written only when it changes.
+/// for a picture narrower than 16:9 ([`picture`]). s0 is written only when it changes. Camera zero's projection and its
+/// angle as the game gave it are kept first ([`own_lens`]).
 pub fn lens(g: &mut GuestCtx<'_>) {
     lens_by(g, scale(), taller(picture()));
 }
@@ -147,11 +188,33 @@ pub fn lens_by(g: &mut GuestCtx<'_>, k: f32, taller: f32) {
     if camera == 0 {
         return;
     }
+    let activation = OWN_KEPT.load(Ordering::Acquire);
+    if activation != 0 {
+        keep(activation, camera, g.x(crate::layout::camera::LENS_PROJECTION_REG), g.vreg_f32(layout::ANGLE_VREG));
+    }
     let taller = if taller != 1.0 && is_sixteen_nine(camera) { taller } else { 1.0 };
     gameplay(g, camera, k, taller);
     let angle = g.vreg_f32(layout::ANGLE_VREG);
     if taller != 1.0 && is_lens(angle) {
         g.set_vreg_f32(layout::ANGLE_VREG, framed(angle, taller));
+    }
+}
+
+/// Camera zero's `projection` and the `angle` the game gave it kept, for the `activation` the camera update began in and no
+/// other; a projection kept before and now another camera's (its object reused) let go.
+fn keep(activation: u64, camera: u64, projection: u64, angle: f32) {
+    if projection == 0 {
+        return;
+    }
+    let zero = is_camera_zero(camera);
+    let mut own = own();
+    if own.activation != activation {
+        return;
+    }
+    if zero {
+        own.lens = Some((projection, angle));
+    } else if own.lens.is_some_and(|(kept, _)| kept == projection) {
+        own.lens = None;
     }
 }
 
@@ -372,6 +435,76 @@ mod tests {
 
     fn angle_of(v: [u64; 2]) -> f32 {
         f32::from_bits(v[0] as u32)
+    }
+
+    /// The kept lens is the process's: the tests that turn it on take turns (plain `cargo test` runs them on threads).
+    static KEEPING: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn a_camera_update_from_an_earlier_activation_keeps_no_lens() {
+        let _t = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+        let w = wide_world();
+        let projection = 0x9000_0c00;
+        keep_own(true);
+        // (a camera update has read that the lens is kept, and is held up there)
+        let began = OWN_KEPT.load(Ordering::Acquire);
+        keep_own(false);
+        keep(began, w.camera, projection, 0.8);
+        assert_eq!(own_lens(), None, "it finishes with the setting off");
+        keep_own(true);
+        keep(began, w.camera, projection, 0.8);
+        assert_eq!(
+            own_lens(),
+            None,
+            "it finishes after the setting is on again: the earlier activation's lens refused"
+        );
+        let now = OWN_KEPT.load(Ordering::Acquire);
+        keep(now, w.camera, projection, 0.6);
+        assert_eq!(own_lens(), Some((projection, 0.6)), "this activation's own update is kept");
+        fake::write_u64(w.zero + layout::CAMERA_VIEW.offset(), w.view + 8);
+        keep(began, w.camera, projection, 0.3);
+        assert_eq!(own_lens(), Some((projection, 0.6)), "nor does a late update of another camera let it go");
+        keep_own(false);
+    }
+
+    #[test]
+    fn camera_zeros_projection_and_its_own_angle_are_kept_before_any_change() {
+        let _t = KEEPING.lock().unwrap_or_else(PoisonError::into_inner);
+        keep_own(true);
+        let w = wide_world();
+        let projection = 0x9000_0c00;
+        let update = |camera: u64, angle: f32, k: f32, ratio: f32| {
+            let mut raw = guest::Ctx::zeroed();
+            raw.x[layout::CAMERA_REG] = camera;
+            raw.x[crate::layout::camera::LENS_PROJECTION_REG] = projection;
+            raw.vreg[layout::ANGLE_VREG] = game(angle);
+            lens_by(&mut GuestCtx::new(&mut raw), k, taller(ratio));
+            angle_of(raw.vreg[layout::ANGLE_VREG])
+        };
+        // (a wide Field of view on a 4:3 picture: drawn wider, kept as the game gave it)
+        assert!(update(w.camera, 0.8, 1.5, 4.0 / 3.0) > 1.2);
+        assert_eq!(own_lens(), Some((projection, 0.8)));
+        // (an event's camera zero: its authored angle is the game's own too)
+        fake::write_u64(EVENT_ACTIVE + w.events, 1);
+        update(w.camera, 0.6, 1.5, 4.0 / 3.0);
+        assert_eq!(own_lens(), Some((projection, 0.6)));
+        // (another camera, a portrait's: not kept)
+        let w = wide_world();
+        fake::write_u64(w.zero + layout::CAMERA_VIEW.offset(), w.view + 8);
+        update(w.camera, 0.3, 1.0, SIXTEEN_NINE);
+        assert_eq!(own_lens(), None, "its projection now another camera's: let go");
+        let w = wide_world();
+        update(w.camera, 0.6, 1.0, SIXTEEN_NINE);
+        assert_eq!(own_lens(), Some((projection, 0.6)));
+        // (turned on again, as the setting is: the projection from before is not given out until a camera update)
+        keep_own(true);
+        assert_eq!(own_lens(), None, "turned on again: none kept until the next camera update");
+        update(w.camera, 0.6, 1.0, SIXTEEN_NINE);
+        assert_eq!(own_lens(), Some((projection, 0.6)));
+        keep_own(false);
+        assert_eq!(own_lens(), None, "nothing keeps it");
+        update(w.camera, 0.7, 1.0, SIXTEEN_NINE);
+        assert_eq!(own_lens(), None, "and the site keeps nothing");
     }
 
     #[test]

@@ -131,6 +131,386 @@ guards = [
 ]
 builds.e0f3ccfa = { fn = "f_836b82e0", offset = 0x480 }
 
+# Steady model detail (mods/detail, src/steady.rs). e0f3ccfa: each place works out a model's depth along the view
+# (snapshot +0xc8 row . place) and its size (radius x snapshot +0x1e0 / -depth), stores them at the item's +16 and +12,
+# and calls f_836b82e0 (item, context: +8 the snapshot, +16 the place, x y z and the radius; of its 190 callers, a
+# script over the index found 177 storing the snapshot they read into +8, one more was read by hand, 12 not read: the
+# handler acts only for a snapshot it knows, so a caller of another shape keeps the game's values) or picks the level
+# inline (the three copies below). The snapshot builder f_8035a8c0 (x0 the snapshot, x1 the view, x2 the projection whose +0xa0
+# angle it reads) tells which snapshots camera zero's projection builds.
+[[site]]
+name = "lod.snapshotBuilt"
+doc = "A view snapshot is about to be built (x0 the snapshot, x2 the perspective projection it is built from)"
+at = "entry"
+shape = "event"
+thread = "worker"
+args = ["x0:ptr:snapshot", "x2:ptr:projection"]
+signature_offset = 0x28
+signature = "3dc00020 aa0003f3 3c8a8000 3dc00420 3c8b8000 3dc00820 3c8c8000"   # (ldr q0, [x1]; mov x19, x0; stur q0, [x0, #0xa8]; ldr q0, [x1, #0x10]; stur q0, [x0, #0xb8]; ldr q0, [x1, #0x20]; stur q0, [x0, #0xc8])
+guards = [
+    { offset = 0x284, signature = "bd40a040" },   # (ldr s0, [x2, #0xa0]: the projection's angle)
+]
+builds.e0f3ccfa = { fn = "f_8035a8c0" }
+
+[[site]]
+name = "lod.modelSize"
+doc = "The shared level routine is about to pick a model's level from its item's size (+12) and depth (+16) (x0 the item, x1 the context: +8 the snapshot, +16 the place)"
+at = "entry"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "x1:ptr:context"]
+guards = [
+    { offset = 0x2c, signature = "b9402428 39005408 39405808" },   # (ldr w8, [x1, #0x24]; strb w8, [x0, #0x15]; ldrb w8, [x0, #0x16])
+    { offset = 0x6c, signature = "bd401000" },   # (ldr s0, [x0, #0x10]: the depth)
+]
+builds.e0f3ccfa = { fn = "f_836b82e0", within = "lod.modelCoefRead8" }
+
+[[site]]
+name = "lod.modelSizeInline1"
+doc = "An inlined copy of a model's level calc has stored its size (+92) and depth (+96) (x28 the item, less 80; x21 the snapshot, x22 the place)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x28:ptr:item", "x21:ptr:snapshot", "x22:ptr:place"]
+guards = [
+    { offset = 0x85a0, signature = "2d5906a0 2d400ec2 1e230821 1f020400 bd400ac1 2d5a0ea2 1f010040 1e232800 1e202008 bd006380" },   # (the depth: ldp s0, s1, [x21, #0xc8]; ldp s2, s3, [x22]; ...; str s0, [x28, #0x60])
+    { offset = 0x85cc, signature = "bd400ec1 bd41e2a2 1e218841 1e201821 14000003 12b01008 1e270101 bd005f81" },   # (the size: ldr s1, [x22, #0xc]; ldr s2, [x21, #0x1e0]; fnmul; fdiv; ...; str s1, [x28, #0x5c])
+]
+# e0f3ccfa: f_8009bb80 (the camera view's model pass) inlines the level calc three times, its size worked out at +0x2378,
+# +0x85cc and +0xa898: this is the second (lod.modelSizeInline4 and 5 the others). Each is found by its size's three
+# instructions (a float load of the snapshot's +0x1e0 and the multiply by the radius, any registers; the divide by the
+# depth whole, fdiv s1, s1, s0 in every copy: the search starts from one whole word), and `of = 3` stops the lift if the function holds another copy of that shape, or one fewer: a copy no row
+# hooks would pick its levels by the view's depth. A place on or behind the view's plane (the depth not below
+# 0) takes the largest size (mov w8, #0x7f7fffff) and joins the size's store, so the site sees it too
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", point = { words = "bd41e000/fffffc00 1e208800/ffe0fc00 1e201821", ordinal = 1, of = 3, shift = 6 } }   # (+0x85e8: str s1, [x28, #0x5c])
+
+[[site]]
+name = "lod.modelSizeInline2"
+doc = "An inlined copy of a model's level calc has stored its size (+12) and depth (+16) (x1 the item, x26 the snapshot, x19 the place)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x1:ptr:item", "x26:ptr:snapshot", "x19:ptr:place"]
+guards = [
+    { offset = 0xa9c, signature = "2d590740 2d400e62 1e230821 1f020400 bd400a61 2d5a0f42 1f010040 1e232800 1e202008 bd001020" },   # (the depth: ldp s0, s1, [x26, #0xc8]; ldp s2, s3, [x19]; ...; str s0, [x1, #0x10])
+    { offset = 0xac8, signature = "bd400e61 bd41e342 1e218841 1e201821 bd000c21" },   # (the size: ldr s1, [x19, #0xc]; ldr s2, [x26, #0x1e0]; fnmul; fdiv; str s1, [x1, #0xc])
+]
+builds.e0f3ccfa = { fn = "f_812342c0", within = "lod.modelCoefRead4", point = { words = "bd41e000/fffffc00 1e208800/ffe0fc00 1e201821", ordinal = 0, of = 1, shift = 3 } }   # (+0xad8: str s1, [x1, #0xc]; of = 1: a second copy stops the lift. A place not in front takes the largest size at +0xe08 and comes back to this store)
+
+[[site]]
+name = "lod.modelSizeInline3"
+doc = "An inlined copy of a model's level calc has stored its size (+12) and depth (+16) (x0 the item, x10 the snapshot, x26 the place)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "x10:ptr:snapshot", "x26:ptr:place"]
+guards = [
+    { offset = 0x814, signature = "2d590540 2d400f42 1e230821 1f020400 bd400b41 2d5a0d42 1f010040 1e232800 1e202008 bd001000" },   # (the depth: ldp s0, s1, [x10, #0xc8]; ldp s2, s3, [x26]; ...; str s0, [x0, #0x10])
+    { offset = 0x840, signature = "bd400f41 bd41e142 1e218841 1e201821 bd000c01" },   # (the size: ldr s1, [x26, #0xc]; ldr s2, [x10, #0x1e0]; fnmul; fdiv; str s1, [x0, #0xc])
+]
+builds.e0f3ccfa = { fn = "f_83647b20", within = "lod.modelCoefRead7", point = { words = "bd41e000/fffffc00 1e208800/ffe0fc00 1e201821", ordinal = 0, of = 1, shift = 3 } }   # (+0x850: str s1, [x0, #0xc]; of = 1: a second copy stops the lift. A place not in front takes the largest size at +0xce8 and comes back to this store)
+
+[[site]]
+name = "lod.modelSizeInline4"
+doc = "An inlined copy of a model's level calc has stored its size (+92) and depth (+96) (x26 the item, less 80; x30 the snapshot, x25 the place)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "x30:ptr:snapshot", "x25:ptr:place"]
+guards = [
+    { offset = 0x2340, signature = "aa1903fe 2d590720 f9409ff9 aa1c03fb 2d400f22 1e230821 1f020400 bd400b21 2d5a0fc2 1f010040 1e232800 1e202008 bd006340 540000c5" },   # (the depth: mov x30, x25; ldp s0, s1, [x25, #0xc8]; ldr x25, [sp, #0x138]: the place; ...; str s0, [x26, #0x60]; b.pl to the largest size)
+    { offset = 0x2378, signature = "bd400f21 bd41e3c2 1e218841 1e201821 14000003 12b01008 1e270101 bd005f41" },   # (the size: ldr s1, [x25, #0xc]; ldr s2, [x30, #0x1e0]; fnmul; fdiv; ...; str s1, [x26, #0x5c])
+]
+# e0f3ccfa: the first of f_8009bb80's three copies (lod.modelSizeInline1's note)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", point = { words = "bd41e000/fffffc00 1e208800/ffe0fc00 1e201821", ordinal = 0, of = 3, shift = 6 } }   # (+0x2394: str s1, [x26, #0x5c])
+
+[[site]]
+name = "lod.modelSizeInline5"
+doc = "An inlined copy of a model's level calc has stored its size (+92) and depth (+96) (x26 the item, less 80; x30 the snapshot, x25 the place)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "x30:ptr:snapshot", "x25:ptr:place"]
+guards = [
+    { offset = 0xa860, signature = "aa1903fe 2d590720 f9409ff9 aa1b03fc 2d400f22 1e230821 1f020400 bd400b21 2d5a0fc2 1f010040 1e232800 1e202008 bd006340 540000c5" },   # (the depth: mov x30, x25; ldp s0, s1, [x25, #0xc8]; ldr x25, [sp, #0x138]: the place; ...; str s0, [x26, #0x60]; b.pl to the largest size)
+    { offset = 0xa898, signature = "bd400f21 bd41e3c2 1e218841 1e201821 14000003 12b01008 1e270101 bd005f41" },   # (the size: ldr s1, [x25, #0xc]; ldr s2, [x30, #0x1e0]; fnmul; fdiv; ...; str s1, [x26, #0x5c])
+]
+# e0f3ccfa: the third of f_8009bb80's three copies (lod.modelSizeInline1's note)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", point = { words = "bd41e000/fffffc00 1e208800/ffe0fc00 1e201821", ordinal = 2, of = 3, shift = 6 } }   # (+0xa8b4: str s1, [x26, #0x5c])
+
+# Steady model detail's level picks (mods/detail): after each pick's load of the item's size or depth, four a
+# place (the shared routine and the five inlined copies), so the steady values reach the picks and nothing else. Each
+# load's own words are its guard.
+[[site]]
+name = "lod.pickRoutineSizeLoop"
+doc = "The shared level routine has loaded the level-distance loop's size (+12 of the item) into s1 (x10 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x10:ptr:item", "s1:f32:value"]
+guards = [{ offset = 0x2c8, signature = "f94003ea 1e2e1000 bd400d41 1e202020" }]   # (ldr x10, [sp, #0]; fmov s0, #1.00000000; ldr s1, [x10, #12]; fcmp s1, s0)
+builds.e0f3ccfa = { fn = "f_836b82e0", within = "lod.modelCoefRead8", offset = 0x2d0 }
+
+[[site]]
+name = "lod.pickRoutineSizeTable"
+doc = "The shared level routine has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x3a0, signature = "b9402c2a f940002d bd400c00 aa0003eb" }]   # (ldr w10, [x1, #44]; ldr x13, [x1, #0]; ldr s0, [x0, #12]; orr x11, xzr, x0)
+builds.e0f3ccfa = { fn = "f_836b82e0", within = "lod.modelCoefRead8", offset = 0x3a8 }
+
+[[site]]
+name = "lod.pickRoutineDepthFade"
+doc = "The shared level routine has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s4 (x9 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x9:ptr:item", "s4:f32:value"]
+guards = [{ offset = 0x4a0, signature = "1e243864 1e244c61 bd401124 1f020c21" }]   # (fsub s4, s3, s4; fcsel s1, s3, s4, mi; ldr s4, [x9, #16]; fmadd s1, s1, s2, s3)
+builds.e0f3ccfa = { fn = "f_836b82e0", within = "lod.modelCoefRead8", offset = 0x4a8 }
+
+[[site]]
+name = "lod.pickRoutineDepthTable"
+doc = "The shared level routine has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x64, signature = "540019e1 f940002a bd401000 bd400141" }]   # (b.ne #828 ; ldr x10, [x1, #0]; ldr s0, [x0, #16]; ldr s1, [x10, #0])
+builds.e0f3ccfa = { fn = "f_836b82e0", within = "lod.modelCoefRead8", offset = 0x6c }
+
+[[site]]
+name = "lod.pickInline4SizeLoop"
+doc = "An inlined level calc (4) has loaded the level-distance loop's size (+12 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x2674, signature = "1e202008 54006f8b bd405f40 1e292000" }]   # (fcmp s0, #0.0; b.lt #3568 ; ldr s0, [x26, #92]; fcmp s0, s9)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x267c }
+
+[[site]]
+name = "lod.pickInline4SizeTable"
+doc = "An inlined level calc (4) has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x3d7c, signature = "b856c3a9 f85403a8 bd405f40 8b090908" }]   # (ldur w9, [x29, #-148]; ldur x8, [x29, #-192]; ldr s0, [x26, #92]; add x8, x8, x9, lsl #2)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x3d84 }
+
+[[site]]
+name = "lod.pickInline4DepthFade"
+doc = "An inlined level calc (4) has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s2 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s2:f32:value"]
+guards = [{ offset = 0x34ac, signature = "39422f28 1e224d23 bd406342 37000c68" }]   # (ldrb w8, [x25, #139]; fcsel s3, s9, s2, mi; ldr s2, [x26, #96]; tbnz w8, #0, #396 )
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x34b4 }
+
+[[site]]
+name = "lod.pickInline4DepthTable"
+doc = "An inlined level calc (4) has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x3988, signature = "54001fa1 f85403a8 bd406340 bd400101" }]   # (b.ne #1012 ; ldur x8, [x29, #-192]; ldr s0, [x26, #96]; ldr s1, [x8, #0])
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x3990 }
+
+[[site]]
+name = "lod.pickInline1SizeLoop"
+doc = "An inlined level calc (1) has loaded the level-distance loop's size (+12 of the item) into s0 (x28 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x28:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x8a30, signature = "1e202008 54003a8b bd405f80 1e292000" }]   # (fcmp s0, #0.0; b.lt #1872 ; ldr s0, [x28, #92]; fcmp s0, s9)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x8a38 }
+
+[[site]]
+name = "lod.pickInline1SizeTable"
+doc = "An inlined level calc (1) has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x28 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x28:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xa2dc, signature = "b856c3a9 f85403a8 bd405f80 8b090908" }]   # (ldur w9, [x29, #-148]; ldur x8, [x29, #-192]; ldr s0, [x28, #92]; add x8, x8, x9, lsl #2)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xa2e4 }
+
+[[site]]
+name = "lod.pickInline1DepthFade"
+doc = "An inlined level calc (1) has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s2 (x28 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x28:ptr:item", "s2:f32:value"]
+guards = [{ offset = 0x91c8, signature = "39422f08 1e224d23 bd406382 37004c48" }]   # (ldrb w8, [x24, #139]; fcsel s3, s9, s2, mi; ldr s2, [x28, #96]; tbnz w8, #0, #2440 )
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x91d0 }
+
+[[site]]
+name = "lod.pickInline1DepthTable"
+doc = "An inlined level calc (1) has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x28 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x28:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x9e94, signature = "54002241 f85403a8 bd406380 f940bff4" }]   # (b.ne #1096 ; ldur x8, [x29, #-192]; ldr s0, [x28, #96]; ldr x20, [sp, #376])
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0x9e9c }
+
+[[site]]
+name = "lod.pickInline5SizeLoop"
+doc = "An inlined level calc (5) has loaded the level-distance loop's size (+12 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xab94, signature = "1e202008 54006fab bd405f40 1e292000" }]   # (fcmp s0, #0.0; b.lt #3572 ; ldr s0, [x26, #92]; fcmp s0, s9)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xab9c }
+
+[[site]]
+name = "lod.pickInline5SizeTable"
+doc = "An inlined level calc (5) has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xc294, signature = "b856c3a9 f85403a8 bd405f40 8b090908" }]   # (ldur w9, [x29, #-148]; ldur x8, [x29, #-192]; ldr s0, [x26, #92]; add x8, x8, x9, lsl #2)
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xc29c }
+
+[[site]]
+name = "lod.pickInline5DepthFade"
+doc = "An inlined level calc (5) has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s2 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s2:f32:value"]
+guards = [{ offset = 0xb9d0, signature = "39422f28 1e224d23 bd406342 37000c28" }]   # (ldrb w8, [x25, #139]; fcsel s3, s9, s2, mi; ldr s2, [x26, #96]; tbnz w8, #0, #388 )
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xb9d8 }
+
+[[site]]
+name = "lod.pickInline5DepthTable"
+doc = "An inlined level calc (5) has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x26 the item, less 80)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x26:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xbea0, signature = "54001fa1 f85403a8 bd406340 bd400101" }]   # (b.ne #1012 ; ldur x8, [x29, #-192]; ldr s0, [x26, #96]; ldr s1, [x8, #0])
+builds.e0f3ccfa = { fn = "f_8009bb80", within = "lod.modelCoefRead2", offset = 0xbea8 }
+
+[[site]]
+name = "lod.pickInline2SizeLoop"
+doc = "An inlined level calc (2) has loaded the level-distance loop's size (+12 of the item) into s0 (x1 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x1:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xd8c, signature = "1e202008 54001b4b bd400c20 1e292000" }]   # (fcmp s0, #0.0; b.lt #872 ; ldr s0, [x1, #12]; fcmp s0, s9)
+builds.e0f3ccfa = { fn = "f_812342c0", within = "lod.modelCoefRead4", offset = 0xd94 }
+
+[[site]]
+name = "lod.pickInline2SizeTable"
+doc = "An inlined level calc (2) has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x1 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x1:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x1c74, signature = "b94107e8 f9406fe9 bd400c20 8b080929" }]   # (ldr w8, [sp, #260]; ldr x9, [sp, #216]; ldr s0, [x1, #12]; add x9, x9, x8, lsl #2)
+builds.e0f3ccfa = { fn = "f_812342c0", within = "lod.modelCoefRead4", offset = 0x1c7c }
+
+[[site]]
+name = "lod.pickInline2DepthFade"
+doc = "An inlined level calc (2) has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s15 (x1 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x1:ptr:item", "s15:f32:value"]
+guards = [{ offset = 0x1120, signature = "5400004c 1e204001 bd40102f bd4d938a" }]   # (b.gt #8 ; fmov s1, s0; ldr s15, [x1, #16]; ldr s10, [x28, #3472])
+builds.e0f3ccfa = { fn = "f_812342c0", within = "lod.modelCoefRead4", offset = 0x1128 }
+
+[[site]]
+name = "lod.pickInline2DepthTable"
+doc = "An inlined level calc (2) has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x1 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x1:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x143c, signature = "540041c1 f9406fe8 bd401020 5280003c" }]   # (b.ne #2104 ; ldr x8, [sp, #216]; ldr s0, [x1, #16]; mov w28, #1)
+builds.e0f3ccfa = { fn = "f_812342c0", within = "lod.modelCoefRead4", offset = 0x1444 }
+
+[[site]]
+name = "lod.pickInline3SizeLoop"
+doc = "An inlined level calc (3) has loaded the level-distance loop's size (+12 of the item) into s0 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0xc1c, signature = "1e202008 54001c0b bd400c00 1e292000" }]   # (fcmp s0, #0.0; b.lt #896 ; ldr s0, [x0, #12]; fcmp s0, s9)
+builds.e0f3ccfa = { fn = "f_83647b20", within = "lod.modelCoefRead7", offset = 0xc24 }
+
+[[site]]
+name = "lod.pickInline3SizeTable"
+doc = "An inlined level calc (3) has loaded the size-threshold pick's size (no model context) (+12 of the item) into s0 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x1dd8, signature = "b94117e8 f94077e9 bd400c00 8b080929" }]   # (ldr w8, [sp, #276]; ldr x9, [sp, #232]; ldr s0, [x0, #12]; add x9, x9, x8, lsl #2)
+builds.e0f3ccfa = { fn = "f_83647b20", within = "lod.modelCoefRead7", offset = 0x1de0 }
+
+[[site]]
+name = "lod.pickInline3DepthFade"
+doc = "An inlined level calc (3) has loaded the depth-based pick's depth (the view's fade distances) (+16 of the item) into s2 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s2:f32:value"]
+guards = [{ offset = 0xfe4, signature = "39422e88 1e224d23 bd401002 370024e8" }]   # (ldrb w8, [x20, #139]; fcsel s3, s9, s2, mi; ldr s2, [x0, #16]; tbnz w8, #0, #1180 )
+builds.e0f3ccfa = { fn = "f_83647b20", within = "lod.modelCoefRead7", offset = 0xfec }
+
+[[site]]
+name = "lod.pickInline3DepthTable"
+doc = "An inlined level calc (3) has loaded the depth-threshold pick's depth (no model context) (+16 of the item) into s0 (x0 the item)"
+at = "after"
+shape = "data"
+thread = "worker"
+hot = true
+args = ["x0:ptr:item", "s0:f32:value"]
+guards = [{ offset = 0x17c4, signature = "540030a1 f94077e8 bd401000 f94057fb" }]   # (b.ne #1556 ; ldr x8, [sp, #232]; ldr s0, [x0, #16]; ldr x27, [sp, #168])
+builds.e0f3ccfa = { fn = "f_83647b20", within = "lod.modelCoefRead7", offset = 0x17cc }
+
 # Tree and bush distance (mods/detail): the foliage view's LOD distances, before they reach its constants.
 [[site]]
 name = "foliage.lodDistances"
@@ -229,4 +609,3 @@ signature_offset = 0x24
 signature = "52821c08 38686808 7100051f 54000001/ff00001f"   # (mov w8, #0x10e0; ldrb w8, [x0, x8]; cmp w8, #1; b.ne *)
 guards = [{ offset = 0xa8, signature = "b947c2a8 35000008/ff00001f" }]   # (ldr w8, [x21, #0x7c0]; cbnz w8, *: classic vs lens DoF)
 builds.e0f3ccfa = { fn = "f_8027f550", offset = 0x28 }
-

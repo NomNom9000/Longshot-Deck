@@ -15,6 +15,7 @@ api.workspace = true
 game-core.workspace = true
 game-sites.workspace = true
 guest.workspace = true
+host-sys.workspace = true
 
 [dev-dependencies]
 game-core = { workspace = true, features = ["fake"] }

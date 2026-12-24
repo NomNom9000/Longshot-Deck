@@ -362,6 +362,8 @@ results.json` to keep them as JSON). It exits with 0 when the run finished.
   Performance, Low and Balanced use Original, High uses High and Ultra uses Ultra. Extreme is manual only.
   Choosing a distance preset clears individual distance overrides. Changing overall quality keeps them.
   **Object detail distance** controls model detail, including terrain; trees keep the game's own.
+  **Steady model detail** (off by default) picks each model's detail by its distance from the camera and the game's own
+  field of view: turning the camera, or a wider Field of view, no longer changes it.
   **Tree and bush distance** affects trees and undergrowth. **Ground detail distance** extends pebbles and small flowers. **Sun shadow distance** changes coverage
   independently of resolution. Farther shadows can look softer.
   The table shows the distances each preset applies to rows that still follow Auto.

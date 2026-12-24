@@ -1133,6 +1133,8 @@
   "View Distance & Vegetation": "Zichtafstand en begroeiing",
   "View distance preset": "Zichtprofiel",
   "Object detail distance": "Detailafstand objecten",
+  "Steady model detail": "Stabiele modeldetails",
+  "Picks each model's detail by its distance from the camera and the game's own field of view, so turning the camera or widening the view does not change it. Off keeps the game's choice.": "Kiest het detail van elk model op zijn afstand tot de camera en het eigen gezichtsveld van het spel, zodat de camera draaien of het beeld verbreden het niet verandert. Uit houdt de keuze van het spel.",
   "Tree and bush distance": "Afstand bomen en struiken",
   "Ground detail distance": "Detailafstand bodem",
   "Decorative grass distance": "Afstand siergras",
