@@ -13,7 +13,7 @@ use std::sync::MutexGuard;
 use std::sync::Once;
 #[cfg(target_arch = "x86_64")]
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::Ordering::{Relaxed, Release, SeqCst};
+use std::sync::atomic::Ordering::{Relaxed, SeqCst};
 use std::time::{Duration, Instant};
 
 /// A thread, as the host names it (its `HosThread`'s address); 0 is no thread. Kept as an owner and compared, never
@@ -477,9 +477,13 @@ pub(crate) fn event_signal(e: &Obj) -> bool {
     true
 }
 
-/// ClearEvent. (No waiter is read after it, so it is no half of a wait's pair: a release store.)
+/// ClearEvent. An exchange, though what it finds is not used: the game may clear an event, look for work with ordinary
+/// loads and wait on finding none, while another thread adds work and signals. Either the signal comes after the clear,
+/// and stays, or the exchange reads what the signal wrote, and the game's loads after it see the work. A store reads
+/// nothing, so even a sequentially consistent one promises neither to an ordinary load after it (on x86-64 a release
+/// store waits in the store buffer while that load runs).
 pub(crate) fn event_clear(e: &Obj) {
-    e.state.store(0, Release);
+    e.state.swap(0, SeqCst);
 }
 
 /// WaitEvent (`timeout_ns` 0), TimedWaitEvent (over 0) and TryWaitEvent (`try_only`): whether it was ready.

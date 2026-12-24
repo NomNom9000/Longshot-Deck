@@ -474,6 +474,85 @@ fn event_timed_wait_runs_out_and_a_signal_ends_a_wait() {
     assert_eq!(hos_sync_event_wait(e, i64::MAX, 1), 0, "a try with a huge time does not wait");
 }
 
+/// The race of #4445: a thread clears an event, looks for work with an ordinary load and would wait on finding none, while
+/// another adds work and signals. A look that found nothing leaves the event signaled, or that wait sleeps with work
+/// there. Each round is one such race, over an event signaled already and one that is not in turn. An ordered clear
+/// cannot fail it. One that is still on its way out of the processor during the look fails some rounds, by chance; what
+/// makes them likely: the clear waits behind stores to lines the other thread has just written, and the signal's
+/// distance varies. (The object's own functions, not `ffi`'s: a debug build's lookup is slow enough to hide the race.)
+#[test]
+fn event_clear_keeps_the_signal_of_work_not_seen() {
+    use crate::prim::{event_clear, event_peek, event_signal};
+    use std::sync::atomic::Ordering::{Acquire, Release};
+    const ROUNDS: u64 = 100_000;
+    const MOST: Duration = Duration::from_secs(2); // (few cores, or busy ones: fewer rounds)
+    /// (a cache line of its own, and the one a processor may fetch with it)
+    #[repr(align(128))]
+    struct Line<T>(T);
+    /// Both threads go on once both have come to `step`. (Loads and stores alone: an atomic update would push the clear
+    /// out.)
+    fn meet(mine: &AtomicU64, other: &AtomicU64, step: u64) {
+        mine.store(step, Release);
+        let mut looks = 0u32;
+        while other.load(Acquire) < step {
+            looks = looks.wrapping_add(1);
+            if looks.is_multiple_of(4096) { thread::yield_now() } else { std::hint::spin_loop() }
+        }
+    }
+    let key = keys();
+    hos_sync_event_init(key, 0, 0);
+    let e = table::obj(key, Kind::Event);
+    let (Line(clearer), Line(signaler)) = (&Line(AtomicU64::new(0)), &Line(AtomicU64::new(0)));
+    let (Line(work), Line(stop)) = (&Line(AtomicU64::new(0)), &Line(AtomicBool::new(false)));
+    let far = &std::sync::Mutex::new([0u8; 4096]);
+    let lost = thread::scope(|s| {
+        s.spawn(move || {
+            for round in 1..=ROUNDS {
+                if round % 2 == 0 {
+                    event_signal(e);
+                } else {
+                    event_clear(e);
+                }
+                far.lock().unwrap().fill(1);
+                meet(signaler, clearer, round * 4);
+                meet(signaler, clearer, round * 4 + 1);
+                for _ in 0..round / 2 % 32 {
+                    std::hint::spin_loop();
+                }
+                work.store(round, Relaxed);
+                event_signal(e);
+                meet(signaler, clearer, round * 4 + 2);
+                meet(signaler, clearer, round * 4 + 3);
+                if stop.load(Relaxed) {
+                    return;
+                }
+            }
+        });
+        // (a round lost is asserted after both threads: a panic here would leave the other one at a meeting)
+        let end = Instant::now() + MOST;
+        for round in 1..=ROUNDS {
+            meet(clearer, signaler, round * 4);
+            let mut far = far.lock().unwrap();
+            work.load(Relaxed); // (its line here already, so the look does not wait for it)
+            meet(clearer, signaler, round * 4 + 1);
+            far.fill(0);
+            event_clear(e);
+            let found = work.load(Relaxed) == round;
+            meet(clearer, signaler, round * 4 + 2);
+            drop(far);
+            let lost = !found && !event_peek(e);
+            let last = lost || (round % 64 == 0 && Instant::now() >= end);
+            stop.store(last, Relaxed);
+            meet(clearer, signaler, round * 4 + 3);
+            if last {
+                return lost.then_some(round);
+            }
+        }
+        None
+    });
+    assert_eq!(lost, None, "the round whose look found no work and whose signal was then gone");
+}
+
 /// Eight threads wait on one auto-clear event: each signal wakes exactly one wait, and none is lost.
 #[test]
 fn auto_clear_event_gives_each_signal_to_one_of_eight_waiters() {
