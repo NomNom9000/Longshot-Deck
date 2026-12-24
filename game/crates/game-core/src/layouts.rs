@@ -358,6 +358,119 @@ pub(crate) fn place_hint_icon(pane: u64) -> bool {
     moved().is_some()
 }
 
+/// The left button's label ends beside its icon. The other three start there. The game caches both
+/// the pane's anchor and the text box's alignment when it builds the ring.
+fn align_ring_label(pane: u64, record: u64) -> Option<u32> {
+    use crate::layout::action_prompt as ring;
+
+    // The file numbers the two anchor points from one. Live panes number them from zero.
+    let (anchor, align) = match ring::ANCHOR.read(record)? {
+        0x49 => (0x38, 0),
+        0x59 => (0x48, ring::RIGHT_ALIGNED),
+        _ => return None,
+    };
+    if ring::LIVE_ANCHOR.read(pane)? == anchor {
+        return Some(0);
+    }
+    let label = ring::LINK_BOX.read_ptr(ring::TEXT_LINK.read_ptr(pane)?)?;
+    if ring::BOX_PANE.read_ptr(label)? != pane {
+        return None;
+    }
+    let style = ring::BOX_STYLE.read(label)?;
+    let _ = ring::BOX_STYLE.write(label, (style & !ring::HORIZONTAL) | align);
+    let _ = ring::LIVE_ANCHOR.write(pane, anchor);
+    Some(menus::OVERLAY_DIRTY_TRANSFORM | ring::RELAYOUT_TEXT)
+}
+
+/// Each background shades the three small icons and leaves a gap for the active button.
+/// Only exchange materials the four pictures already use on this screen.
+fn ring_backgrounds(table: u64, live: u64, panes: Table) -> Option<()> {
+    use crate::layout::action_prompt as ring;
+
+    let materials = ring::MATERIALS.read_ptr(table)?;
+    let mut pictures = [0; 4];
+    let mut current = [0; 4];
+    let mut wanted = [0; 4];
+    for (i, base) in ring::BASES.into_iter().enumerate() {
+        let record = mem::read_ptr(panes.objects, 8 * base)?;
+        let index = ring::MATERIAL_INDEX.read(record)?;
+        let picture = ring::PICTURE.read_ptr(live.checked_add(base * menus::PANE_SIZE)?)?;
+        pictures[i] = picture;
+        current[i] = ring::PICTURE_MATERIAL.read_ptr(picture)?;
+        wanted[i] = materials.checked_add(u64::from(index) * ring::MATERIAL_SIZE)?;
+    }
+    let mut before = current;
+    let mut after = wanted;
+    before.sort_unstable();
+    after.sort_unstable();
+    if before != after {
+        return None;
+    }
+    for (i, picture) in pictures.into_iter().enumerate() {
+        if current[i] != wanted[i] {
+            let _ = ring::PICTURE_MATERIAL.write(picture, wanted[i]);
+        }
+    }
+    Some(())
+}
+
+/// Update the copies the ring made of the layout. Its animation owns opacity and visibility.
+pub(crate) fn place_ring(screen: u64) -> Option<()> {
+    use crate::layout::action_prompt as ring;
+    use crate::layout::map::{PANE_SCALE_X, PANE_SCALE_Y};
+
+    let table = menus::OVERLAY_TABLE.read_ptr(menus::SCREEN_LAYOUT.read_ptr(screen)?)?;
+    let res = menus::LAYOUT_RES.read_ptr(table)?;
+    let live = menus::LAYOUT_PANES.read_ptr(table)?;
+    let panes = Table::read(res, PANES)?;
+    if panes.count() < 48
+        || panes.count() != u32::from(menus::LAYOUT_COUNT.read(table)?)
+        || text(menus::RES_NAME.read_ptr(res)?)? != RING
+    {
+        return None;
+    }
+    // Check all four bases before touching the screen, as ring_entries does when building ring.bin.
+    let record = |i| mem::read_ptr(panes.objects, 8 * i);
+    for base in ring::BASES {
+        let r = record(base)?;
+        if ring::WIDTH.read(r)? != 320.0 || ring::HEIGHT.read(r)? != 320.0 {
+            return None;
+        }
+    }
+    let _ = ring_backgrounds(table, live, panes);
+    for base in ring::BASES {
+        for slot in 0..10 {
+            let pane = live.checked_add((base + slot) * menus::PANE_SIZE)?;
+            let r = record(base + slot)?;
+            let mut dirty = 0;
+            let mut copy = |field: mem::Field<f32>, value: f32| {
+                if value.is_finite() && field.read(pane) != Some(value) && field.write(pane, value) {
+                    dirty |= menus::OVERLAY_DIRTY_TRANSFORM;
+                }
+            };
+            // The three small letters and the active button move around the ring. Its five children
+            // follow the banner to the other side when the button moves to or from the left.
+            if slot != 0 {
+                copy(menus::OVERLAY_LOCAL_X, mem::read(r, REC_X)?);
+            }
+            if (1..=4).contains(&slot) {
+                copy(menus::OVERLAY_LOCAL_Y, mem::read(r, REC_X + 4)?);
+            } else if slot == 0 || slot == 5 || slot == 7 {
+                copy(PANE_SCALE_X, ring::SCALE_X.read(r)?);
+                copy(PANE_SCALE_Y, ring::SCALE_Y.read(r)?);
+            }
+            if slot == 8 {
+                dirty |= align_ring_label(pane, r).unwrap_or(0);
+            }
+            if dirty != 0 {
+                let flags = menus::OVERLAY_DIRTY.read(pane)?;
+                let _ = menus::OVERLAY_DIRTY.write(pane, flags | dirty);
+            }
+        }
+    }
+    Some(())
+}
+
 /// The cards of the special actions ("Roll Attack"), as Link learns one and on the pause menu's page of them.
 const ACTION_CARDS: [&str; 2] = ["PaTutorialGuide_00", "PaActionGuide_01"];
 /// The action ring ("Pick Up").

@@ -36,6 +36,8 @@ const BUTTON_BITS: u64 = 0x7;
 /// The ring is to read its flags again at its next update: a prompt shown or given back (the game's own flags have
 /// not changed, so the ring would keep what it drew).
 static REAPPLY: AtomicBool = AtomicBool::new(false);
+/// A change to the buttons can also move the ring's panes. Only the screen's update may move them.
+static PLACES_CHANGED: AtomicBool = AtomicBool::new(false);
 /// The ring's screen at its last update: a new one (a map's) reads a held prompt again.
 static SCREEN: AtomicU64 = AtomicU64::new(0);
 /// The button's hash at the ring's last read: another one has a label of its own, not written yet.
@@ -177,6 +179,9 @@ fn action_update(g: &mut GuestCtx<'_>) {
     let new_screen = SCREEN.swap(screen, Ordering::AcqRel) != screen;
     let device = crate::in_play::device_changed(host_sys::bindings::keyboard_prompts());
     let again = REAPPLY.swap(false, Ordering::AcqRel) || device;
+    if again && PLACES_CHANGED.swap(false, Ordering::AcqRel) {
+        let _ = crate::layouts::place_ring(screen);
+    }
     if again || (new_screen && PROMPT.load(Ordering::Acquire) != 0) {
         let _ = layout::SCREEN_REAPPLY.write(screen, 1);
     }
@@ -210,7 +215,8 @@ fn label_again(screen: u64) {
 }
 
 /// The ring reads its prompt again at its next update: the buttons the prompts go on have changed.
-pub(crate) fn read_again() {
+pub fn read_again() {
+    PLACES_CHANGED.store(true, Ordering::Release);
     REAPPLY.store(true, Ordering::Release);
 }
 
@@ -475,6 +481,101 @@ mod tests {
         assert_eq!(text_after("B"), Some(layout::NO_TEXT), "another button's label: written again");
         assert_eq!(text_after("B"), Some(7));
         assert_eq!(text_after("A"), Some(layout::NO_TEXT), "and back");
+    }
+
+    #[test]
+    fn a_late_controller_moves_the_ring_that_is_already_on_screen() {
+        use crate::layout::menus;
+
+        let _one = fresh();
+        let (table, res, objects, records, panes) =
+            (FRAME, FRAME + 0x200, FRAME + 0x400, FRAME + 0x1000, FRAME + 0x2000);
+        fake::map(records, 0x4000);
+        assert!(menus::SCREEN_LAYOUT.write(SCREEN_AT, SCREEN_AT + 0x400));
+        assert!(menus::OVERLAY_TABLE.write(SCREEN_AT + 0x400, table));
+        assert!(menus::LAYOUT_RES.write(table, res) && menus::LAYOUT_PANES.write(table, panes));
+        assert!(menus::LAYOUT_COUNT.write(table, 48));
+        assert!(menus::RES_NAME.write(res, res + 0x100));
+        fake::write(res + 0x100, b"DoCommand_00\0");
+        assert!(menus::RES_PANE_NAMES.write(res, objects));
+        fake::write_u64(res + 0x28, objects);
+        fake::write_u64(res + 0x38, 48);
+        let pane = |i: u64| panes + i * menus::PANE_SIZE;
+        let rec = |i: u64| records + i * 0x44;
+        let mut buttons = Vec::new();
+        // Each group has three small icons and the active button. The game built all four groups on keyboard.
+        let places = [(80f32, 0f32), (0., -80.), (0., 80.), (-80., 0.)];
+        for (base, order) in [(5, [1, 2, 3, 0]), (16, [0, 2, 3, 1]), (27, [0, 1, 3, 2]), (38, [0, 1, 2, 3])] {
+            for i in base..base + 10 {
+                fake::write_u64(objects + 8 * i, rec(i));
+                for offset in [0x10, 0x14] {
+                    fake::write_u32(rec(i) + offset, 1f32.to_bits());
+                }
+            }
+            for offset in [0x2c, 0x30] {
+                fake::write_u32(rec(base) + offset, 320f32.to_bits());
+            }
+            for (i, b) in (base + 1..=base + 4).zip(order) {
+                let (x, y) = places[b];
+                assert!(menus::OVERLAY_LOCAL_X.write(pane(i), x) && menus::OVERLAY_LOCAL_Y.write(pane(i), y));
+                buttons.push((i, places[b ^ 1]));
+            }
+        }
+        update_asks();
+        // Each background has a cutout for its active button. The game built these pictures on keyboard.
+        let materials = FRAME + 0x6000;
+        fake::map(materials, 0x2000);
+        fake::write_u64(table + 0xf0, materials);
+        let picture = |i: u64| FRAME + 0x900 + i * 0x80;
+        let material = |i: u64| materials + i * 8 * 0xb0;
+        let bases = [5, 16, 27, 38];
+        for ((i, base), index) in (0u64..).zip(bases).zip([8, 0, 24, 16]) {
+            fake::write_u64(pane(base) + 8, picture(i));
+            fake::write_u64(picture(i) + 0x30, material(i));
+            fake::write_u32(rec(base) + 0x3c, 0xffff_0000 | index);
+        }
+        let backgrounds = || [0, 1, 2, 3].map(|i| mem::read_ptr(picture(i), 0x30).unwrap());
+        // The label moves from the left to the top. Its text must start beside the icon now.
+        let (label, link, text) = (pane(46), FRAME + 0x600, FRAME + 0x700);
+        fake::write_u64(label + 8, link);
+        fake::write_u64(link + 8, text);
+        fake::write_u64(text + 8, label);
+        fake::write_u32(text + 0x17c, (2 << 23) | (1 << 25) | (2 << 27) | 7);
+        fake::write(label + 0xa9, &[0x48]);
+        fake::write(rec(46) + 0x39, &[0x49]);
+        // A pad connects. The prompts mod updates the resource and asks the screen to read its buttons again.
+        for &(i, (x, y)) in &buttons {
+            fake::write_u32(rec(i) + 0x1c, x.to_bits());
+            fake::write_u32(rec(i) + 0x20, y.to_bits());
+        }
+        read_again();
+        assert_eq!(update_asks(), 1);
+        for (i, (x, y)) in buttons {
+            assert_eq!(menus::OVERLAY_LOCAL_X.read(pane(i)), Some(x), "pane {i} across");
+            assert_eq!(menus::OVERLAY_LOCAL_Y.read(pane(i)), Some(y), "pane {i} up");
+            assert_ne!(menus::OVERLAY_DIRTY.read(pane(i)).unwrap() & menus::OVERLAY_DIRTY_TRANSFORM, 0);
+            assert!(menus::OVERLAY_DIRTY.write(pane(i), 0));
+        }
+        assert_eq!(update_asks(), 0);
+        assert_eq!(menus::OVERLAY_DIRTY.read(pane(9)), Some(0));
+        assert_eq!(backgrounds(), [1, 0, 3, 2].map(material), "the cutouts follow the active buttons");
+        assert_eq!(fake::read(label + 0xa9, 1), [0x38]);
+        assert_eq!(mem::read::<u32>(text, 0x17c), Some((1 << 25) | 7), "keep vertical alignment and other flags");
+        assert_ne!(menus::OVERLAY_DIRTY.read(label).unwrap() & 0x20000, 0);
+        fake::write(rec(46) + 0x39, &[0x59]);
+        for (base, index) in bases.into_iter().zip([0, 8, 16, 24]) {
+            fake::write_u32(rec(base) + 0x3c, 0xffff_0000 | index);
+        }
+        read_again();
+        assert_eq!(update_asks(), 1);
+        assert_eq!(backgrounds(), [0, 1, 2, 3].map(material), "back to keyboard");
+        fake::write_u32(rec(5) + 0x3c, 8);
+        fake::write_u32(rec(16) + 0x3c, 99);
+        read_again();
+        assert_eq!(update_asks(), 1);
+        assert_eq!(backgrounds(), [0, 1, 2, 3].map(material), "unknown materials leave all four alone");
+        assert_eq!(fake::read(label + 0xa9, 1), [0x48]);
+        assert_eq!(mem::read::<u32>(text, 0x17c), Some((2 << 23) | (1 << 25) | (2 << 27) | 7));
     }
 
     #[test]

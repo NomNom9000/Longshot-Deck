@@ -115,6 +115,8 @@ static struct {
 } pads[MAX_PADS];
 static uint32_t pads_opened;
 static SRWLOCK state_lock = SRWLOCK_INIT;
+static CONDITION_VARIABLE pad_available = CONDITION_VARIABLE_INIT;
+static int64_t pad_ready_ns;   /* under state_lock: -1 during the greeting, 0 without a poller, then the time it can scan */
 static uint64_t state_buttons;
 static int32_t state_stick[4];
 static int state_r2;   /* (longshot) R2's pull, 0 to 1000, the deepest of the pads' (the Hookshot's squeeze, nn_hid.c) */
@@ -1448,6 +1450,7 @@ static void pads_poll(void) {
         state_count = count;
         state_sample_ns = now;
         state_deck_builtin = deck_builtin;
+        const int had_pad = state_name[0] != 0;
         state_name[0] = 0;
         state_type = state_sdl = 0;
         state_switch2_pro = status_pad >= 0 && vibration_switch2_pro(pads[status_pad].vendor, pads[status_pad].product);
@@ -1464,6 +1467,7 @@ static void pads_poll(void) {
                 state_sdl = sdl;
                 break;
             }
+        if (!had_pad && state_name[0]) WakeAllConditionVariable(&pad_available);
         ReleaseSRWLockExclusive(&state_lock);
 }
 
@@ -1502,12 +1506,6 @@ static int pads_step(int state) {
     return state;
 }
 
-static DWORD WINAPI pad_main(void *arg) {
-    (void)arg;
-    hos_host_thread_register_self("gamepads (SDL)");
-    for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
-    return 0;
-}
 #ifndef _WIN32
 int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 /* (linux) SDL also runs the window (host/posix/display_sdl.c), and its event queue is not for two threads. Polled
@@ -1516,9 +1514,34 @@ int hos_display_owns_sdl(void);   /* host/posix/display_sdl.c */
 static volatile LONG pads_loaded;
 void hos_sdl_pads_pump(void) {
     static int state;   /* 0 not started, 1 polling, -1 not available */
-    if (state >= 0 && pads_loaded) state = pads_step(state);
+    if (state >= 0 && __atomic_load_n(&pads_loaded, __ATOMIC_ACQUIRE)) state = pads_step(state);
 }
 #endif
+
+static void pad_readiness(int64_t when) {
+    AcquireSRWLockExclusive(&state_lock);
+    pad_ready_ns = when;
+    if (when >= 0) WakeAllConditionVariable(&pad_available);
+    ReleaseSRWLockExclusive(&state_lock);
+}
+
+static DWORD WINAPI pad_main(void *arg) {
+    (void)arg;
+    /* The builder's greeting can block. Only local SDL needs the window thread to pump events. */
+    const int remote = game_builder_pads_remote();
+    pad_readiness(hos_now_ns());
+#ifdef _WIN32
+    (void)remote;
+#else
+    if (!remote && hos_display_owns_sdl()) {
+        __atomic_store_n(&pads_loaded, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+#endif
+    hos_host_thread_register_self("gamepads (SDL)");
+    for (int state = 0; (state = pads_step(state)) > 0;) Sleep(4);
+    return 0;
+}
 
 /* The last poll's state as one (hos_sdl_pads): under its lock, by its own time, the buttons ORed in, the larger sticks
    kept, the Deck's built-in input and (longshot) R2's pull (0 to 1000, the Hookshot's) and the touchpad's Map and Pause
@@ -1544,38 +1567,40 @@ static int pads_state_take(uint64_t *buttons, int32_t stick[4], int *deck_builti
     return n;
 }
 
+/* Start discovery without waiting for the builder or reading any input on the calling thread. */
+void hos_sdl_pads_start(void) {
+    static volatile LONG started;
+    if (!__atomic_load_n(&started, __ATOMIC_ACQUIRE) && !InterlockedExchange(&started, 1)) {
+        if (env_on("HOS_NO_SDL")) {
+            headset_without_sdl();
+            return;
+        }
+        if (!hos_sdl_load()) {
+            hos_log("hid: no SDL beside the exe or on the system: only XInput controllers (Xbox pads) work");
+            headset_without_sdl();
+            return;
+        }
+        pad_readiness(-1);
+        const HANDLE t = CreateThread(NULL, 0, pad_main, NULL, 0, NULL);
+        if (t) CloseHandle(t);
+        else {
+            pad_readiness(0);
+            InterlockedExchange(&started, 0);   /* The next input read can try again. */
+        }
+    }
+}
+
 /* The controllers' merged state (nn_hid.c): ORs their inputs in (1 << HOS_PAD_*), keeps the larger stick
-   deflections; returns how many controllers SDL has open. Starts the SDL thread on the first call. When
+   deflections; returns how many controllers SDL has open. When
    deck_builtin_input is not NULL it is set to whether the Deck's built-in controls gave gameplay input in that same
    poll (host/steam_pads.h), and (longshot) r2_pull to R2's pull (0 to 1000, the Hookshot's) and touch_presses to the
    touchpad's Map and Pause press (1 Minus, 2 Plus) when not NULL: read under this lock, so they and the buttons describe one
    poll (pads_state_take) */
 int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses) {
-    static volatile LONG started;
     if (deck_builtin_input) *deck_builtin_input = 0;
     if (r2_pull) *r2_pull = 0;
     if (touch_presses) *touch_presses = 0;
-    if (!started && !InterlockedExchange(&started, 1)) {
-        if (env_on("HOS_NO_SDL")) {
-            headset_without_sdl();
-            return 0;
-        }
-        if (!hos_sdl_load()) {
-            hos_log("hid: no SDL beside the exe or on the system: only XInput controllers (Xbox pads) work");
-            headset_without_sdl();
-            return 0;
-        }
-#ifdef _WIN32
-        CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (a Switch 2 Pro over USB: the builder's, build_core::switch2) */
-#else
-        if (game_builder_pads_remote())
-            CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (the builder's pads: no SDL of the game's pumped) */
-        else if (hos_display_owns_sdl())
-            InterlockedExchange(&pads_loaded, 1);   /* (the window's thread polls: hos_sdl_pads_pump) */
-        else
-            CreateThread(NULL, 0, pad_main, NULL, 0, NULL);   /* (no window: nothing else pumps SDL) */
-#endif
-    }
+    hos_sdl_pads_start();
     return pads_state_take(buttons, stick, deck_builtin_input, r2_pull, touch_presses);
 }
 
@@ -1601,14 +1626,31 @@ int hos_sdl_motion_history(HosMotionSample *out, int max) {
 }
 /* (the Insert menu's Motion controls row) 0 no controller, 1 controllers with no gyroscope, 2 one with a gyroscope */
 int hos_sdl_gyro_status(void) { return (int)gyro_status; }
-/* The first open controller's name into out ("" with none), its type into *type (hos_prompts_type_of_pad; 0 with none, or
+/* Wait until the first pad arrives or the deadline passes. A zero deadline reads the current state at once.
+   The first open controller's name into out ("" with none), its type into *type (hos_prompts_type_of_pad; 0 with none, or
    unknown) and that SDL into *sdl (3, 2; 0 with none), each when not NULL */
-void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl) {
+void hos_sdl_pad_wait(int64_t deadline_ns, char *out, size_t cap, int *type, int *sdl) {
     AcquireSRWLockShared(&state_lock);
+    while (deadline_ns && !state_name[0]) {
+        /* Before discovery moved to the worker, the builder greeting finished before the 1.5 s wait.
+           Bound a pending greeting by its three-second timeout (builder_link/pads.rs). Its wake gives
+           us the actual start of scanning, even if the font request came in first. */
+        int64_t end = deadline_ns;
+        if (pad_ready_ns < 0) end += 3000000000LL;
+        else if (pad_ready_ns + HOS_PAD_DISCOVERY_NS > end) end = pad_ready_ns + HOS_PAD_DISCOVERY_NS;
+        const int64_t left = end - hos_now_ns();
+        if (left <= 0) break;
+        const DWORD ms = (DWORD)((left + 999999) / 1000000);
+        if (!SleepConditionVariableSRW(&pad_available, &state_lock, ms, CONDITION_VARIABLE_LOCKMODE_SHARED)) break;
+    }
     snprintf(out, cap, "%s", state_name);
     if (type) *type = state_type;
     if (sdl) *sdl = state_sdl;
     ReleaseSRWLockShared(&state_lock);
+}
+
+void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl) {
+    hos_sdl_pad_wait(0, out, cap, type, sdl);
 }
 
 /* (longshot) whether the controller used last is a Switch 2 Pro Controller: the Controller page names the back buttons

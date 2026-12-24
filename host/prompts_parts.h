@@ -14,6 +14,9 @@
 #include "../game/game.h"   /* (game_binding: the controls) */
 #include "../gpu/vk/vk_api.h"   /* (HOS_PROMPT_*, HOS_SW_*, HOS_PAD_*, HOS_BIND_*; game.h's GamePromptsRun) */
 
+/* Give the builder time for its second controller scan or its first retry. */
+#define HOS_PAD_DISCOVERY_NS 1500000000LL
+
 static inline uint32_t rd32le(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
 static inline void wr32le(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8), p[2] = (uint8_t)(v >> 16), p[3] = (uint8_t)(v >> 24);

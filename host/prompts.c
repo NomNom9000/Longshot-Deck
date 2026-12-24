@@ -52,7 +52,8 @@ uint8_t *hos_zs_read_romfs(const char *rel, size_t *n, size_t limit);   /* zs.c 
 uint8_t *hos_zs_decode(const uint8_t *z, size_t zn, size_t *n, size_t limit);
 int hos_zs_romfs_stream(const char *rel, int (*fn)(void *arg, const uint8_t *piece, size_t n), void *arg);
 int hos_zs_keep(const char *path, const uint8_t *data, size_t n);   /* zs.c: hos_zs_write, nothing written when the file holds that */
-int hos_sdl_pads(uint64_t *buttons, int32_t stick[4], int *deck_builtin_input, int *r2_pull, int *touch_presses);   /* pad_sdl.c */
+void hos_sdl_pads_start(void);   /* pad_sdl.c */
+void hos_sdl_pad_wait(int64_t deadline_ns, char *out, size_t cap, int *type, int *sdl);
 void hos_sdl_pad_first(char *out, size_t cap, int *type, int *sdl);
 
 #define FONT_PATH "font2/scalable/external.nin_ounce_nvn2.bfotf.zs"   /* (as hos_mods_romfs's keys: lower case) */
@@ -188,10 +189,25 @@ static void find_built(const char *dir) {
     free(font);
 }
 
+static int configured_face(void) {
+    const int choice = HOS_SETTING_START(button_prompts, 0);
+    return choice >= 1 && choice <= HOS_PROMPT_N ? choice - 1 : -1;
+}
+
+/* Either the icons or the action ring layout can need the first pad. Keep the first deadline across file
+   requests. The poller accounts for any time spent waiting for the builder to answer. */
+static volatile LONG64 auto_deadline_ns;
+static int64_t start_auto(int chosen) {
+    if (chosen >= 0 && (chosen == HOS_PROMPT_KEYBOARD || HOS_SETTING_START(layout_preset, 5) != 5)) return 0;
+    hos_sdl_pads_start();
+    const LONG64 deadline = hos_now_ns() + HOS_PAD_DISCOVERY_NS;
+    const LONG64 old = InterlockedCompareExchange64(&auto_deadline_ns, deadline, 0);
+    return old ? old : deadline;
+}
+
 /* HOS_PROMPT_* (faces[]) */
 static int choose_face(const char *dir) {
     char path[MAX_PATH];
-    int choice = 0;
     snprintf(path, sizeof path, "%sprompts/keyboard", dir);
     keyboard_built = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
     game_prompts_keyboard_built(keyboard_built);   /* (the texts' sticks: game_core::prompts) */
@@ -200,20 +216,12 @@ static int choose_face(const char *dir) {
     find_built(dir);
     if (!n64_a_built)
         hos_log("prompts: this build has no N64 A for the staff (made before it, or without the notes' textures): N64 ocarina button prompts show the notes as bound");
-    choice = HOS_SETTING_START(button_prompts, 0);   /* (the start's: the game's settings, host/game_settings.h) */
-    const int chosen = choice >= 1 && choice <= HOS_PROMPT_N ? choice - 1 : -1;
-    /* (the automatic layout, 5, needs the controller too: setup) */
-    if (chosen >= 0 && (chosen == HOS_PROMPT_KEYBOARD || HOS_SETTING_START(layout_preset, 5) != 5)) return chosen;
-    /* Auto: the first controller SDL opens (it scans every second: up to 1.5 s for one, at the game's start) */
+    const int chosen = configured_face();
+    const int64_t deadline = start_auto(chosen);
+    if (!deadline) return chosen;
     char name[128] = "";
     int type = 0, sdl = 0;
-    uint64_t b = 0;
-    int32_t s[4] = {0};
-    for (int i = 0; i < 30 && !name[0]; i++) {
-        hos_sdl_pads(&b, s, NULL, NULL, NULL);
-        hos_sdl_pad_first(name, sizeof name, &type, &sdl);
-        if (!name[0]) Sleep(50);
-    }
+    hos_sdl_pad_wait(deadline, name, sizeof name, &type, &sdl);
     if (chosen >= 0) return chosen;
     const int face = auto_face(name, sdl, type);
     if (type == HOS_PAD_TYPE_XBOX_BUTTONS)
@@ -375,6 +383,13 @@ static int sizes(const char *key, const char *mod, char *out, size_t cap) {
     return state == 2 ? 1 : state == 3 ? 0 : -1;
 }
 
+static int prompt_dir(char *dir, size_t cap) {
+    char path[MAX_PATH];
+    if (!asset_dir(dir, cap)) return 0;
+    snprintf(path, sizeof path, "%sprompts", dir);
+    return GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
+}
+
 static volatile LONG setup_state;   /* setup's: 0 not looked, 1 looking, 2 prompts, 3 none */
 
 /* the game folder and the face, found once; 0 when the folder has no prompts/ (built before them: the game's own icons) */
@@ -382,12 +397,7 @@ static int setup(char *dir, size_t cap, int *face) {
     static char d[MAX_PATH];
     static int f;
     if (InterlockedCompareExchange(&setup_state, 1, 0) == 0) {
-        char path[MAX_PATH];
-        int ok = asset_dir(d, sizeof d);
-        if (ok) {
-            snprintf(path, sizeof path, "%sprompts", d);
-            ok = GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES;
-        }
+        const int ok = prompt_dir(d, sizeof d);
         if (ok) {
             f = choose_face(d);
             game_binds_auto_layout();   /* (the controller is known now, and no prompt file has been served yet) */
@@ -1426,9 +1436,10 @@ int hos_prompts_romfs(const char *key, const char *mod, char *out, size_t cap) {
     volatile LONG *const state = romfs_state;
     const size_t kn = strlen(key);
     if (!strncmp(key, SIZES_PATH, sizeof SIZES_PATH - 1) && kn > 14 && !strcmp(key + kn - 14, ".rsizetable.zs")) {
-        char dir[MAX_PATH];   /* (the game's own size table with room for the font, larger than its: own_sizes) */
-        int face;
-        if (!setup(dir, sizeof dir, &face)) return 0;
+        /* Every face uses the same font size. Let the game load until a prompt actually needs the controller. */
+        char dir[MAX_PATH];
+        if (!prompt_dir(dir, sizeof dir)) return 0;
+        (void)start_auto(configured_face());
         if (!opened_table[0]) snprintf(opened_table, sizeof opened_table, "%s", key);
         if (mod) return sizes(key, mod, out, cap) > 0;
         return own_sizes(key, out, cap) > 0;

@@ -45,10 +45,15 @@ static LONG InterlockedCompareExchange(volatile LONG *at, LONG new_value, LONG e
 
 static void InterlockedExchange(volatile LONG *at, LONG new_value) { *at = new_value; }
 static void Sleep(int ms) { (void)ms; assert(!"unexpected wait in serial fixture"); }
-static int setup(char *dir, size_t cap, int *face) {
+static int configured_face(void) { return HOS_PROMPT_PS5; }
+static int64_t start_auto(int chosen) { (void)chosen; return 0; }
+static int prompt_dir(char *dir, size_t cap) {
     snprintf(dir, cap, "%s", setup_dir);
-    *face = HOS_PROMPT_PS5;
     return 1;
+}
+static int setup(char *dir, size_t cap, int *face) {
+    *face = HOS_PROMPT_PS5;
+    return prompt_dir(dir, cap);
 }
 static int sizes(const char *k, const char *m, char *out, size_t cap) {
     (void)k; (void)m; (void)out; (void)cap; return 0;

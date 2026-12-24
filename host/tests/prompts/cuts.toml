@@ -8,7 +8,8 @@ block = "enum { HOS_SW_A"
 
 [prompts_texture_runs]
 source = "host/prompts.c"
-parts = [{block = "static uint8_t *font_read("}, {block = "static int bin_has("}, {between = ["static int n64_a_built;", "/* HOS_PROMPT_* (faces[]) */"]}, {block = "static void add_run("}, {block = "static Run *texture_runs("},
+parts = [{block = "static uint8_t *font_read("}, {block = "static int bin_has("}, {between = ["static int n64_a_built;", "static void find_built("]},
+         {block = "static void find_built("}, {block = "static void add_run("}, {block = "static Run *texture_runs("},
          {block = "static int note_row_input("}, {block = "static int default_pad("}, {block = "static void drawn_on("},
          {block = "static const int *note_binds("}, {block = "static const int *letter_binds("},
          {block = "static void ring_places("}]
@@ -260,6 +261,35 @@ replace = [["o->h = fnv(o->h, kept, sizeof kept);", ""]]
 [[prompts_layout_runs.mutant]]
 name = "the ring written where the game has it"
 replace = [["(ring_moved && placed < 4", "(placed < 4"]]
+
+[prompts_auto_startup]
+source = "host/prompts.c"
+parts = [{block = "static int configured_face("}, {block = "static int64_t start_auto("}, {block = "static int choose_face("},
+         {block = "static int prompt_dir("}, {block = "static int setup("}, {block = "int hos_prompts_romfs("}]
+
+[[prompts_auto_startup.mutant]]
+name = "start a new wait at the font"
+replace = [["(void)start_auto(configured_face());", ""]]
+
+[[prompts_auto_startup.mutant]]
+name = "wait while opening the size table"
+replace = [["(void)start_auto(configured_face());", "int face; if (!setup(dir, sizeof dir, &face)) return 0;"]]
+
+[[prompts_auto_startup.mutant]]
+name = "forget the automatic layout with fixed controller icons"
+replace = [["chosen == HOS_PROMPT_KEYBOARD || HOS_SETTING_START(layout_preset, 5) != 5", "chosen >= 0"]]
+
+[prompts_auto_wait]
+source = "host/pad_sdl.c"
+block = "void hos_sdl_pad_wait("
+
+[[prompts_auto_wait.mutant]]
+name = "give up after a spurious wake"
+replace = [["while (deadline_ns && !state_name[0])", "for (int attempt = 0; attempt < 1 && deadline_ns && !state_name[0]; ++attempt)"]]
+
+[[prompts_auto_wait.mutant]]
+name = "count the builder greeting against the first controller scan"
+replace = [["const int64_t left = end - hos_now_ns();", "const int64_t left = deadline_ns - hos_now_ns();"]]
 
 # (batch 33-34: the Guide's start-up files)
 [prompts_guide_startup]

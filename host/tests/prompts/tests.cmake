@@ -15,6 +15,7 @@ set(ls_textures_cache "${CMAKE_BINARY_DIR}/prompts_textures_cache")
 file(MAKE_DIRECTORY "${ls_textures_cache}")
 ls_test(prompts_textures_cache SOURCES textures_cache.c "${REPO}/host/prompts_cache.c" NO_DOCTEST CUTS prompts_textures_file ARGS "${ls_textures_cache}"
         INCLUDES $<$<NOT:$<PLATFORM_ID:Windows>>:${REPO}/host/posix> FLAGS -std=gnu11 WARN)
+ls_test(prompts_auto_startup SOURCES auto_startup.c NO_DOCTEST CUTS prompts_auto_wait prompts_auto_startup FLAGS -std=c11 WARN)
 foreach(c admit "Input 2 only" "early archive" "early font override" "staging fails" "overridden resources" "custom locale"
           "filesystem overlay" "long folder")
   string(REPLACE " " "_" n "${c}")

@@ -442,6 +442,7 @@ pub unsafe extern "C" fn game_prompts_layouts_write(
     // SAFETY: the caller's contract.
     let rs = unsafe { runs(rs, n) };
     let Some(p) = sysmod_prompts::layouts_write(&rs) else { return 0 };
+    game_core::action_prompt::read_again();
     // SAFETY: the caller's contract.
     unsafe { put_out(p, written, put_back, outside) };
     1

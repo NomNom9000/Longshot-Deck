@@ -49,3 +49,44 @@ pub const COMMANDS_FILE: &str = "LayoutMsg/DoCommand_00.msbt";
 pub const EMPTY: &str = "Empty";
 /// The most bytes a command's name has (the game keeps it in a String64: 63 and its end).
 pub const COMMAND_MAX: usize = 63;
+
+/// The four groups in DoCommand_00, in the same order as build-assets' ring_entries.
+/// Each starts with a 320 by 320 base, then three letters, the active button and its five children.
+pub const BASES: [u64; 4] = [5, 16, 27, 38];
+/// The base's material index in its pane record.
+pub const MATERIAL_INDEX: Field<u16> = Field::new(0x3c);
+/// The live layout's material array.
+pub const MATERIALS: Field<u64> = Field::new(0xf0);
+/// The stride of the live materials.
+pub const MATERIAL_SIZE: u64 = 0xb0;
+/// A picture pane's drawing data.
+pub const PICTURE: Field<u64> = Field::new(8);
+/// The material the picture draws with, in the layout's own array.
+pub const PICTURE_MATERIAL: Field<u64> = Field::new(0x30);
+/// The base width in the layout resource.
+pub const WIDTH: Field<f32> = Field::new(0x2c);
+/// The base height in the layout resource.
+pub const HEIGHT: Field<f32> = Field::new(0x30);
+/// The horizontal scale of a base or banner in the resource.
+pub const SCALE_X: Field<f32> = Field::new(0x10);
+/// The vertical scale of a base or banner in the resource.
+pub const SCALE_Y: Field<f32> = Field::new(0x14);
+/// The anchor of a label in the layout resource.
+pub const ANCHOR: Field<u8> = Field::new(0x39);
+/// The anchor the game copied into a live pane.
+pub const LIVE_ANCHOR: Field<u8> = Field::new(0xa9);
+/// A text pane's link to its text box, as on the pause menu.
+pub const TEXT_LINK: Field<u64> = Field::new(8);
+/// The text box at the other end of the link.
+pub const LINK_BOX: Field<u64> = Field::new(8);
+/// The text box's back pointer to its pane.
+pub const BOX_PANE: Field<u64> = Field::new(8);
+/// The text box packs the resource's two horizontal alignments at bits 23 and 27.
+/// The vertical alignment between them stays the same on both sides of the ring.
+pub const BOX_STYLE: Field<u32> = Field::new(0x17c);
+/// The two horizontal alignment fields in the text style.
+pub const HORIZONTAL: u32 = (3 << 23) | (3 << 27);
+/// Both fields set to right alignment for the button on the left.
+pub const RIGHT_ALIGNED: u32 = (2 << 23) | (2 << 27);
+/// The dirty flags to lay out and draw a label again.
+pub const RELAYOUT_TEXT: u32 = 0x20000 | 0x100000;
