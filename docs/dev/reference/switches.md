@@ -644,7 +644,7 @@ They were the switches `RX_VK_SHADOW_BIAS`, `RX_VK_CASCADE_BIAS` (and its log, `
 |---|---|
 | `HOS_VCORES=0` | No virtual cores |
 | `HOS_CORES=<1..8>` | The cores the game sees. Defaults to 8 when Windows or Linux reports at least 8 logical processors, otherwise 6; when unset, a game can override that default with its own configured count. |
-| `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Windows CPUs whose L3 caches differ, unless `=1`) |
+| `HOS_RESERVE_CORE=0/1` | Keep a core for the replay (one is kept with 8 or more logical processors, but none on Steam Deck or Windows CPUs whose L3 caches differ unless `=1`) |
 | `RX_VK_RT_HOME=0/1/strict`, `RX_VK_RT_HOME_MS=<1..1000>` | Windows: the render thread kept to the reserved core, with a guard that lets it move for a while when another program holds that core off it (on by default: unset is `1`; `RX_VK_RT_HOME_MS`, 4, is the guard's threshold). `0` is the kill switch, the placement before (#838: the core its ideal processor, free to move to every core of the fastest kind); `strict` keeps it there with no guard, for measuring. Nothing elsewhere ([threads](threads.md#where-the-threads-run)) |
 | `RX_VK_QUEUE_PRIORITY=low\|medium\|high\|realtime\|off` | Game queue priority (Debug tab): the replay's queue's global priority for the run, at any level its queue family lists and on any driver, frame generation's row then taking no restart; the row is locked while it is set |
 | `HOS_AB=<switch>=<value>[,<s>[,<warm-up s>]]` | Alternate a switch within one run for an A/B ([developing](../developing.md#an-ab-within-one-run)) |

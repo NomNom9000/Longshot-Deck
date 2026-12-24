@@ -177,6 +177,8 @@ The barrier bookkeeping is the recording thread's own (`vk_work.h`: `work_epoch`
 
 - **The render thread** is pinned to the core the host keeps from the game's threads (`host/hos_thread.c`, on machines
   with 8 or more logical processors; on a hybrid CPU the last core of the fastest kind; `HOS_RESERVE_CORE=0`: none).
+  A Steam Deck uses no reserved replay core by default because reserving one of its 4 physical cores leaves too little
+  CPU for the guest and renderer together. Set `HOS_RESERVE_CORE=1` explicitly to opt into the reserve on a Deck.
   On Windows it is kept to that core with a guard (`RX_VK_RT_HOME` unset or `1`, the default since 2026-11-27;
   `rt_place` and `rt_home_frame` in `gpu/vk/vk_replay.cpp`, the rule in `gpu/vk/rt_pin.h`). Kept to the core alone
   with no guard, another program's priority-15 thread held it off for 30-40 ms at a time (#838), so from #838 to the

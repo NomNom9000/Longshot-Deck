@@ -492,9 +492,11 @@ const bool rec_thread_hook = (::mkwvk::rec::g_thread_start_hook = [] {
 #ifdef TRACY_ENABLE
     HT_THREAD_NAME("mkw_vk recorder");
 #endif
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    SetThreadPriority(GetCurrentThread(),
+                      dev.policy.deck_ultra ? THREAD_PRIORITY_NORMAL : THREAD_PRIORITY_ABOVE_NORMAL);
     const char* pin = getenv("RX_VK_RECORDER_PIN");
-    if (!pin) pin = dev.policy.gpu_clock_adapt ? "next" : nullptr;
+    if (!pin) pin = dev.policy.deck_ultra ? "none"
+                                          : dev.policy.gpu_clock_adapt ? "next" : nullptr;
     if (!pin || !*pin || env_value_off(pin) || !strcmp(pin, "none")) return;
     const uint64_t reserved = host && host->reserved_cpus ? host->reserved_cpus() : 0;
     uint64_t m = 0;
