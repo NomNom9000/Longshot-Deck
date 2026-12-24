@@ -625,6 +625,30 @@ static int callbacks_pick(int on) {
     return 1;
 }
 
+/* (host_mark_older's mark: every walk takes it, with bit 31; beside a store's mark, or under a later one, it is the store's) */
+static int older_marks(void) {
+    const uint64_t r[1][2] = {{0, 64ull << 12}}, at = 3ull << 12 | 0x10;
+    for (int how = 0; how < 3; how++) {   /* (alone; after a store's; before one) */
+        for (int which = 0; which < 2; which++) {
+            memset(a64_dirty, 0, sizeof a64_dirty);
+            if (how == 1) lifted_mark(at, 8);
+            host_mark_older((const uint8_t *)A64_MEM + at);
+            if (how == 2) lifted_mark(at, 8);
+            const int seen = host_page_written(3), none = host_page_written(4);
+            uint32_t *pages = 0;
+            const int64_t n = which ? host_collect(&pages) : host_collect_in(r, 1, &pages);
+            const uint32_t got = n == 1 ? pages[0] : 0;
+            free(pages);
+            if (got != (how ? 3u : 3u | 1u << 31) || (how ? !(seen & 1) : seen != 2) || none || a64_dirty[3]) {
+                printf("an older mark %s: %lld pages, page %08x, its mark %d\n",
+                       how == 0 ? "alone" : how == 1 ? "after a store's" : "before a store's", (long long)n, got, seen);
+                return 0;
+            }
+        }
+    }
+    return 1;
+}
+
 #ifdef _WIN32
 __declspec(dllimport) int __stdcall SetEnvironmentVariableA(const char *name, const char *value);
 /* (_putenv_s removes a variable given "": the process's block is set to "" too, so the run below sees it set and empty) */
@@ -686,7 +710,7 @@ static int checks(void) {
        test can rely on; the rounds and seams above are the checks of both) */
     if (!bad) printf("threads: not run (%s)\n", FIXTURE_THREADS ? "the word walk's plain loads" : "a build without the fixture's threads");
 #endif
-    if (!bad && !callbacks_pick(1)) bad = 1;
+    if (!bad && (!callbacks_pick(1) || !older_marks())) bad = 1;
     return bad;
 }
 

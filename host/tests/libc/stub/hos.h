@@ -27,4 +27,5 @@ static int hos_hle_stats = 1;
 static inline void hos_hle_counted(HleCount *h, void (*fn)(Ctx *c), Ctx *c) { h->calls++; fn(c); }
 void written(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) written((p), (n))
+#include "cut/libc_writing.inc"
 static inline void *hos_guest_range(uint64_t a, uint64_t n) { return a < WINDOW && n <= WINDOW - a ? GP(a) : (void *)0; }

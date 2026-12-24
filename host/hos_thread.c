@@ -950,6 +950,13 @@ static DWORD WINAPI thread_main(void *p) {
     return 0;
 }
 
+/* (longshot) A thread's or fiber's stack, as the game hands it over: its pages marked. The stores through SP mark nothing
+   (builder/crates/passes/src/marks.rs), so the renderer's write-back of an evicted texture that had this memory before would
+   take it for unused and put texels over a sleeping thread's frames (gpu/vk/vk_memory.cpp memory_publish) */
+static void stack_given(uint64_t stack, uint64_t size) {
+    if (stack && size && hos_guest_range(stack, size)) HOS_WRITTEN(GP(stack), (size_t)size);
+}
+
 HosThread *hos_thread_create(uint64_t guest_tt, uint64_t entry, uint64_t arg, uint64_t stack, uint64_t stack_size,
                              int priority, int core) {
     HosThread *t = (HosThread *)calloc(1, sizeof *t);
@@ -958,6 +965,7 @@ HosThread *hos_thread_create(uint64_t guest_tt, uint64_t entry, uint64_t arg, ui
     t->arg = arg;
     t->stack = stack;
     t->stack_size = stack_size;
+    stack_given(stack, stack_size);
     t->priority = priority;
     t->ideal_core = core;
     t->id = InterlockedIncrement64(&next_id);
@@ -2381,6 +2389,7 @@ HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {
     hos_setjmp_forget(&f->ctx);   /* (a fiber set up again: its setjmp slots were the old one's) */
     memset(&f->ctx, 0, sizeof f->ctx);
     f->fn = ARG(1), f->arg = ARG(2), f->stack = ARG(3), f->size = ARG(4);
+    stack_given(f->stack, f->size);
     f->started = f->done = 0;
     f->host = CreateFiberEx(64 << 10, 64 << 20, FIBER_FLAG_FLOAT_SWITCH, fiber_main, f);
     if (!f->host) hos_fatal(c, "CreateFiberEx failed (%lu)", GetLastError());

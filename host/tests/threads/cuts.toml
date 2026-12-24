@@ -262,6 +262,25 @@ replace = [["if (threads[i]->guest_tt == guest_tt && (!r || threads[i]->id > r->
 name = "oldest id"
 replace = [["(!r || threads[i]->id > r->id)", "(!r || threads[i]->id < r->id)"]]
 
+# (stack_given: a thread's and a fiber's stack marked when the game hands it over)
+[stack_given]
+source = "host/hos_thread.c"
+parts = [{block = "static void stack_given(uint64_t stack, uint64_t size) {"},
+         {between = ["HosThread *hos_thread_create(uint64_t guest_tt,", "void hos_thread_start(HosThread *t) {"]},
+         {block = "HLE(_ZN2nn2os15InitializeFiberEPNS0_9FiberTypeEPFS2_PvES3_S3_mi) {"}]
+
+[[stack_given.mutant]]
+name = "a thread's stack not marked"
+replace = [["    stack_given(stack, stack_size);\n", ""]]
+
+[[stack_given.mutant]]
+name = "a fiber's stack not marked"
+replace = [["    stack_given(f->stack, f->size);\n", ""]]
+
+[[stack_given.mutant]]
+name = "the range not checked"
+replace = [[" && hos_guest_range(stack, size)", ""]]
+
 # (thread_wake_cleanup: hos_thread_destroy's handles)
 [thread_destroy]
 source = "host/hos_thread.c"

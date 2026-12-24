@@ -148,7 +148,11 @@ pub(crate) unsafe fn hos_free(p: *mut c_void) {
 }
 
 pub(crate) unsafe fn hos_guest_mark(a: u64, size: c_uint) {
-    with(|h| h.marks.push((a, u64::from(size))));
+    let held = super::range(a, u64::from(size)).map_or_else(Vec::new, |_| super::read(a, size as usize));
+    with(|h| {
+        h.marks.push((a, u64::from(size)));
+        h.held.push(held);
+    });
 }
 
 /// No other thread wakes the stand-in's wait: 1 (as a wake) when the word does not hold `expected` already, else 0 (as

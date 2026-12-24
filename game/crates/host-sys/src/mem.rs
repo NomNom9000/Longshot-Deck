@@ -132,6 +132,18 @@ pub fn mark(addr: u64, len: u64) {
     }
 }
 
+/// Before a write of more than a page: its pages marked now as well (`hos_writing`, host/hos.h). [`mark`] comes after the
+/// whole of it, and until then the renderer's write-back of an evicted texture took the memory for its own. Never
+/// instead of the mark after.
+#[inline]
+pub fn writing(addr: u64, len: u64) {
+    if len > 4096 {
+        mark(addr, len);
+        // (no byte of the write seen before its mark)
+        core::sync::atomic::fence(core::sync::atomic::Ordering::Release);
+    }
+}
+
 /// Sleeps while the aligned 32-bit guest word at `addr` holds `expected`, at most `ms` milliseconds (`None`: no
 /// limit): `true` when woken or the word changed, `false` when the time ran out (or the system has no such wait, or
 /// `addr` is no aligned word of the window). A wake may be spurious: read the word again.

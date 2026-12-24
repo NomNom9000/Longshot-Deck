@@ -1,6 +1,11 @@
 // No host code fills or copies guest memory without marking it written (hos_guest_fill/copy, or HOS_WRITTEN after it in
 // the same function), unless ALLOWED says why the renderer never reads the target: an unmarked write is invisible to its
-// mirror, captures and write-back shadow (three such writes zeroed imported pages at a free). Scans host/*.c and game/*.c.
+// mirror, captures and write-back shadow (three such writes zeroed imported pages at a free). And none that can be longer than
+// a page without announcing it first (hos_writing, just above it in the same function; LATE has the ones that need not): the
+// renderer took the memory of a file being read for unused. Scans host/*.c and game/*.c. It does not see a destination that is
+// a parameter or a struct's field (nn_libc.c's pieces: host/tests/libc), a writer FILL does not name, or one whose GP( is on
+// another line, and takes any hos_writing just above a write for its own. The game side's Rust is not scanned: its long writes go
+// through guest::write_bytes, the mods' copy_in and the occlusion raster, each with a test of its own, and the cloth's outputs.
 #include "check.h"
 #include "source_text.h"
 #include <algorithm>
@@ -10,13 +15,19 @@
 #include <set>
 
 namespace {
-const std::string ACC = "(?:GP|A64_PTR|P|PN|gw|g2h|hos_guest_range)", CASTS = "(?:\\([^()]*\\)\\s*)*";
+const std::string ACC = "(?:GP|A64_PTR|P|PN|gw|g2h|hos_guest_range|nvn_gpu_host)", CASTS = "(?:\\([^()]*\\)\\s*)*";
 const std::regex CALL("\\b(memset|memcpy|memmove)\\s*\\("), MARK("\\b(?:HOS_WRITTEN|hos_mark_written|host_mark_written)\\s*\\(");
 const std::regex DIRECT("\\s*" + CASTS + "(?:" + ACC + "\\s*\\(|(?:A64_MEM|hos_guest_base\\s*\\(\\s*\\))\\s*\\+)");
 const std::regex LOCAL("\\s*" + CASTS + "([A-Za-z_]\\w*)\\b(?!\\s*\\()");
 const std::regex ASSIGN("([A-Za-z_]\\w*)\\s*=\\s*(?:[^;?]*\\?\\s*)?" + CASTS + ACC + "\\s*\\(");
 
-struct Write { int line; std::string text; bool marked; };
+// (the ones that fill guest memory from outside: a file, a compressed stream, an image)
+const std::regex FILL("\\b(?:(?:hos_romfs_file_read|ReadFile|ZSTD_decompress\\w*|hos_random_bytes)\\s*\\(.*\\bGP\\(|rx_nvn_read_texels\\s*\\([^)]*\\);)");
+const std::regex ANNOUNCED("\\bhos_writing\\s*\\(");
+// (a call's last argument, n bytes that are a number or a sizeof: a page at most, as written here)
+const std::regex SMALL(",\\s*(?:\\d{1,3}|0x[0-9A-Fa-f]{1,3}|sizeof\\s*(?:\\([^()]*\\)|\\*?\\s*[\\w.>-]+))\\s*$");
+
+struct Write { int line; std::string text; bool marked, announced; };
 
 // The bulk writes of guest memory in a source; a function ends at a } in the first column, as host/ writes them.
 std::vector<Write> scan(const std::string& text) {
@@ -39,19 +50,27 @@ std::vector<Write> scan(const std::string& text) {
                 if (!std::regex_search(line, std::regex("\\bconst\\b[^;,=()]*\\*\\s*" + name + "\\s*="))) locals.emplace(name, i);
                 at = pos + m.length(0);
             }
-            bool hit = false;
+            bool hit = false, small = true;
             for (auto c = std::sregex_iterator(line.begin(), line.end(), CALL); c != std::sregex_iterator(); ++c) {
                 const std::string dest = line.substr(c->position(0) + c->length(0));
                 std::smatch l;
                 const bool local = std::regex_search(dest, l, LOCAL, std::regex_constants::match_continuous);
                 if (std::regex_search(dest, DIRECT, std::regex_constants::match_continuous) ||
-                    (local && locals.count(l[1]) && locals[l[1]] <= i))
+                    (local && locals.count(l[1]) && locals[l[1]] <= i)) {
                     hit = true;
+                    size_t end = 0;   // (this call's arguments, to its own ')')
+                    for (int depth = 1; end < dest.size() && (depth += (dest[end] == '(') - (dest[end] == ')')); end++) {}
+                    small &= std::regex_search(dest.substr(0, end), SMALL);
+                }
             }
-            if (!hit) continue;
-            bool marked = false;
+            const bool fill = std::regex_search(line, FILL);
+            if (!hit && !fill) continue;
+            bool marked = false, announced = !fill && small;
+            // (close above it: one for another write of the function does not count)
+            for (size_t j = std::max(start, i < (fill ? 20u : 10u) ? 0 : i - (fill ? 20 : 10)); j <= i && !announced; j++)
+                announced = std::regex_search(lines[j], ANNOUNCED);
             for (size_t j = i; j <= end && !marked; j++) marked = std::regex_search(lines[j], MARK);
-            found.push_back({int(i + 1), line, marked});
+            found.push_back({int(i + 1), line, marked, announced});
         }
         start = end + 1;
     }
@@ -92,10 +111,16 @@ TEST_CASE("the scan finds an unmarked write, direct or through a local, and noth
                       "    memcpy(to + 8, src, n - 8);\n}\n"
                       "static void reads_only(uint64_t a) {\n    const uint8_t *from = (const uint8_t *)GP(a);\n    uint8_t copy[64];\n"
                       "    memcpy(copy, from, sizeof copy);\n    memcpy(host_buffer, GP(a), 64);\n}\n"
-                      "static void by_the_helper(uint64_t a) {\n    hos_guest_fill(a, 0, 64);\n}\n";
-    std::vector<std::pair<int, bool>> got;
-    for (const Write& w : scan(src)) got.push_back({w.line, w.marked});
-    CHECK(got == std::vector<std::pair<int, bool>>{{2, false}, {5, true}, {10, false}});
+                      "static void by_the_helper(uint64_t a) {\n    hos_guest_fill(a, 0, 64);\n}\n"
+                      "static void late(uint64_t a, uint64_t n) {\n    ReadFile(h, GP(a), n, &got, 0);\n    HOS_WRITTEN(GP(a), n);\n}\n"
+                      "static void announced(uint64_t a, uint64_t n) {\n    hos_writing(GP(a), n);\n    memset(GP(a), 0, n);\n"
+                      "    HOS_WRITTEN(GP(a), n);\n}\n"
+                      "static void two(uint64_t a, uint64_t n) {\n    memcpy(GP(a), src, n), memset(GP(a), 0, 16);\n    HOS_WRITTEN(GP(a), n);\n}\n"
+                      "static void many(uint64_t a, uint64_t n) {\n    memcpy(GP(a), src, sizeof *src * n);\n    HOS_WRITTEN(GP(a), n);\n}\n";
+    std::vector<std::tuple<int, bool, bool>> got;
+    for (const Write& w : scan(src)) got.push_back({w.line, w.marked, w.announced});
+    CHECK(got == std::vector<std::tuple<int, bool, bool>>{{2, false, true}, {5, true, true}, {10, false, false}, {22, true, false}, {27, true, true},
+                                                           {31, true, false}, {35, true, false}});
 }
 
 TEST_CASE("texels read into the game's buffer are marked after the copy") {
@@ -125,4 +150,34 @@ TEST_CASE("every bulk write of guest memory is marked or allowed, and every allo
     }
     for (const auto& [rel, texts] : ALLOWED)
         for (const std::string& t : texts) CHECK_MESSAGE(used.count({rel, t}), rel, ": ALLOWED entry matches nothing any more: ", t);
+}
+
+TEST_CASE("a write that can be longer than a page is announced before its first byte") {
+    // (not announced: memory no texture was ever in, or a tool's own write)
+    const std::map<std::string, std::vector<std::string>> LATE = {
+        {"host/hos_mem.c", {"memset(GP(a), 0, size);"}},   // (hos_sys_alloc: handed out for the first time)
+        {"host/nn_audio_in.c", {"s->ring + s->ring_start", "memcpy(dst + first, s->ring"}},   // (the microphone's samples)
+        {"host/nn_applet.c", {"hos_random_bytes(GP(out)"}},   // (a key's random bytes)
+        {"host/control.c", {"memcpy(hos_guest_base() + addr, src"}},   // (the control pipe's write)
+    };
+    std::set<std::pair<std::string, std::string>> used;
+    int long_ones = 0;
+    for (const char* dir : {"host", "game"})
+        for (const auto& e : std::filesystem::directory_iterator(repo_path(dir))) {
+            if (e.path().extension() != ".c") continue;
+            const std::string rel = std::string(dir) + "/" + e.path().filename().string();
+            for (const Write& w : scan(read_file(e.path().string()))) {
+                if (!w.marked) continue;   // (the case above has it)
+                long_ones += w.announced;
+                if (w.announced) continue;
+                bool ok = false;
+                if (LATE.count(rel))
+                    for (const std::string& a : LATE.at(rel))
+                        if (w.text.find(a) != std::string::npos) used.insert({rel, a}), ok = true;
+                CHECK_MESSAGE(ok, rel, ":", w.line, ": more than a page may be written with no hos_writing before it: ", w.text);
+            }
+        }
+    CHECK(long_ones >= 15);
+    for (const auto& [rel, texts] : LATE)
+        for (const std::string& t : texts) CHECK_MESSAGE(used.count({rel, t}), rel, ": LATE entry matches nothing any more: ", t);
 }

@@ -74,6 +74,7 @@ impl GameMemory for Memory {
             return true;
         }
         let Some(p) = host_sys::mem::range(addr, data.len() as u64) else { return false };
+        host_sys::mem::writing(addr, data.len() as u64);
         // SAFETY: as copy_out, written instead; marked for the renderer's copies right after.
         unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), p.as_ptr(), data.len()) };
         host_sys::mem::mark(addr, data.len() as u64);
@@ -262,5 +263,19 @@ mod tests {
         assert!(!Memory.copy_out(0x10_0ffe, &mut out), "past the mapped range");
         assert!(!Memory.copy_out(0x20_0000, &mut out), "nothing mapped");
         assert!(Memory.copy_out(0x20_0000, &mut []), "nothing to read");
+    }
+
+    #[test]
+    fn a_write_of_more_than_a_page_is_marked_before_it_too() {
+        host_sys::fake::reset();
+        host_sys::fake::map(0x10_0000, 0x3000);
+        assert!(Memory.copy_in(0x10_0000, &[1; 4096]));
+        assert_eq!(host_sys::fake::marks(), [(0x10_0000, 4096)]);
+        assert!(Memory.copy_in(0x10_0000, &[2; 4097]));
+        assert_eq!(host_sys::fake::marks()[1..], [(0x10_0000, 4097); 2]);
+        let held = host_sys::fake::held_at_marks();
+        assert_eq!((held[1][0], held[2][0]), (1, 2), "once before the write, once after");
+        assert!(!Memory.copy_in(0x10_2000, &[3; 4097]), "past the mapped range");
+        assert_eq!(host_sys::fake::marks().len(), 3, "a refused write is not marked");
     }
 }

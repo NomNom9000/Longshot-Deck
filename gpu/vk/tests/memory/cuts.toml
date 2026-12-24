@@ -695,11 +695,23 @@ replace = [["(page + (page >> 5) * 13)", "(page >> 1)"]]
 # (test_vk_collect_window: the collection and the capture's scan)
 [collect_window]
 source = "gpu/vk/vk_memory.cpp"
-parts = [{block = "void memory_collect_written() {"}, {block = "int64_t capture_scan("}, {block = "void scanned_queued("}]
+parts = [{block = "void memory_collect_written() {"}, {block = "int64_t capture_scan("}, {block = "void scanned_queued("}, {block = "void capture_queue("}, {block = "void memory_capture_submit() {"}]
 
 [[collect_window.mutant]]
 name = "a scan's pages not left for the widening's reads"
-replace = [["if (made && n > 0 && !dev.index_uint8) scanned_unqueued", "if (false) scanned_unqueued"]]
+replace = [["if (made && n > 0) {", "if (false) {"]]
+
+[[collect_window.mutant]]
+name = "a scan's pages are listed once its marks' lock is let go"
+replace = [["    std::lock_guard lk(collect_mu);\n    if (!moves) {", "    std::unique_lock lk(collect_mu);\n    if (!moves) {"], ["        std::lock_guard sk(scanned_mu);\n        scanned_unqueued.emplace_back", "        lk.unlock();\n        std::lock_guard sk(scanned_mu);\n        scanned_unqueued.emplace_back"]]
+
+[[collect_window.mutant]]
+name = "a submit waits for a collection to let its scan's pages go"
+replace = [["    std::lock_guard lk(scanned_mu);\n    std::erase_if", "    std::lock_guard ck(collect_mu);\n    std::lock_guard lk(scanned_mu);\n    std::erase_if"]]
+
+[[collect_window.mutant]]
+name = "a submit lets its scan's pages go before its capture is queued"
+replace = [["    const uint64_t made = c->begun;\n", "    const uint64_t made = c->begun;\n    scanned_queued(made);\n"], ["        captures.push_back(std::move(c));\n    }\n    scanned_queued(made);\n", "        captures.push_back(std::move(c));\n    }\n"]]
 
 [[collect_window.mutant]]
 name = "a queued capture lets every scan's pages go"

@@ -147,3 +147,206 @@ parts = [{between = ["std::mutex wb_pages_mu;", "uint64_t memory_writeback_value
 [[wb_stale_reports.mutant]]
 name = "CPU write hidden by the capture"
 replace = [["if (ok) memory_u8_patch(gpu, src, n);", ""]]
+
+# (wb_texture_guest: a texture's write-back into guest memory)
+[wg_flush]
+source = "gpu/vk/vk_texture.cpp"
+between = ["enum class FlushFor {", "// (cached host memory, which the CPU reads"]
+
+[wg_back]
+source = "gpu/vk/vk_internal.h"
+block = "struct WrittenBack {"
+
+[wg_finish]
+source = "gpu/vk/vk_texture.cpp"
+parts = [{block = "bool guest_swap("}, {block = "bool flush_finish("}]
+
+[[wg_finish.mutant]]
+name = "a page an unmapped texture shares is asked for its mark"
+replace = [["gone ? 0 : t.gpu,", "0,"], ["gone ? UINT64_MAX : t.gpu + t.guest_size;", "UINT64_MAX;"]]
+
+[[wg_finish.mutant]]
+name = "an evicted texture's shared pages are not asked for"
+replace = [["gone ? 0 : t.gpu,", "t.gpu,"], ["gone ? UINT64_MAX : t.gpu + t.guest_size;", "t.gpu + t.guest_size;"]]
+
+[[wg_finish.mutant]]
+name = "a piece's rows start at the level's first"
+replace = [["{texels + y * row, (size_t)", "{texels, (size_t)"]]
+
+[[wg_finish.mutant]]
+name = "a wide row of blocks' parts all take the first one's texels"
+replace = [["{texels + y * row + x, (size_t)", "{texels + y * row, (size_t)"]]
+
+[[wg_finish.mutant]]
+name = "a small tile's memory is not asked for again after its texels"
+replace = [["went.data()) && !memory_marked(t.gpu, t.guest_size);", "went.data());"]]
+
+[[wg_finish.mutant]]
+name = "a small tile the game has begun to use is written"
+replace = [["|| memory_marked(t.gpu, t.guest_size) ||", "||"], [" && !memory_marked(t.gpu, t.guest_size);", ";"]]
+
+# (the header whole, for its mutants)
+[gw_header]
+source = "gpu/vk/guarded_write.h"
+whole = true
+
+[[gw_header.mutant]]
+name = "the undo stops at a word the game wrote a part of"
+replace = [["else swap_parts_back(mem, to, back);", "else (void)0;"]]
+
+[[gw_header.mutant]]
+name = "the undo goes to single bytes at once"
+replace = [['''    if (went[0] == went[1]) return;
+    const size_t h = went[0] ? 2 : 0;
+''', '''    for (const size_t h : {size_t(0), size_t(2)})
+''']]
+
+[[gw_header.mutant]]
+name = "a half of zeros or ones shows a small store too"
+replace = [["went[h] = !plain(texel) && swap", "went[h] = swap"]]
+
+[[gw_header.mutant]]
+name = "the bytes beside a small store stay the texel's"
+replace = [["byte_back(mem + h, to[h], back[h]), byte_back(mem + h + 1, to[h + 1], back[h + 1]);", "(void)h;"]]
+
+# (the marks its pages have: the captures' scans and the replay's collection)
+[wg_collect]
+source = "gpu/vk/vk_memory.cpp"
+parts = [{block = "void memory_collect_written() {"}, {block = "int64_t capture_scan("}, {block = "void memory_move_copying("},
+         {block = "void memory_moves_take("}, {block = "void memory_moves_stamp("}]
+
+[[wg_collect.mutant]]
+name = "the scan of the compaction's line counts as a submission's"
+replace = [["    if (!moves) {", "    if (true) {"]]
+
+[[wg_collect.mutant]]
+name = "the pages of two of the compaction's lines are out of order"
+replace = [["    if (had) std::inplace_merge", "    if (false) std::inplace_merge"]]
+
+[[wg_collect.mutant]]
+name = "the compaction's line sets a write-back's mark again as the game's store"
+replace = [["if (q && older) host", "if (false) host"]]
+
+[[wg_collect.mutant]]
+name = "the compaction's line sets every mark again as older"
+replace = [["if (q && older) host", "if (q) host"]]
+
+[[wg_collect.mutant]]
+name = "a store's mark on a page of two copies counts as the older one beside it"
+replace = [["std::rotl(a, 1) < std::rotl(b, 1)", "std::rotl(a, 1) > std::rotl(b, 1)"]]
+
+[[wg_collect.mutant]]
+name = "a page in a range captured since is marked as the game's store"
+replace = [["older || (!as_scanned && !in_scan.in(guest))", "older"]]
+
+[[wg_collect.mutant]]
+name = "the replay's own mark is set again as the game's store"
+replace = [["older || (!as_scanned", "(!as_scanned"]]
+
+[[wg_collect.mutant]]
+name = "a page in a range captured since is stamped, so no capture takes it: older bytes come back"
+replace = [["if (in_capture.in(guest)) {", "if (in_capture.in(guest) && in_scan.in(guest)) {"]]
+
+[[wg_collect.mutant]]
+name = "a store since the last collection may be older too"
+replace = [["!scan_since_collect || ranges == scanned_ranges", "ranges == scanned_ranges"]]
+
+[[wg_collect.mutant]]
+name = "a scan counts for every later collection, not the next one"
+replace = [["if (n >= 0) scan_since_collect = false;", ""]]
+
+[[wg_collect.mutant]]
+name = "the replay's own mark counts as a store found"
+replace = [["if (!older) older_found.push_back({pages[i], g});", "if (true) older_found.push_back({pages[i], g});"]]
+
+[[wg_collect.mutant]]
+name = "when a store was found is forgotten at the next collection"
+replace = [["older_found.push_back(*was);", "(void)0;"]]
+
+[[wg_collect.mutant]]
+name = "when a store was found is forgotten at a scan"
+replace = [["scan_since_collect = true;", "scan_since_collect = true, older_found.clear();"]]
+
+[[wg_collect.mutant]]
+name = "a scan is not noted"
+replace = [["scan_since_collect = true;", ""]]
+
+[[wg_collect.mutant]]
+name = "every mark set again may be older"
+replace = [["if (q && (older || (!as_scanned && !in_scan.in(guest))))", "if (q)"]]
+
+[wg_memory]
+source = "gpu/vk/vk_memory.cpp"
+between = ["// ---- a texture's texels into memory the game may be using again", "// A run of a pool (offsets, in whole words) as the pass's chunks"]
+
+[[wg_memory.mutant]]
+name = "the marks are not asked for: the crash"
+replace = [["return m > 0 && (m & asked);", "return (void)m, false;"]]
+
+[[wg_memory.mutant]]
+name = "a read asks for the older marks too"
+replace = [["read ? 1 : 3", "read ? 3 : 3"]]
+
+[[wg_memory.mutant]]
+name = "an eviction does not ask for the older marks"
+replace = [["read ? 1 : 3", "read ? 1 : 1"]]
+
+[[wg_memory.mutant]]
+name = "the write-back marks its pages as the game does"
+replace = [["host->mark_older(mem + at);", "host->mark_written(mem + at, 1);"]]
+
+[[wg_memory.mutant]]
+name = "an older mark found after the drawing is not asked for"
+replace = [["if (it->second > gen) unstamped", "if (false) unstamped"]]
+
+[[wg_memory.mutant]]
+name = "the stamps are not asked for"
+replace = [["(uint32_t)(page_gen(p) > gen) << (p - first)", "0"]]
+
+[[wg_memory.mutant]]
+name = "the pages the compaction's line took the marks of are not asked for"
+replace = [["    in(moves_marked);", "    "]]
+
+[[wg_memory.mutant]]
+name = "a queued capture's pages are not asked for"
+replace = [["for (const auto& c : captures) in(c->pages);", ""]]
+
+[[wg_memory.mutant]]
+name = "a scan's pages are not asked for before its capture is queued"
+replace = [["for (const auto& e : scanned_unqueued) in(e.second);", ""]]
+
+[[wg_memory.mutant]]
+name = "the stamps looked at before the captures"
+replace = [["            pages_unstamped((uint32_t)first, (uint32_t)last, [&](uint32_t p) { unstamped |= 1u << (p - first); });\n", ""], ["            for (uint64_t p = first; p <= last; p++) stamped |= (uint32_t)(page_gen(p) > gen) << (p - first);\n", "            for (uint64_t p = first; p <= last; p++) stamped |= (uint32_t)(page_gen(p) > gen) << (p - first);\n            pages_unstamped((uint32_t)first, (uint32_t)last, [&](uint32_t p) { unstamped |= 1u << (p - first); });\n"]]
+
+[[wg_memory.mutant]]
+name = "the scans' pages looked at after the queued captures'"
+replace = [["    {\n        std::lock_guard sk(scanned_mu);   // (before `captures`: scanned_unqueued)\n        for (const auto& e : scanned_unqueued) in(e.second);\n    }\n", ""], ["    for (const auto& c : captures) in(c->pages);\n", "    for (const auto& c : captures) in(c->pages);\n    std::lock_guard sk(scanned_mu);\n    for (const auto& e : scanned_unqueued) in(e.second);\n"]]
+
+[[wg_memory.mutant]]
+name = "a capture being taken is not counted"
+replace = [["    if (captures_taking)", "    if (false)"]]
+
+[[wg_memory.mutant]]
+name = "what a pass wrote is not marked"
+replace = [["WrittenBack::~WrittenBack() {", "WrittenBack::~WrittenBack() { return;"]]
+
+[[wg_memory.mutant]]
+name = "no second look after a page's texels"
+replace = [["if (marked()) guarded_write::take_out(", "if (false) guarded_write::take_out("]]
+
+[[wg_memory.mutant]]
+name = "a page is marked as soon as it is written"
+replace = [["const uint64_t lo = gpu + at + off;", "const uint64_t lo = gpu + at + off; host->mark_written(mem + off, k);"]]
+
+[[wg_memory.mutant]]
+name = "the texels stored with no compare"
+replace = [["guarded_write::put(mem + off, was + at + off, to + at + off, (size_t)k, put);", "std::memset(&put, 0, sizeof put), std::memcpy(mem + off, to + at + off, (size_t)k);"]]
+
+[[wg_memory.mutant]]
+name = "a virtual pool's first page stands for all of them"
+replace = [["host->gpu_guest(gpu + at) : 0", "host->gpu_guest(gpu) : 0"]]
+
+[[wg_memory.mutant]]
+name = "a page the game wrote into is told to the 8-bit index reads"
+replace = [["else if (!put.left) whole |= 1u << i;", "else whole |= 1u << i;"]]

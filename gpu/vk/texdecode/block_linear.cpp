@@ -70,13 +70,13 @@ uint32_t row_off(uint32_t y) { return (y % 8 / 4) * 128 + (y % 4 / 2) * 32 + (y 
 // next row's: a 64-byte GOB row is four 16-byte segments, at 0, 64, 256 and 320 inside the GOB (x[4] -> bit 6, x[5] -> bit 8),
 // and the row's y bits add the same offset to all four. gob points at the strip's first GOB; lin at its first row.
 template <bool TO_LINEAR>
-void copy_strip(uint8_t* gob, uint8_t* lin, const Geo& g, uint32_t rows) {
+void copy_strip(uint8_t* gob, uint8_t* lin, const Geo& g, uint32_t rows, uint64_t stride) {   // (stride: the linear rows' apart)
     static constexpr uint32_t seg[4] = {0, 64, 256, 320};
     const uint64_t full = g.row_bytes / 64;
     for (uint64_t c = 0; c < full; c++, gob += g.block)
         for (uint32_t line = 0; line < rows; line++) {
             uint8_t* sw = gob + row_off(line);
-            uint8_t* l = lin + line * g.row_bytes + c * 64;
+            uint8_t* l = lin + line * stride + c * 64;
             for (int s = 0; s < 4; s++) {
                 if (TO_LINEAR) std::memcpy(l + 16 * s, sw + seg[s], 16);
                 else std::memcpy(sw + seg[s], l + 16 * s, 16);
@@ -88,7 +88,7 @@ void copy_strip(uint8_t* gob, uint8_t* lin, const Geo& g, uint32_t rows) {
         for (int s = 0; x + 16 * s < g.row_bytes; s++) {
             const uint64_t n = g.row_bytes - x - 16 * s < 16 ? g.row_bytes - x - 16 * s : 16;
             uint8_t* sw = gob + row_off(line) + seg[s];
-            uint8_t* l = lin + line * g.row_bytes + x + 16 * s;
+            uint8_t* l = lin + line * stride + x + 16 * s;
             if (TO_LINEAR) std::memcpy(l, sw, n);
             else std::memcpy(sw, l, n);
         }
@@ -104,7 +104,7 @@ bool move(uint8_t* sw, uint64_t sw_n, uint8_t* lin, uint64_t lin_n, uint32_t bpb
     if (sw_n < gob_start(g, g.row_bytes - 1, h - 1, d - 1) + 512) return false;
     for (uint32_t z = 0; z < d; z++)
         for (uint64_t y = 0; y < h; y += 8)   // (64 bits: a u32 y += 8 would wrap for a height within 8 of 2^32)
-            copy_strip<TO_LINEAR>(sw + gob_start(g, 0, y, z), lin + (uint64_t(z) * h + y) * g.row_bytes, g, uint32_t(h - y < 8 ? h - y : 8));
+            copy_strip<TO_LINEAR>(sw + gob_start(g, 0, y, z), lin + (uint64_t(z) * h + y) * g.row_bytes, g, uint32_t(h - y < 8 ? h - y : 8), g.row_bytes);
     return true;
 }
 
@@ -130,6 +130,18 @@ bool deswizzle(std::span<uint8_t> linear, std::span<const uint8_t> swizzled, uin
 bool swizzle(std::span<uint8_t> swizzled, std::span<const uint8_t> linear, uint32_t bpb, uint32_t w, uint32_t h, uint32_t d,
              uint32_t th, uint32_t td) {
     return move<false>(swizzled.data(), swizzled.size(), const_cast<uint8_t*>(linear.data()), linear.size(), bpb, w, h, d, th, td);
+}
+
+bool swizzle_blocks(std::span<uint8_t> swizzled, std::span<const uint8_t> linear, uint64_t stride, uint32_t row_bytes, uint32_t rows,
+                    uint32_t th) {
+    Geo g;
+    uint64_t last;   // (where the last row starts)
+    if (!geo(g, 1, row_bytes, rows, 1, th, 0) || g.blocks_y != 1 || row_bytes > stride || !mul(stride, rows - 1, last)) return false;
+    if (linear.size() < row_bytes || linear.size() - row_bytes < last || swizzled.size() < g.total) return false;
+    for (uint32_t y = 0; y < rows; y += 8)
+        copy_strip<false>(swizzled.data() + gob_start(g, 0, y, 0), const_cast<uint8_t*>(linear.data()) + y * stride, g,
+                          rows - y < 8 ? rows - y : 8, stride);
+    return true;
 }
 
 } // namespace mkwvk::texdecode

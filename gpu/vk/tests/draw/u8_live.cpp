@@ -9,9 +9,11 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 static int fails;
 #define CHECK(x) do { if (!(x)) { std::printf("FAIL line %d: %s\n", __LINE__, #x); fails++; } } while (0)
@@ -35,7 +37,20 @@ struct Host {
     }
 } the_host, *host = &the_host;
 static struct { bool index_uint8 = false; } dev;
-static std::mutex pools_mu, collect_mu, cap_mu;
+// (locks that let another thread's step in right before the nth of them is taken: a capture moving on between two looks)
+struct StepMutex {
+    static inline int before = 0;
+    static inline std::function<void()> step;
+    std::mutex m;
+    void lock() {
+        if (step && --before == 0) std::exchange(step, nullptr)();
+        m.lock();
+    }
+    void unlock() { m.unlock(); }
+};
+static void step_at_lock(int nth, std::function<void()> f) { StepMutex::before = nth, StepMutex::step = std::move(f); }
+static std::mutex pools_mu, collect_mu;
+[[maybe_unused]] static StepMutex scanned_mu, cap_mu;
 struct Capture { std::vector<uint32_t> pages; };
 static std::deque<std::unique_ptr<Capture>> captures;   // (queued, not yet taken)
 static std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;   // (scanned, not yet queued)
@@ -114,6 +129,13 @@ int main() {
     scanned_unqueued.push_back({5, {(uint32_t)(kLo >> 12)}});
     CHECK(!read_ok(16));
     CHECK(read_ok(4096 + 16));
+
+    // (and that capture queued by the game's thread between the read's look at the scans and its look in the queue)
+    reset();
+    scanned_unqueued.push_back({5, {(uint32_t)(kLo >> 12)}});
+    step_at_lock(2, [] { captures.push_back(std::make_unique<Capture>(Capture{scanned_unqueued[0].second})), scanned_unqueued.clear(); });
+    CHECK(!read_ok(16));
+    step_at_lock(0, nullptr);
 
     // (a capture taken from the queue, its pages not stamped yet)
     reset();

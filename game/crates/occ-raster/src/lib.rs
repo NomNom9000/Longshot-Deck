@@ -343,6 +343,8 @@ fn raster(c: &Regs) -> Option<u32> {
         return None;
     }
     let (a, obj, w) = extract(c)?;
+    host_sys::mem::writing(w.tiles_va, w.tiles_bytes as u64);
+    host_sys::mem::writing(w.mips_va, w.mips_bytes as u64);
     let out = kernel::run(&a, Path::detect())?;
     store_out(obj, &out);
     host_sys::mem::mark(w.tiles_va, w.tiles_bytes as u64);

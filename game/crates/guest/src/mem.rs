@@ -22,6 +22,7 @@ pub fn write_bytes(addr: u64, bytes: &[u8]) -> Result<(), GuestError> {
         return Ok(());
     }
     let p = checked(addr, bytes.len() as u64, 1)?;
+    host_sys::mem::writing(addr, bytes.len() as u64);
     for (i, b) in bytes.iter().enumerate() {
         // SAFETY: as in read_bytes, for writing.
         unsafe { core::ptr::write_volatile(p.as_ptr().add(i), *b) };
@@ -66,6 +67,17 @@ mod tests {
         assert_eq!(&out, b"abc");
         assert_eq!(fake::marks(), [(0x9000_0004, 3)]);
         assert!(read_bytes(0x9000_001e, &mut [0u8; 4]).is_err());
+    }
+
+    #[test]
+    fn marks_a_write_of_more_than_a_page_before_it_too() {
+        fake::reset();
+        fake::map(0x9000_0000, 0x4000);
+        write_bytes(0x9000_0000, &[1; 4096]).unwrap();
+        assert_eq!(fake::marks(), [(0x9000_0000, 4096)]);
+        write_bytes(0x9000_1000, &[2; 4097]).unwrap();
+        assert_eq!(fake::marks()[1..], [(0x9000_1000, 4097); 2]);
+        assert_eq!(fake::held_at_marks()[1..], [[0; 4097], [2; 4097]], "once before the write, once after");
     }
 
     #[test]

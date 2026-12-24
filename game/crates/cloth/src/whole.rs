@@ -15,7 +15,7 @@ use crate::check::{self, Copies, SPAN};
 use crate::declines::{self, Region};
 use crate::ffi;
 use crate::layout::{ANCHOR_FN, BEND_FN, PM_FN, TABLE_PTR};
-use crate::mem::{Records, Span, host, mark, overlaps, span, top_u16, u16_span};
+use crate::mem::{Records, Span, host, mark, overlaps, span, top_u16, u16_span, writing};
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 use crate::{Answer, FPSR_IN, Mode, decline, gate_open};
@@ -468,6 +468,9 @@ fn pm_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answer {
             return Answer::Refused;
         }
         out = check::scratch();
+    }
+    if !checking {
+        writing(x5, 64 * n);
     }
     let mut left = [0u8; 16 * ffi::MX_LEFT];
     let a = ffi::MatricesArgs {

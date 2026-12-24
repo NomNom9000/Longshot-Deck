@@ -49,6 +49,8 @@ struct Host {
     /// Guest memory: each mapped range (never moved once made, so pointers into it stay valid until the next reset).
     regions: Vec<Region>,
     marks: Vec<(u64, u64)>,
+    /// What each marked range held when it was marked (nothing when it is not mapped).
+    held: Vec<Vec<u8>>,
     log: Vec<(Level, String)>,
     now: i64,
     cpu: i64,
@@ -205,6 +207,12 @@ pub(crate) fn range(addr: u64, len: u64) -> Option<NonNull<u8>> {
 #[must_use]
 pub fn marks() -> Vec<(u64, u64)> {
     with(|h| h.marks.clone())
+}
+
+/// What each of [`marks`]' ranges held at the moment it was marked: the old bytes for a mark made before its write.
+#[must_use]
+pub fn held_at_marks() -> Vec<Vec<u8>> {
+    with(|h| h.held.clone())
 }
 
 /// A function of the game at `addr`, for `game_call`.

@@ -485,9 +485,13 @@ typedef struct MkwVkHost {
        are the game's this present: not the UI's to take or drop. The thread that presents */
     uint32_t (*ui_begin)(uint32_t flags, uint32_t *reserved);
     /* (version 97) the soft write watch's mark of guest page `page` (the guest address >> 12), read and left as it is:
-       1 written since the marks were last taken (a collection, a capture's scan), 0 not, -1 not known (no watch in this
-       build). Any thread */
+       its bits, 1 a store's since the marks were last taken (a collection, a capture's scan), 2 mark_older's; 0 not marked,
+       -1 not known (no watch in this build). Any thread */
     int (*page_written)(uint64_t page);
+    /* (longshot) the page p is on marked for the next capture or collection to take, as mark_written does, but as one that may
+       have been written before what the GPU has drawn there since: a mark set again, or the renderer's own write. A store after
+       it makes it a store's mark. The collections give a page with no store's mark with bit 31 set. Any thread */
+    void (*mark_older)(const void *p);
     /* (version 100, longshot) where a click in the game's picture is the UI's, as last drawn (MkwUiOutput.hits): `n`
        rectangles of 4 floats (left, top, right, bottom) in the pixels of a picture `width` x `height`, copied. The host
        tests each press and the wheel at its own point against them, once, as they come: there they are the UI's alone,

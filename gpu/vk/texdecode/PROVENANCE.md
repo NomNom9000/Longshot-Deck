@@ -85,6 +85,6 @@ Recomp; ocarina-recomp's history.
 - `block_linear.cpp`: rewritten around the original's address function and copy loop. The NVN texture descriptor, the level
   and layer lookups, linear-storage copies and the box copy (`nvn_texels_box`) are not here: the caller passes one level's
   width, height and depth in blocks, bytes per block and block height and depth. Added: argument and span checks (the source
-  may end after the last GOB a texel is in; bytes per block up to 16; every size product checked against 64-bit wrap), `block_linear_size`, `block_linear_row_bytes`, depth blocks of any 2^n.
+  may end after the last GOB a texel is in; bytes per block up to 16; every size product checked against 64-bit wrap), `block_linear_size`, `block_linear_row_bytes`, `swizzle_blocks`, depth blocks of any 2^n.
 - Tests, vectors and the generator are new. The vectors are 3,976 random blocks (fixed seed) and 718 built by hand, 4,694 in all, checked against ARM's astcenc 6.0.0
   (`22ba8a01`); astcenc is not part of this repository.

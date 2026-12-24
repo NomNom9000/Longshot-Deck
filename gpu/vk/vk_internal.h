@@ -363,6 +363,25 @@ void cpu_words_fast_close();                             // (vk_memory.cpp: RX_V
 // hear of it before this submission's write-back (vk_memory.cpp, "the write-back's diff"). gpu/vk/tests/writeback/wb_source.cpp
 int guest_cpu_write(uint64_t gpu, const void* src, uint64_t n);
 void guest_cpu_wrote(uint64_t gpu, uint64_t n);
+/// (vk_memory.cpp) A texture's texels into guest memory the game may be using again: `to` over `was` (n bytes, read from there
+/// just before) at GPU address gpu, only where `was` still is. A page the game has written after generation gen keeps the game's
+/// bytes: one stamped since, and, of the pages wholly in [marks_lo, marks_hi), one with a write mark or in a capture whose pages
+/// have no stamp yet. A page the game is about to read (`read`) is asked for its stores' marks alone, not for one that may be
+/// older than the texture's drawing (MkwVkHost.mark_older) and was not found after it. The bytes of the pages kept are added to
+/// `kept`, the ranges written to `back`. false: some of it is not mapped
+using GuestRanges = std::vector<std::pair<uint64_t, uint64_t>>;   // (GPU addresses, [first, second))
+/// What the write-backs of one pass wrote: marked as written (a texture over it uploads) when this goes, after all of them. Not as
+/// each one writes: two textures can share a page, and the second would take the first's mark for the game's
+struct WrittenBack {
+    GuestRanges wrote;
+    WrittenBack() = default;
+    WrittenBack(const WrittenBack&) = delete;
+    WrittenBack& operator=(const WrittenBack&) = delete;
+    ~WrittenBack();
+};
+bool memory_publish(uint64_t gpu, const uint8_t* was, const uint8_t* to, uint64_t n, uint64_t gen, uint64_t marks_lo,
+                    uint64_t marks_hi, bool read, uint64_t& kept, WrittenBack& back);
+bool memory_marked(uint64_t gpu, uint64_t n);   // (a page wholly in [gpu, gpu + n) has such a mark, or is in such a capture)
 void memory_table_begin();                         // (longshot: a recording's page table changes held back for its upload commands)
 bool memory_table_flush();
 uint64_t memory_guest_pages();                        // (longshot: the device address of guest memory's page table, 0: none)

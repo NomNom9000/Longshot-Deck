@@ -41,7 +41,7 @@ int main(void) {
     stale(a, n);
     imported_answer = 1;
     CHECK(SVC(0x2D, a, n) == R_OK && decommits == 0 && bytes_are(a, n, 0));
-    CHECK(marked_in(a, n) == 4 && marked_in_all() == 4 && !marked_before_write);
+    CHECK(marked_in(a, n) == 4 && marked_in_all() == 4 && !marked_before_write && !not_announced);
     CHECK(given_calls == 1 && given_at == a && given_n == n && given_back_arg == 1 && given_while_stale);
 
     stale(a, n);

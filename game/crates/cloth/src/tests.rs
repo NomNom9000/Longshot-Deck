@@ -303,6 +303,33 @@ fn prepare_matrices_writes_the_kernels_output_and_hands_back_its_columns() {
 }
 
 #[test]
+fn an_output_of_more_than_a_page_is_marked_before_it_too() {
+    let _g = test_start(Mode::On);
+    stub_routine(crate::layout::PM_FN);
+    let (io, list, n) = (OBJ + 0x10_0000, OBJ + 0x20_0000, 2049u64);
+    fake::map(OBJ, 0x1000);
+    fake::map(STACK - 0x1000, 0x2000);
+    fake::map(io, 0x10000);
+    fake::map(list, 0x2000);
+    fake::write(list, &[7; 0x2000]);
+    // 65 matrices of Prepare Matrices: 4160 bytes
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[1], c.x[2], c.x[3], c.x[4], c.x[5], c.x[31]) = (OBJ, OBJ + 0x100, OBJ + 0x200, io, 0x41, list, STACK);
+    assert_eq!(run("cloth.matrices", &mut c), 1);
+    assert_eq!(fake::marks(), vec![(list, 4160); 2]);
+    let held = fake::held_at_marks();
+    assert!(held[0] == [7; 4160] && held[1] != held[0], "once before the matrices, once after");
+    // the cull's list with room for 2049 particles, whatever it takes of them
+    fake::write_u64(OBJ + 0x400 + 0x20, io);
+    fake::write_u64(OBJ + 0x500 + 0xe8, io + 0x9000);
+    let mut c = Ctx::zeroed();
+    (c.x[0], c.x[19], c.x[20], c.x[21], c.x[22], c.x[29], c.x[31]) =
+        (list, OBJ + 0x400, OBJ + 0x500, 1, n, STACK, STACK);
+    assert_eq!(run("cloth.cull", &mut c), 1);
+    assert_eq!(fake::marks()[2], (list, 2 * n));
+}
+
+#[test]
 fn the_loops_answered_whole_hand_back_what_the_rest_reads() {
     let _g = test_start(Mode::On);
     fake::map(crate::layout::TABLE_PTR & !0xfff, 0x1000);

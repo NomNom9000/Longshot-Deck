@@ -195,6 +195,7 @@ int64_t take_written(const uint64_t (*ranges)[2], int n, uint32_t** pages) {
 int64_t h_collect_written(uint32_t** pages) { return take_written(nullptr, 0, pages); }
 void h_free_pages(uint32_t* pages) { std::free(pages); }
 void h_mark_written(const void*, uint64_t) {}
+void h_mark_older(const void*) {}
 int64_t h_now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - g_t0).count();
 }
@@ -1742,6 +1743,7 @@ int main(int argc, char** argv) {
     host.log = h_log, host.guest_base = h_guest_base, host.guest_size = h_guest_size, host.gpu_ptr = h_gpu_ptr;
     host.gpu_guest = h_gpu_guest, host.gpu_read = h_gpu_read, host.gpu_write = h_gpu_write;
     host.collect_written = h_collect_written, host.free_pages = h_free_pages, host.mark_written = h_mark_written;
+    host.mark_older = h_mark_older;
     host.ticks = h_ticks, host.now_ns = h_now_ns;
     host.tex_level_offset = nvn_tex_level_offset, host.fmt_bpb = nvn_fmt_bpb, host.tex_level_tiles = nvn_tex_level_tiles;
     host.tex_linear_stride = nvn_tex_linear_stride, host.depth_minus_w = h_depth_minus_w;

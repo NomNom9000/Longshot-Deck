@@ -21,6 +21,7 @@ typedef struct { uint64_t x[32]; } Ctx;
 #define G64(a) (*(uint64_t *)GP(a))
 #define G32(a) (*(uint32_t *)GP(a))
 #define HOS_WRITTEN(p, n) ((void)0)
+#define hos_writing(p, n) ((void)0)
 #define AVERROR(e) (-(e))
 #define AV_INPUT_BUFFER_PADDING_SIZE 64
 static volatile LONG64 submissions;

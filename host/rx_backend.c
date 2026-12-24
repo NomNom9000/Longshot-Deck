@@ -281,9 +281,10 @@ static int64_t collect_in(const uint64_t (*ranges)[2], int nranges, uint32_t **p
                     }
                 }
             }
-            if (__atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) && __atomic_exchange_n(&A64_DIRTY[p], 0, __ATOMIC_ACQUIRE)) {
+            const uint8_t m = __atomic_load_n(&A64_DIRTY[p], __ATOMIC_RELAXED) ? __atomic_exchange_n(&A64_DIRTY[p], 0, __ATOMIC_ACQUIRE) : 0;
+            if (m) {   /* (bit 31: no store's mark, host_mark_older's alone) */
                 if (n == cap) out = hos_xrealloc(out, (cap *= 2) * sizeof *out, "the written pages' list");
-                out[n++] = (uint32_t)p;
+                out[n++] = (uint32_t)p | (m & 1 ? 0 : 1u << 31);
             }
             p++;
 #if HOS_MARKS_VECTOR
@@ -475,12 +476,20 @@ static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pa
 #endif
     return collect_summary_wanted() ? collect_sum(ranges, n, pages) : collect_in(ranges, n, pages);
 }
-/* (version 97) one page's mark, read and left as it is (the collection reads and clears them: collect_in, collect_sum; a
+/* one page's mark, read and left as it is (the collection reads and clears them: collect_in, collect_sum; a
    mark set here may be a store whose group's byte is not set yet, which the first walk after it finds: see the summary
    walk's comment) */
 static int host_page_written(uint64_t page) {
     if (page >= A64_DIRTY_PAGES || page >= (hos_guest_size() + 4095) >> 12) return -1;
-    return __atomic_load_n(&A64_DIRTY[page], __ATOMIC_ACQUIRE) ? 1 : 0;
+    return __atomic_load_n(&A64_DIRTY[page], __ATOMIC_ACQUIRE);
+}
+/* The page p is on marked beside what a store marked it: bit 1, which every walk takes as it takes a store's bit 0, and which the
+   next store there takes off (they all put 1). Its group's byte after it, as every writer's */
+static void host_mark_older(const void *p) {
+    const uint64_t page = (uint64_t)((uintptr_t)p - (uintptr_t)A64_MEM) >> 12;
+    if ((uintptr_t)p < (uintptr_t)A64_MEM || page >= A64_DIRTY_PAGES) return;
+    __atomic_fetch_or(&A64_DIRTY[page], 2, __ATOMIC_RELEASE);
+    __atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + (page >> A64_DIRTY_SUM_SHIFT)], 1, __ATOMIC_RELEASE);
 }
 #else
 static int64_t host_collect(uint32_t **pages) {
@@ -490,6 +499,7 @@ static int64_t host_collect(uint32_t **pages) {
 }
 static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) { (void)ranges, (void)n; *pages = 0; return 0; }
 static int host_page_written(uint64_t page) { (void)page; return -1; }   /* (no watch of its own: not known) */
+static void host_mark_older(const void *p) { (void)p; }
 #endif
 static void host_free_pages(uint32_t *pages) { free(pages); }
 static void host_mark_written(const void *p, uint64_t n) {
@@ -900,6 +910,7 @@ static const MkwVkHost vk_host = {
     .popout_show = hos_display_popout_show,   /* (version 94, longshot: the pop-out windows, the same files) */
     .game_fog_palette_next = game_fog_palette_next,   /* (version 95: fog palette load notifications, game/game.h) */
     .output_picture = host_output_picture,   /* (version 96, longshot) */
+    .mark_older = host_mark_older,
     .page_written = host_page_written,   /* (version 97, longshot: one page's write mark, for a read of a page under repair) */
     .ui_hits = hos_display_ui_hits,   /* (version 100, longshot: a click over a UI window is the UI's, the same files) */
     .nvn_program_bound = nvn_program_bound,   /* (version 103, longshot: a released program's code kept while a recording binds it) */

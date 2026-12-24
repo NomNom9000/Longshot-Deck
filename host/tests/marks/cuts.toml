@@ -172,7 +172,17 @@ replace = [["!__atomic_fetch_and(s, 0, __ATOMIC_ACQUIRE)", "!__atomic_load_n(s, 
 [summary_callbacks]
 source = "host/rx_backend.c"
 parts = [{block = "static int64_t host_collect(uint32_t **pages) {", unique = false},
-         {block = "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {", unique = false}]
+         {block = "static int64_t host_collect_in(const uint64_t (*ranges)[2], int n, uint32_t **pages) {", unique = false},
+         {block = "static int host_page_written(uint64_t page) {", unique = false},
+         {block = "static void host_mark_older(const void *p) {", unique = false}]
+
+[[summary_callbacks.mutant]]
+name = "an older mark takes a store's off"
+replace = [["__atomic_fetch_or(&A64_DIRTY[page], 2, __ATOMIC_RELEASE);", "__atomic_store_n(&A64_DIRTY[page], 2, __ATOMIC_RELEASE);"]]
+
+[[summary_callbacks.mutant]]
+name = "an older mark without its group's byte"
+replace = [["__atomic_store_n(&A64_DIRTY[A64_DIRTY_PAGES + (page >> A64_DIRTY_SUM_SHIFT)], 1, __ATOMIC_RELEASE);", ";"]]
 
 [[summary_callbacks.mutant]]
 name = "the host's callbacks with the walks swapped"

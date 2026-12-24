@@ -5,7 +5,9 @@
 #include "gpu/vk/tex_move.h"
 #include "std_all.h"
 #include <utility>
+#include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <iterator>
 [[noreturn]] void fail(int line, const char* what) {   // (_Exit: the other thread may still be waiting)
     std::fprintf(stderr, "FAIL:%d %s\n", line, what);
@@ -31,7 +33,12 @@ void hold_window() {          // (the collection: let the capture in, and go on 
 }
 struct ProbeMutex {
     std::mutex m;
+    std::atomic<bool> held{false};
     void lock() {
+        take();
+        held = true;
+    }
+    void take() {
         if (m.try_lock()) return;
         {
             std::lock_guard lk(step_mu);
@@ -40,7 +47,7 @@ struct ProbeMutex {
         step_cv.notify_all();
         m.lock();
     }
-    void unlock() { m.unlock(); }
+    void unlock() { held = false, m.unlock(); }
 };
 ProbeMutex collect_mu;
 int64_t take_marks(uint64_t p0, uint64_t p1, uint32_t** pages) {
@@ -71,6 +78,7 @@ void host_mark_written(const void* p, uint64_t n) {
     for (uint64_t q = a >> kPageShift; q <= (a + n - 1) >> kPageShift && q < kTestPages; q++)
         __atomic_store_n(&marks[q], 1, __ATOMIC_RELEASE);
 }
+void host_mark_older(const void* p) { host_mark_written(p, 1); }
 void host_free_pages(uint32_t* pages) { std::free(pages); }
 struct Host {
     uint8_t* (*gpu_ptr)(uint64_t gpu, uint64_t* avail);
@@ -78,8 +86,9 @@ struct Host {
     void (*free_pages)(uint32_t* pages);
     void (*mark_written)(const void* p, uint64_t n);
     int64_t (*collect_written_in)(const uint64_t (*ranges)[2], int n, uint32_t** pages);
+    void (*mark_older)(const void* p);
 };
-const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in};
+const Host host_fns{host_gpu_ptr, host_collect_written, host_free_pages, host_mark_written, host_collect_written_in, host_mark_older};
 const Host* host = &host_fns;
 uint32_t gen_now = 1;
 uint64_t pages_collected = 0;
@@ -97,6 +106,25 @@ struct { bool index_uint8 = false; } dev;
 std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;   // (memory_u8_read's: a scan's pages)
 tex_move::Watches move_watches;   // (the game's compaction: no texture is moving here)
 void memory_moves_stamp() {}
+struct ListMutex {
+    std::mutex m;
+    bool in_collect = false;   // (collect_mu was held when this was taken last)
+    void lock() { m.lock(), in_collect = collect_mu.held; }
+    void unlock() { m.unlock(); }
+};
+ListMutex scanned_mu;
+struct Capture { uint64_t begun, check_seq; };
+std::mutex cap_mu;
+std::deque<std::unique_ptr<Capture>> captures;
+struct Checker { uint64_t capture_made() { return 0; } };
+Checker mem_checker() { return {}; }
+bool mem_check_on() { return false; }
+uint64_t mem_check_made_seq = 0;
+std::unique_ptr<Capture> capture_make(bool = false) { return std::make_unique<Capture>(Capture{8, 0}); }   // (its scan's pages: number 8's)
+std::vector<std::pair<uint64_t, uint64_t>> scanned_ranges;
+bool scan_since_collect = false;
+std::vector<std::pair<uint32_t, uint64_t>> older_found;
+constexpr uint32_t kOlderMark = 1u << 31;
 #include "cut/late_rangewalk.inc"
 ;
 #include "cut/collect_window.inc"
@@ -144,6 +172,7 @@ TEST_CASE("a capture's scan leaves its pages where a widening's read finds them,
     scanned_unqueued.clear();
     uint32_t* pages = nullptr;
     CHECK(capture_scan(captured, &pages, 5) == 2);
+    CHECK(scanned_mu.in_collect);   // (or a reader, which holds collect_mu, finds neither the mark nor the page here)
     host_free_pages(pages);
     REQUIRE(scanned_unqueued.size() == 1);
     CHECK((scanned_unqueued[0].first == 5 && scanned_unqueued[0].second == std::vector<uint32_t>{9, 11}));
@@ -157,11 +186,42 @@ TEST_CASE("a capture's scan leaves its pages where a widening's read finds them,
     CHECK((scanned_unqueued[0].first == 6 && scanned_unqueued[0].second == std::vector<uint32_t>{12}));
     scanned_queued(6);
     CHECK(scanned_unqueued.empty());
-    marks[9] = 1, dev.index_uint8 = true;   // (a card with 8-bit index buffers widens nothing)
+    marks[9] = 1, dev.index_uint8 = true;   // (a card with 8-bit index buffers widens nothing, but its write-backs look here too)
     CHECK(capture_scan(captured, &pages, 7) == 1);
     host_free_pages(pages);
+    CHECK(scanned_unqueued.size() == 1);
+    scanned_queued(7);
     CHECK(scanned_unqueued.empty());
     dev.index_uint8 = false;
+}
+
+TEST_CASE("a submit lets its scan's pages go without waiting for a collection, once its capture is queued") {
+    const auto soon = [](auto&& so) {   // (5 s at most: a wait that never ends is what this looks for)
+        for (int i = 0; i < 5000 && !so(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return so();
+    };
+    const auto queued = [] { std::lock_guard lk(cap_mu); return captures.size() == 1; };
+    captures.clear();
+    scanned_unqueued.assign(1, {8, {9}});
+    std::atomic<bool> done{false};
+    std::thread submit;
+    {
+        std::lock_guard collecting(collect_mu);
+        submit = std::thread([&] { memory_capture_submit(), done = true; });
+        CHECK(soon([&] { return done.load(); }));
+    }
+    submit.join();
+    CHECK((queued() && scanned_unqueued.empty()));
+    // (a reader is at the list: the capture is in the queue already, where the reader looks next)
+    captures.clear();
+    scanned_unqueued.assign(1, {8, {9}});
+    {
+        std::lock_guard reading(scanned_mu);
+        submit = std::thread([] { memory_capture_submit(); });
+        CHECK(soon(queued));
+    }
+    submit.join();
+    CHECK(scanned_unqueued.empty());
 }
 
 TEST_CASE("the capture holds the page the collection was marking again, at both ends of the window") {

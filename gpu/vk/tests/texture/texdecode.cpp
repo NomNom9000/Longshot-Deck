@@ -304,3 +304,32 @@ TEST_CASE("block-linear refusals: bad arguments and sizes that wrap 64 bits, not
   CHECK_FALSE(deswizzle(a, b, 16, 1u << 30, big, 1, 0, 0));
   CHECK(a == a0);
 }
+
+TEST_CASE("a row of blocks written a part at a time is the whole level's") {
+  for (const uint32_t th : {0u, 1u, 4u, 5u})
+    for (const uint32_t w : {64u, 200u, 1000u})
+      for (const uint32_t h : {1u, 9u, 200u}) {
+        const uint32_t high = 8u << th, part = 3;   // (blocks a part)
+        std::vector<uint8_t> lin((size_t)w * h), whole(block_linear_size(1, w, h, 1, th, 0), 0xEE), parts = whole;
+        for (size_t i = 0; i < lin.size(); i++) lin[i] = (uint8_t)(i * 31 + i / 251);
+        REQUIRE(swizzle(whole, lin, 1, w, h, 1, th, 0));
+        const uint64_t row = block_linear_row_bytes(1, w, th, 0), block = 512ull << th;
+        for (uint32_t y = 0; y < h; y += high)
+          for (uint32_t x = 0; x < w; x += part * 64) {
+            const uint32_t rows = std::min(high, h - y), bytes = std::min(w - x, part * 64);
+            const auto from = std::span<const uint8_t>(lin).subspan((size_t)y * w + x, (size_t)(rows - 1) * w + bytes);
+            const auto to = std::span<uint8_t>(parts).subspan((size_t)(y / high * row + x / 64 * block), (size_t)((bytes + 63) / 64 * block));
+            CHECK_FALSE(swizzle_blocks(to.first(to.size() - 1), from, w, bytes, rows, th));
+            CHECK_FALSE(swizzle_blocks(to, from.first(from.size() - 1), w, bytes, rows, th));
+            CHECK(swizzle_blocks(to, from, w, bytes, rows, th));
+          }
+        CHECK(parts == whole);
+      }
+  std::vector<uint8_t> a(1 << 16), b(1 << 16);
+  CHECK_FALSE(swizzle_blocks(a, b, 64, 65, 8, 0));    // (rows that overlap)
+  CHECK_FALSE(swizzle_blocks(a, b, 64, 64, 9, 0));    // (more than one row of blocks)
+  CHECK_FALSE(swizzle_blocks(a, b, 64, 0, 8, 0));
+  CHECK_FALSE(swizzle_blocks(a, b, 64, 64, 0, 0));
+  CHECK_FALSE(swizzle_blocks(a, b, 64, 64, 8, 6));
+  CHECK_FALSE(swizzle_blocks(a, b, UINT64_MAX, 64, 3, 0));
+}

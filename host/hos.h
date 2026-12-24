@@ -170,6 +170,20 @@ extern uint64_t hos_space_end;   /* web: the guest window ends where the host's 
 static inline void *hos_guest_range(uint64_t a, uint64_t n) {
     return a < (uint64_t)HOS_SPACE_END && n <= (uint64_t)HOS_SPACE_END - a ? GP(a) : (void *)0;
 }
+/* (longshot) Before a write of more than a page: its pages marked now as well. The mark after it comes late, a file's read or a
+   decompression milliseconds after its first bytes, and until then the renderer's write-back of an evicted texture took the
+   memory for its own (gpu/vk/vk_memory.cpp memory_publish). Never instead of HOS_WRITTEN after the write: a capture may take
+   this mark with the old bytes. host/tests/memory/guest_writes.cpp asks for it before every write that can be that long */
+static inline void hos_writing(const void *p, size_t n) {
+#if !defined(__EMSCRIPTEN__)
+    (void)p;   /* (unused where HOS_WRITTEN is nothing) */
+    if (n <= 4096) return;
+    HOS_WRITTEN(p, n);
+    __atomic_thread_fence(__ATOMIC_RELEASE);   /* (no byte of the write seen before its mark) */
+#else
+    (void)p, (void)n;
+#endif
+}
 /* (longshot) Host code's bulk writes of guest memory: n bytes at guest address a filled with a value, or copied from
    host memory. The write, then the mark of its pages (HOS_WRITTEN), in that order: the renderer's capture takes a mark
    and then copies the page, so a mark set before the bytes could be taken with the old bytes, and nothing would say
@@ -181,11 +195,13 @@ static inline void *hos_guest_range(uint64_t a, uint64_t n) {
    The caller has checked the range (hos_guest_range). */
 static inline void hos_guest_fill(uint64_t a, int value, uint64_t n) {
     void *const p = GP(a);
+    hos_writing(p, (size_t)n);
     memset(p, value, (size_t)n);
     HOS_WRITTEN(p, (size_t)n);
 }
 static inline void hos_guest_copy(uint64_t a, const void *src, uint64_t n) {
     void *const p = GP(a);
+    hos_writing(p, (size_t)n);
     memcpy(p, src, (size_t)n);
     HOS_WRITTEN(p, (size_t)n);
 }

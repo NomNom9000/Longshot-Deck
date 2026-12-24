@@ -6,8 +6,16 @@
 _Alignas(4096) uint8_t win[WIN_BYTES];
 static uint8_t marks[WIN_PAGES];
 static int marked_before_write;          /* (a page marked while it still held the bytes from before the free) */
+static const void *announced;            /* (hos_writing's last range, none of it written yet) */
+static size_t announced_n;
+static int not_announced;                /* (more than a page written that was not) */
 static int gave_calls, gave_stale = 1;   /* (marks of pages given back, each made while the bytes were the game's) */
+void hos_writing(const void *p, size_t n) {
+    announced = p, announced_n = n;
+    if (n && !((const uint8_t *)p)[0] && !((const uint8_t *)p)[n - 1]) not_announced = 1;
+}
 void test_written(const void *p, size_t n) {
+    if (n > 4096 && (p != announced || n != announced_n)) not_announced = 1;
     const uint64_t a = (uint64_t)((const uint8_t *)p - win);
     if (!n || (const uint8_t *)p < win || a >= WIN_BYTES) return;
     for (uint64_t q = a >> 12; q <= (a + n - 1) >> 12 && q < WIN_PAGES; q++) {
@@ -21,7 +29,7 @@ int rx_guest_imported(uint64_t lo, uint64_t hi) { (void)lo, (void)hi; imported_c
 static void stale(uint64_t a, uint64_t n) {
     memset(GP(a), 0xAB, (size_t)n);
     memset(marks, 0, sizeof marks);
-    marked_before_write = 0, gave_calls = 0, gave_stale = 1;
+    marked_before_write = 0, announced = 0, not_announced = 0, gave_calls = 0, gave_stale = 1;
 }
 static int bytes_are(uint64_t a, uint64_t n, uint8_t v) {
     const uint8_t *p = (const uint8_t *)GP(a);

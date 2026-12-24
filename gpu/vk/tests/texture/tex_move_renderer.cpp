@@ -9,6 +9,7 @@
 #include "source_text.h"
 
 #include "std_all.h"
+#include <bit>
 
 constexpr uint64_t kPageShift = 12, kPages = 1ull << 28, kRegionPages = 256;
 constexpr uint64_t kCell = 1024, kHeap = 0x10aa400000ull, kHeapCells = 256, kWork = 0x1140400000ull, kWorkCells = 128;
@@ -30,26 +31,33 @@ bool held_since(uint64_t at, int v, uint64_t since) {
     }
     return false;
 }
-std::set<uint32_t> marks;
+std::set<uint32_t> marks, marks_older;   // (a store's; no store's: a drawn picture written back, MkwVkHost.mark_older)
+constexpr uint32_t kOlderMark = 1u << 31;
 std::map<uint64_t, uint64_t> page_gens;
 uint64_t gen_now = 1;
 bool captured_heap = true, captured_work = true;
 bool captured(uint64_t at) { return at >= kWork ? captured_work : captured_heap; }
 void mark(uint64_t at) { marks.insert((uint32_t)(at >> kPageShift)); }
+void mark_older(uint64_t at) { marks_older.insert((uint32_t)(at >> kPageShift)); }
+std::set<uint32_t> marked_pages() {
+    std::set<uint32_t> all = marks;
+    return all.insert(marks_older.begin(), marks_older.end()), all;
+}
 struct Host {
     static int64_t give(std::vector<uint32_t>& v, uint32_t** pages) {
         *pages = (uint32_t*)malloc(v.size() * 4 + 4);
-        std::copy(v.begin(), v.end(), *pages);
-        for (uint32_t p : v) marks.erase(p);
+        for (size_t i = 0; i < v.size(); i++) (*pages)[i] = v[i] | (marks.count(v[i]) ? 0 : kOlderMark);
+        for (uint32_t p : v) marks.erase(p), marks_older.erase(p);
         return (int64_t)v.size();
     }
     static int64_t collect(uint32_t** pages) {
-        std::vector<uint32_t> v(marks.begin(), marks.end());
+        const auto all = marked_pages();
+        std::vector<uint32_t> v(all.begin(), all.end());
         return give(v, pages);
     }
     static int64_t collect_in(const uint64_t (*r)[2], int n, uint32_t** pages) {
         std::vector<uint32_t> v;
-        for (uint32_t p : marks)
+        for (uint32_t p : marked_pages())
             for (int i = 0; i < n; i++)
                 if (p >= (r[i][0] >> kPageShift) && p < ((r[i][1] + 4095) >> kPageShift)) {   // (every page the range touches)
                     v.push_back(p);
@@ -59,14 +67,15 @@ struct Host {
     }
     int64_t (*collect_written)(uint32_t**) = collect;
     int64_t (*collect_written_in)(const uint64_t (*)[2], int, uint32_t**) = collect_in;
-    int (*page_written)(uint64_t) = [](uint64_t p) { return (int)marks.count((uint32_t)p); };
+    int (*page_written)(uint64_t) = [](uint64_t p) { return (int)(marks.count((uint32_t)p) | marks_older.count((uint32_t)p) << 1); };
     const uint8_t* (*gpu_ptr)(uint64_t, uint64_t*) = [](uint64_t at, uint64_t* n) { return *n = 4096, (const uint8_t*)(uintptr_t)at; };
     void (*mark_written)(const void*, uint64_t) = [](const void* p, uint64_t) { mark((uint64_t)(uintptr_t)p); };
+    void (*mark_older)(const void*) = [](const void* p) { ::mark_older((uint64_t)(uintptr_t)p); };
     void (*free_pages)(uint32_t*) = [](uint32_t* p) { free(p); };
     uint64_t (*gpu_guest)(uint64_t) = [](uint64_t at) { return at; };
 } the_host, *host = &the_host;
 struct { bool index_uint8 = true; } dev;
-std::mutex collect_mu;
+std::mutex collect_mu, scanned_mu;
 std::vector<std::pair<uint64_t, std::vector<uint32_t>>> scanned_unqueued;
 tex_move::Watches move_watches;
 std::vector<std::pair<uint64_t, uint64_t>> moves_copied;
@@ -88,8 +97,21 @@ uint64_t page_gen(uint64_t p) { const auto it = page_gens.find(p); return it == 
 struct AnyRegion { uint64_t operator[](uint64_t) const { return ~0ull; } } region_gen;
 struct NoFull { uint64_t operator[](uint64_t) const { return 0; } } region_full;
 uint64_t load_gen(uint64_t g) { return g; }
-int capture_ranges_merged() { return 0; }
-struct RangeWalk { int r; bool in(uint64_t at) const { return captured(at); } };
+using Ranges = std::vector<std::pair<uint64_t, uint64_t>>;
+Ranges scanned_ranges;
+bool scan_since_collect = false;
+std::vector<std::pair<uint32_t, uint64_t>> older_found;
+const Ranges& capture_ranges_merged() {
+    static Ranges r;
+    r.clear();
+    if (captured_heap) r.push_back({kHeap, kWork});
+    if (captured_work) r.push_back({kWork, ~0ull});
+    return r;
+}
+struct RangeWalk {
+    const Ranges& r;
+    bool in(uint64_t at) const { return std::any_of(r.begin(), r.end(), [at](const auto& x) { return at >= x.first && at < x.second; }); }
+};
 #include "cut/tm_memory.inc"
 #include "cut/tm_written.inc"
 
@@ -176,7 +198,7 @@ Capture scan(bool moves = false) {
         r = on_moves;
     }
     uint32_t* pages = nullptr;
-    const int64_t n = capture_scan(r, &pages, 1);
+    const int64_t n = capture_scan(r, &pages, 1, moves);
     Capture c;
     c.pages.assign(pages, pages + n);
     free(pages);
@@ -262,7 +284,8 @@ struct Obj { nvn_tex t; bool alive = false; uint64_t work = 0; };
 struct Game {
     std::vector<std::unique_ptr<Obj>> objs;
     int value = 1;
-    void write(uint64_t at) { put(at, ++value), mark(at); }
+    bool older = false;   // (what writes next is a picture's write-back, whose pages get the older mark)
+    void write(uint64_t at) { put(at, ++value), older ? mark_older(at) : mark(at); }
     void fill(const Obj& o) { for (uint64_t a = 0; a < o.t.L.size; a += kCell) write(o.t.gpu + a); }
     void copy(uint64_t to, uint64_t from, uint64_t n) {
         storage_copying_of(from, to, n);
@@ -303,9 +326,10 @@ struct Game {
     }
 };
 void reset(bool on) {
-    memory_now.clear(), submitted.clear(), held.clear(), now = 1, marks.clear(), page_gens.clear(), textures.clear(), by_gpu.clear(), jobs.clear(), captures.clear();
+    memory_now.clear(), submitted.clear(), held.clear(), now = 1, marks.clear(), marks_older.clear(), page_gens.clear(), textures.clear(), by_gpu.clear(), jobs.clear(), captures.clear();
     gpu_wrote_at.clear(), gone.clear(), unlisted.clear(), in_captures.clear(), pack_sweep.clear();
     right.clear(), move_watches = {}, moves_copied.clear(), moves_marked.clear(), tex_moving = {}, tex_in_work.clear(), tex_work_any = false;
+    scanned_unqueued.clear(), scanned_ranges.clear(), scan_since_collect = false, older_found.clear();
     std::fill(std::begin(st_moves), std::end(st_moves), 0);
     gen_now = 1, made = uploads = prepared = 0, moves_on = on, stopped = false, captured_heap = captured_work = true;
 }
@@ -340,7 +364,8 @@ TEST_CASE("a round over textures nobody writes makes no image and uploads nothin
     }
 }
 TEST_CASE("a write to the texture right after it got its new place is shown") {
-    for (int when = 0; when < 3; when++) {
+    for (int k = 0; k < 6; k++) {
+        const int when = k % 3;
         reset(true);
         captured_work = when != 2;
         Game g;
@@ -349,7 +374,8 @@ TEST_CASE("a write to the texture right after it got its new place is shown") {
         g.copy(kWork, o->t.gpu, 6 * kCell);
         storage_moves_of();
         g.publish(*o, kWork, true, nothing);
-        g.write(kWork + 3 * kCell);
+        g.older = k >= 3;   // (or a drawn picture's write-back, its memory given to the texture meanwhile)
+        g.write(kHeap + 200 * kCell), g.write(kWork + 3 * kCell), g.write(kWork + 100 * kCell);
         if (when == 1) g.submit();                                  // (a submit's capture takes it)
         if (when == 2) memory_collect_written();   // (the replay's collection does, before the move's turn)
         replay_all();
@@ -357,6 +383,21 @@ TEST_CASE("a write to the texture right after it got its new place is shown") {
         CHECK(right.back());
         CHECK(move_watches.moves() == 0);
     }
+}
+TEST_CASE("a picture written back into a page of the copy's, its mark taken by the line, is shown there") {
+    reset(true);
+    captured_work = false;
+    Game g;
+    Obj* o = g.load(kHeap, 6);
+    g.load(kWork + 6 * kCell, 2);   // (on the copy's last page)
+    g.submit(), replay_all();
+    g.copy(kWork, o->t.gpu, 4 * kCell);   // (its first page alone: the other mark is no store's)
+    storage_copying_of(kHeap, kWork + 4 * kCell, 2 * kCell);
+    g.older = true, g.write(kWork + 6 * kCell);
+    storage_moves_of();
+    CHECK(marked_pages().empty());
+    g.submit(), replay_all();
+    CHECK(right.back());
 }
 TEST_CASE("the line's capture leaves every other page to the next submit's") {
     for (const bool nothing_captured : {false, true}) {
@@ -388,7 +429,7 @@ TEST_CASE("the line's capture is not counted as one of the game's writes") {   /
     CHECK(src_has(make, "(moves ? moves_begun : captures_begun).fetch_add(1, std::memory_order_release) + 1;"));
     CHECK(src_has(make, "if (moves) {\n        static thread_local std::vector<tex_move::Range> places;\n        memory_moves_places(places);\n"
                         "        tex_move::on_pages_of(mirrored, places, on_moves);\n    }\n"));   // (scan() above does the same)
-    CHECK(src_has(make, "capture_scan(moves ? on_moves : mirrored, &pages, begun);"));
+    CHECK(src_has(make, "capture_scan(moves ? on_moves : mirrored, &pages, begun, moves);"));
     CHECK(src_has(src_block(memory, "void memory_capture_moves() {"), "capture_queue(capture_make(true));"));
     CHECK(src_has(src_block(memory, "void memory_capture_submit() {"), "capture_queue(capture_make());"));
 }
@@ -562,6 +603,7 @@ std::vector<bool> play(uint64_t seed, bool on) {
     reset(on);
     Game g;
     Rng r{seed * 0x9E3779B97F4A7C15ull + 1};
+    int writes = 0;
     const auto load = [&] {
         const uint32_t cells = 1 + r(9);
         const uint64_t at = kHeap + r((uint32_t)(kHeapCells - cells)) * kCell;
@@ -572,7 +614,10 @@ std::vector<bool> play(uint64_t seed, bool on) {
         case 0: case 1: {   // (the game changes a texture)
             if (g.objs.empty()) break;
             Obj& o = *g.objs[r((uint32_t)g.objs.size())];
-            if (o.alive) g.write(o.t.gpu + r(o.t.d.width) * kCell);
+            if (!o.alive) break;
+            g.older = seed % 2 && writes++ % 2;   // (in each second script each second one is a drawn picture written back)
+            g.write(o.t.gpu + r(o.t.d.width) * kCell);
+            g.older = false;
             break;
         }
         case 2: case 3: case 4: g.submit(); break;

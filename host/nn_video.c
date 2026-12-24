@@ -295,11 +295,13 @@ HLE(_ZN2nn5codec26ReadDecoderOutputImageRgbaEPKNS0_25VideoDecoderImagePoolTypeEj
     if (i == 0 && o->rgba_stale) pool_rgba(o);
     const uint8_t *src = o->rgba + (size_t)i * o->w * o->h * 4;
     const uint32_t cw = x + w <= (uint32_t)o->w ? w : o->w - x;
+    const size_t span = (size_t)(h ? h - 1 : 0) * stride + (size_t)cw * 4;
+    hos_writing(GP(dst), span);
     for (uint32_t r = 0; r < h && y + r < (uint32_t)o->h; r++) {
         void *row = hos_guest_range(dst + r * stride, (size_t)cw * 4);   /* (longshot: only into guest memory) */
         if (row) memcpy(row, src + ((size_t)(y + r) * o->w + x) * 4, (size_t)cw * 4);
     }
-    HOS_WRITTEN(GP(dst), (size_t)(h ? h - 1 : 0) * stride + (size_t)cw * 4);   /* (the game may give it to the GPU) */
+    HOS_WRITTEN(GP(dst), span);   /* (the game may give it to the GPU) */
     RET(0);
 }
 /* ReadDecoderOutputImageNv12(pool, u32 index, u16 x, u16 y, u16 w, u16 h, void* y_dst, size_t y_stride, [stack:]
@@ -327,6 +329,9 @@ HLE(_ZN2nn5codec26ReadDecoderOutputImageNv12EPKNS0_25VideoDecoderImagePoolTypeEj
     o->read_by_api = 1;
     const uint8_t *yp = o->nv12 + (size_t)i * o->w * o->h * 3 / 2, *uvp = yp + (size_t)o->w * o->h;
     const uint32_t cw = x + w <= (uint32_t)o->w ? w : o->w - x;
+    const size_t yspan = (size_t)(h ? h - 1 : 0) * ystride + cw, uvspan = (size_t)(h / 2 ? h / 2 - 1 : 0) * uvstride + cw;
+    if (ydst) hos_writing(GP(ydst), yspan);
+    if (uvdst) hos_writing(GP(uvdst), uvspan);
     for (uint32_t r = 0; ydst && r < h && y + r < (uint32_t)o->h; r++) {
         void *row = hos_guest_range(ydst + r * ystride, cw);   /* (longshot: only into guest memory) */
         if (row) memcpy(row, yp + (size_t)(y + r) * o->w + x, cw);
@@ -335,8 +340,8 @@ HLE(_ZN2nn5codec26ReadDecoderOutputImageNv12EPKNS0_25VideoDecoderImagePoolTypeEj
         void *row = hos_guest_range(uvdst + r * uvstride, cw);
         if (row) memcpy(row, uvp + (size_t)(y / 2 + r) * o->w + (x & ~1u), cw);
     }
-    if (ydst) HOS_WRITTEN(GP(ydst), (size_t)(h ? h - 1 : 0) * ystride + cw);
-    if (uvdst) HOS_WRITTEN(GP(uvdst), (size_t)(h / 2 ? h / 2 - 1 : 0) * uvstride + cw);
+    if (ydst) HOS_WRITTEN(GP(ydst), yspan);
+    if (uvdst) HOS_WRITTEN(GP(uvdst), uvspan);
     RET(0);
 }
 
@@ -1039,6 +1044,7 @@ static void dec_acquire(Ctx *c) {
             void *to = hos_guest_range(o->mem, need);   /* (longshot: only into guest memory) */
             if (o->mem_size >= need && ok && to && (rgba ? o->rgba != NULL : 1)) {
                 if (rgba && o->rgba_stale) pool_rgba(o);
+                hos_writing(to, need);
                 memcpy(to, rgba ? o->rgba : o->nv12, need);
                 HOS_WRITTEN(to, need);
             }

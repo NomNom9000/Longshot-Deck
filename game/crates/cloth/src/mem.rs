@@ -125,6 +125,12 @@ pub(crate) fn overlaps(a: u64, an: u64, b: u64, bn: u64) -> bool {
     a < b.wrapping_add(bn) && b < a.wrapping_add(an)
 }
 
+/// [`mark`] before the write too, when it is more than a page (`host_sys::mem::writing`): for an output of its own, which the
+/// game may just have been given. The particles moved in place are memory it uses already.
+pub(crate) fn writing(a: u64, n: u64) {
+    host_sys::mem::writing(a, n);
+}
+
 /// The guest range `[a, a + n)` marked written.
 pub(crate) fn mark(a: u64, n: u64) {
     host_sys::mem::mark(a, n);

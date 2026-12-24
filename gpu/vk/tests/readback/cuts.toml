@@ -24,7 +24,7 @@ block = "struct Flush {"
 
 [rb_flush_textures]
 source = "gpu/vk/vk_texture.cpp"
-block = "void flush_textures(std::vector<Flush>& fs)"
+block = "void flush_textures(std::vector<Flush>& fs"
 
 [[rb_flush_textures.mutant]]
 name = "the image a timed-out copy reads is not held for it"

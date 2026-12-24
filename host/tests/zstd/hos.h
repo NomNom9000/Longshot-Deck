@@ -13,6 +13,7 @@ extern uint8_t *zs_mem;
 #define G32(a) (*(uint32_t *)GP(a))
 void zs_mark(const void *p, size_t n);
 #define HOS_WRITTEN(p, n) zs_mark((p), (n))
+#define hos_writing(p, n) zs_mark((p), (n))
 int hos_vcore_away(void);
 void hos_vcore_back(void);
 void hos_log(const char *fmt, ...);

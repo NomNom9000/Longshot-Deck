@@ -25,6 +25,11 @@ Used by `lift` and `longshot-builder`. Uses `mir`; its tests use `a64` and `sem`
 
 - **A pass changes no behaviour.** Forwarding stops at a call or SVC; a call through the context or an exit to the
   host reads and writes everything; a write read in another block lives.
+- **A mark stays close behind its store.** The renderer does not only read marks when the game submits or signals: before
+  a texture's texels go into a page (`gpu/vk/vk_memory.cpp`, `memory_publish`) it asks, at any moment of the game's run,
+  whether the game has written there. A store whose mark is still to come is known by its bytes only, and the longer the
+  mark takes, the likelier the texels stay over it. So no mark moves past a call, an SVC, a fence, an atomic, a loop's poll
+  or a return (`walked` in the tests checks the calls, the polls and the ways out).
 - A split is exact because a value lives in its own block (the mid IR's rule): only guest state crosses a cut, and a
   cut goes where the fewest edges cross, never through a loop.
 - The lifter's IR switches turn passes off for comparison (`longshot-builder dev lift --no-simplify`, `--mark-each`).

@@ -745,6 +745,10 @@ name = "a capture made and not taken not looked in"
 replace = [["if (std::binary_search(c->pages.begin(), c->pages.end(), (uint32_t)pg.first)) return u8_changed_left_out();", "(void)c, (void)pg;"]]
 
 [[u8_live.mutant]]
+name = "the scans' pages looked at after the queued captures'"
+replace = [["        {\n            std::lock_guard sk(scanned_mu);   // (before `captures`: scanned_unqueued)\n            for (const auto& e : scanned_unqueued)   // (a capture's scan done, the capture not queued yet)\n                for (const auto& pg : pages)\n                    if (std::binary_search(e.second.begin(), e.second.end(), (uint32_t)pg.first)) return u8_changed_left_out();\n        }\n", ""], ["                if (std::binary_search(c->pages.begin(), c->pages.end(), (uint32_t)pg.first)) return u8_changed_left_out();\n", "                if (std::binary_search(c->pages.begin(), c->pages.end(), (uint32_t)pg.first)) return u8_changed_left_out();\n        {\n            std::lock_guard sk(scanned_mu);   // (before `captures`: scanned_unqueued)\n            for (const auto& e : scanned_unqueued)   // (a capture's scan done, the capture not queued yet)\n                for (const auto& pg : pages)\n                    if (std::binary_search(e.second.begin(), e.second.end(), (uint32_t)pg.first)) return u8_changed_left_out();\n        }\n"]]
+
+[[u8_live.mutant]]
 name = "a capture scanned and not queued not looked in"
 replace = [["if (std::binary_search(e.second.begin(), e.second.end(), (uint32_t)pg.first)) return u8_changed_left_out();", "(void)e, (void)pg;"]]
 

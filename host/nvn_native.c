@@ -210,6 +210,7 @@ int nvn_gpu_write(uint64_t gpu, const void *src, uint64_t n) {
         /* (longshot) not onto itself for a texture the game's heap compaction moves: it is made again with its own storage as the
            packaged data, and the renderer, which keeps its image, would take the mark for a write (gpu/vk/tex_move.h) */
         if (d != s || !rx_nvn_storage_moving_to(gpu, k)) {
+            hos_writing(d, (size_t)k);
             memcpy(d, s, k);
             HOS_WRITTEN(d, (size_t)k);
         }
@@ -1289,6 +1290,7 @@ static void texels(Ctx *c, int write, int strided) {
     else {
         /* (the texels land in a buffer of the game's choosing, which may be memory the GPU reads later, a pool it
            uploads from: marked written after the copy, as any host write of guest memory the renderer may hold) */
+        if (data) hos_writing(data, (size_t)extent);
         rx_nvn_read_texels(t, level, layer0, r, data, row, img);
         if (data) HOS_WRITTEN(data, (size_t)extent);
     }

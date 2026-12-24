@@ -67,10 +67,12 @@ namespace {
 ;
 std::deque<Dead> dead;
 #include "cut/rb_state.inc"
+struct WrittenBack {};
+enum class FlushFor { Eviction, Read };
 #include "cut/rb_flush.inc"
 ;
 bool flush_record(Flush& f, VkCommandBuffer = VK_NULL_HANDLE) { f.buf = obj<VkBuffer>(7); return f.ok = true; }
-bool flush_finish(Flush& f, bool gpu_ok) {
+bool flush_finish(Flush& f, bool gpu_ok, FlushFor, WrittenBack&) {
     if (f.ok && gpu_ok) written.insert(f.t);
     f.buf = VK_NULL_HANDLE;
     return f.ok && gpu_ok;
@@ -213,7 +215,8 @@ TEST_CASE("the image a timed-out read-back copies from waits until the GPU is pa
         std::vector<Flush> batch;
         batch.push_back(Flush{&t, t.gpu, t.gpu + t.guest_size});
         gpu_finishes = false;
-        flush_textures(batch);
+        WrittenBack back;
+        flush_textures(batch, FlushFor::Eviction, back);
         REQUIRE_FALSE(batch[0].ok);
         const uint64_t gen = destroy_gen;
         destroy_later(t, 9);

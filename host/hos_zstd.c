@@ -267,6 +267,7 @@ static void zs_drop(uint64_t g) {   /* (stream object g's context, if it has one
 static size_t zs_continue(ZSTD_DCtx *z, uint64_t g, uint64_t src, size_t n) {
     const uint64_t dst = S_DST(g);
     const size_t room = (size_t)(int64_t)(int32_t)S_ROOM(g);
+    hos_writing(GP(dst), room < (2u << 17) + 64 ? room : (2u << 17) + 64);
     const size_t r = ZSTD_decompressContinue(z, GP(dst), room, GP(src), n);
     /* (marked also when it fails: a block that ran out of room was partly written. libzstd may keep a block's literals in
        the output room past the block, up to two blocks on: marked too) */
@@ -293,6 +294,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
         if (staged >= 1) {   /* a piece begun in an earlier chunk: the staging buffer filled up to it */
             if (w > staged) {
                 const int32_t need = w - staged, take = need < n ? need : n;
+                hos_writing(GP(S_STAGE(g) + (uint32_t)staged), (uint32_t)take);
                 memcpy(GP(S_STAGE(g) + (uint32_t)staged), GP(src), (uint32_t)take);
                 HOS_WRITTEN(GP(S_STAGE(g) + (uint32_t)staged), (uint32_t)take);
                 staged += take;
@@ -305,6 +307,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
             if (ZSTD_isError(r)) goto fail;
             staged = (int32_t)S_STAGED(g);
             if (staged != w) {
+                hos_writing(GP(S_STAGE(g)), (size_t)(int64_t)(staged - w));
                 memmove(GP(S_STAGE(g)), GP(S_STAGE(g) + want), (size_t)(int64_t)(staged - w));
                 HOS_WRITTEN(GP(S_STAGE(g)), (size_t)(int64_t)(staged - w));
             }
@@ -316,6 +319,7 @@ static int32_t zs_chunk(ZSTD_DCtx *z, uint64_t g, uint64_t src, int32_t n) {
                 S_STATE(g) = 3;
                 return -1;
             }
+            hos_writing(GP(S_STAGE(g)), (uint32_t)n);
             memcpy(GP(S_STAGE(g)), GP(src), (uint32_t)n);
             HOS_WRITTEN(GP(S_STAGE(g)), (uint32_t)n);
             S_STAGED(g) = (uint32_t)n;
@@ -419,6 +423,7 @@ int hos_zstd_frames(Ctx *c) {
     /* z and d are held exclusively or by reference until the call completes. No guest
        registers or dictionary-table locks are needed while libzstd fills the output. */
     const int away = (room >= ZSTD_BLOCKSIZE_MAX || n >= ZSTD_BLOCKSIZE_MAX) && hos_vcore_away();
+    hos_writing(GP(dst), room);
     const size_t r = d ? ZSTD_decompress_usingDDict(z, GP(dst), room, GP(src), n, d->dd)
                        : ZSTD_decompress_usingDict(z, GP(dst), room, GP(src), n, NULL, 0);
     HOS_WRITTEN(GP(dst), room);   /* (the whole room: libzstd may keep literals in its far end while it decodes) */

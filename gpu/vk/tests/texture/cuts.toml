@@ -547,7 +547,16 @@ parts = [{block = "void memory_collect_written() {"}, {block = "uint64_t memory_
 
 [[tm_memory.mutant]]
 name = "the replay's collection is not told to the moves"
-replace = [["        move_watches.taken(pages, n);\n", ""]]
+replace = [["        move_watches.taken(pages, n);   // (after the walk, which takes kOlderMark off the pages)\n        if", "        if"]]
+[[tm_memory.mutant]]
+name = "the replay's collection tells the moves before the older marks' bit is off"
+replace = [["        n = host->collect_written(&pages);\n", "        n = host->collect_written(&pages);\n        move_watches.taken(pages, n);\n"], ["        move_watches.taken(pages, n);   // (after the walk, which takes kOlderMark off the pages)\n        if", "        if"]]
+[[tm_memory.mutant]]
+name = "a capture tells the moves before the older marks' bit is off"
+replace = [["    for (int64_t i = 0; i < n; i++) (*pages)[i] &= ~kOlderMark;\n    move_watches.taken(*pages, n);\n", "    move_watches.taken(*pages, n);\n    for (int64_t i = 0; i < n; i++) (*pages)[i] &= ~kOlderMark;\n"]]
+[[tm_memory.mutant]]
+name = "the line stamps an older mark's page with its bit"
+replace = [["else moves_marked.push_back(pages[i]);", "else moves_marked.push_back(pages[i] | (older ? kOlderMark : 0));"]]
 [[tm_memory.mutant]]
 name = "a capture's pages are not told to the moves"
 replace = [["    move_watches.taken(*pages, n);\n", ""]]

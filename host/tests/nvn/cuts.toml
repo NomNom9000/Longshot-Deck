@@ -721,3 +721,15 @@ replace = [["d != s || !rx_nvn_storage_moving_to(gpu, k)", "d != s"]]
 [[nvn_gpu_write.mutant]]
 name = "a write from other memory is not marked"
 replace = [["            HOS_WRITTEN(d, (size_t)k);\n", ""]]
+
+[[nvn_gpu_write.mutant]]
+name = "a write is not announced"
+replace = [["            hos_writing(d, (size_t)k);\n", ""]]
+
+[[nvn_gpu_write.mutant]]
+name = "a write is announced only after its bytes"
+replace = [["            hos_writing(d, (size_t)k);\n            memcpy(d, s, k);\n", "            memcpy(d, s, k);\n            hos_writing(d, (size_t)k);\n"]]
+
+[[nvn_gpu_write.mutant]]
+name = "a moved texture's own storage is announced"
+replace = [["        if (d != s || !rx_nvn_storage_moving_to(gpu, k)) {\n            hos_writing(d, (size_t)k);\n", "        hos_writing(d, (size_t)k);\n        if (d != s || !rx_nvn_storage_moving_to(gpu, k)) {\n"]]

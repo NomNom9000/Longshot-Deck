@@ -93,7 +93,7 @@ static size_t plain(const uint64_t (*ranges)[2], int n, const uint8_t *marks, ui
         uint64_t p1 = (hi + 4095) >> 12;
         if (p1 > A64_DIRTY_PAGES) p1 = A64_DIRTY_PAGES;
         for (uint64_t p = ranges[r][0] >> 12; p < p1; p++)
-            if (left[p]) left[p] = 0, out[k++] = (uint32_t)p;
+            if (left[p]) out[k++] = (uint32_t)p | (left[p] & 1 ? 0 : 1u << 31), left[p] = 0;   /* (no store's mark: bit 31) */
     }
     return k;
 }

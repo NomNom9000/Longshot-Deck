@@ -24,12 +24,24 @@ void hos_log(const char *fmt, ...) {
     va_end(ap);
     logs++;
 }
-/* HOS_WRITTEN: the data must be in place when the marks go up (the GPU mirror's scan may run in between) */
+/* HOS_WRITTEN: the data must be in place when the marks go up (the GPU mirror's scan may run in between), and a write of more
+   than a page has marked the same range before, none of its bytes there yet (hos_writing) */
 static const uint8_t *want;   /* (the model's window after the call) */
-static long writes, early;
+static uint8_t *before;
+static long writes, early, late;
+static const void *under_way;
+static size_t under_way_n;
 void written(const void *p, size_t n) {
     const size_t at = (size_t)((const uint8_t *)p - A64_MEM);
     writes++;
+    if (want && n > 4096 && !under_way) {
+        if (memcmp(A64_MEM + at, before + at, n)) late++;
+        under_way = p, under_way_n = n;
+        hos_mark_written(p, n);
+        return;
+    }
+    if (under_way && (p != under_way || n != under_way_n)) late++;
+    under_way = 0;
     if (want && memcmp(A64_MEM + at, want + at, n)) early++;
     hos_mark_written(p, n);
 }
@@ -60,7 +72,7 @@ enum { MEMCPY, MEMMOVE, MEMSET, MEMCMP, STRLEN, STRCMP };
 static const char *const NAME[] = {"memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp"};
 static int (*const HOOK[])(Ctx *) = {entry_sym_memcpy, entry_sym_memmove, entry_sym_memset, entry_sym_memcmp, entry_sym_strlen,
                                      entry_sym_strcmp};
-static uint8_t *before, *after_model, dirty_model[A64_DIRTY_BYTES];
+static uint8_t *after_model, dirty_model[A64_DIRTY_BYTES];
 static long cases;
 
 /* One call: the hook on the window as it is, against the model on a copy of it. The window, its marks and x0 must match.
@@ -99,7 +111,7 @@ static void one(int f, uint64_t a0, uint64_t a1, uint64_t a2) {
         return;
     }
     want = after_model;
-    const long early0 = early, polls0 = polls;
+    const long early0 = early, late0 = late, polls0 = polls, writes0 = writes;
     if (HOOK[f](&c) != 1) FAIL("%s(%#llx, %#llx, %#llx) declined", NAME[f], (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2);
     want = 0;
     /* (a copy or a fill over LIBC_PIECE goes in pieces, with the lifted loop's interrupt poll between them) */
@@ -122,6 +134,9 @@ static void one(int f, uint64_t a0, uint64_t a1, uint64_t a2) {
         FAIL("%s(%#llx, %#llx, %#llx): page %#zx marked %d, the lifted stores' %d", NAME[f], (unsigned long long)a0,
              (unsigned long long)a1, (unsigned long long)a2, p, a64_dirty[p], dirty_model[p]);
     }
+    if (late != late0 || under_way) FAIL("%s(%#llx, %#llx, %#llx): more than a page written before it was marked", NAME[f],
+                                         (unsigned long long)a0, (unsigned long long)a1, (unsigned long long)a2);
+    if (f <= MEMSET && a2 <= 4096 && writes - writes0 > 1) FAIL("%s of %llu bytes: marked twice", NAME[f], (unsigned long long)a2);
     if (early != early0) FAIL("%s(%#llx, %#llx, %#llx): marked before its data was written", NAME[f], (unsigned long long)a0,
                               (unsigned long long)a1, (unsigned long long)a2);
     cases++;

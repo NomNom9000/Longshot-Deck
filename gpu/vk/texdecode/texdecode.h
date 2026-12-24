@@ -34,6 +34,11 @@ bool deswizzle(std::span<uint8_t> linear, std::span<const uint8_t> swizzled, uin
 /// linear -> swizzled, the same arguments. Writes only the bytes of texels: the padding between them is left as it was.
 bool swizzle(std::span<uint8_t> swizzled, std::span<const uint8_t> linear, uint32_t bpb, uint32_t width, uint32_t height,
              uint32_t depth, uint32_t tile_h, uint32_t tile_d);
+/// Some blocks beside each other in one row of blocks, linear -> swizzled: `rows` rows (8 << tile_h at most) of row_bytes bytes, their
+/// starts `stride` bytes apart in `linear`. The first byte is a block's first (its x a multiple of 64 bytes). A wide level is written
+/// a part at a time this way. false, and nothing written, when an argument is out of range or a span too short (`swizzled`: whole blocks)
+bool swizzle_blocks(std::span<uint8_t> swizzled, std::span<const uint8_t> linear, uint64_t stride, uint32_t row_bytes, uint32_t rows,
+                    uint32_t tile_h);
 
 // ---- ASTC LDR (see astc.cpp) ----
 // 8-bit RGBA output equal to ARM astcenc's 8-bit decode (the linear and the sRGB mode: `srgb` only changes how endpoints

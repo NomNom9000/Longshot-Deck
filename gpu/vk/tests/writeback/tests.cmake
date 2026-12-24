@@ -14,3 +14,7 @@ ls_test(wb_source SOURCES wb_source.cpp)
 # The generated diff shader on a device (LS_GPU=1)
 ls_test(wb_diff_observations_gpu SOURCES wb_diff_observations_gpu.cpp NO_DOCTEST NEEDS vulkan_headers INCLUDES "${REPO}/gpu/vk"
         LIBS ${CMAKE_DL_LIBS} FLAGS -O2 -Wno-missing-field-initializers WARN LABELS gpu TIMEOUT 40)
+# (a texture's texels into guest memory while the game writes it: issue 4458)
+ls_test(wb_texture_guest SOURCES texture_guest.cpp "${REPO}/gpu/vk/texdecode/block_linear.cpp" CUTS wg_flush wg_back wg_finish wg_memory late_rangewalk wg_collect
+        NEEDS vulkan_headers FLAGS -O1 WARN)
+ls_test(wb_guarded_write SOURCES guarded_write.cpp CUTS gw_header WARN)

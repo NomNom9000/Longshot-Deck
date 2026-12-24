@@ -8,6 +8,18 @@ between = ["#define A64_DIRTY_AT(a)", "\n\n/* The host's reads and writes of gue
 source = "host/hos_mem.c"
 block = "void hos_mark_written(const void *p, size_t n) {"
 
+[libc_writing]
+source = "host/hos.h"
+block = "static inline void hos_writing("
+
+[[libc_writing.mutant]]
+name = "a long write is not announced"
+replace = [["if (n <= 4096) return;", "if (n) return;"]]
+
+[[libc_writing.mutant]]
+name = "every small copy marks twice"
+replace = [["if (n <= 4096) return;", ""]]
+
 [libc_nn_libc]
 source = "host/nn_libc.c"
 whole = true
@@ -15,6 +27,10 @@ whole = true
 [[libc_nn_libc.mutant]]
 name = "a copy marked before it is written"
 replace = [["    memmove(d, s, (size_t)n);\n    HOS_WRITTEN(d, (size_t)n);", "    HOS_WRITTEN(d, (size_t)n);\n    memmove(d, s, (size_t)n);"]]
+
+[[libc_nn_libc.mutant]]
+name = "a long fill is marked only once it is written"
+replace = [["        hos_writing(d + at, (size_t)k);\n        memset(", "        memset("]]
 
 [[libc_nn_libc.mutant]]
 name = "an overlapping copy over LIBC_PIECE goes forward"

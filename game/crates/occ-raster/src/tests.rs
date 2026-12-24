@@ -510,10 +510,16 @@ fn the_hook_does_the_call_and_hands_back_what_the_game_reads() {
     assert_eq!(fake::read(MIPS, c.mips.len()), want.2);
     // (the object's bytes between the stats and +0x6da are the game's: untouched)
     assert_eq!(fake::read(OBJ + 0x6d8, 6), [c.p.n_mips, c.p.n_mips + 1, want.0.5, 0, 0, c.p.td]);
-    let marks = fake::marks();
+    let (marks, held) = (fake::marks(), fake::held_at_marks());
     for (a, n) in [(TILES, c.tiles.len() as u64), (MIPS, c.mips.len() as u64), (OBJ + 0x690, 0x4b)] {
-        assert!(marks.contains(&(a, n)), "{a:#x}: not marked ({marks:?})");
+        // (more than a page: before the loop too)
+        let times = marks.iter().filter(|m| **m == (a, n)).count();
+        assert_eq!(times, 1 + usize::from(n > 4096), "{a:#x}, {n} bytes ({marks:?})");
     }
+    assert!(c.tiles.len() > 4096, "the tiles are more than a page");
+    let first = marks.iter().position(|m| m.0 == TILES).unwrap();
+    assert_eq!(held[first], c.tiles, "the tiles' first mark comes before the loop");
+    assert_ne!(c.tiles, want.1, "the loop changes the tiles");
 }
 
 #[test]

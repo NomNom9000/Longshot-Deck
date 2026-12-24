@@ -436,7 +436,18 @@ drew is kept at least 120, since the game samples some textures at intervals mea
 A texture the GPU drew that an eviction lets go is written back into the game's memory first, since its image holds the
 only copy of its texels. Its copies go into the present's uploads and nothing waits for them: the texture stays in the
 cache, *retiring*, its bytes counted as already gone, until a later present finds the GPU past the copies. Then its
-texels go into its memory (pages the CPU wrote since keep the CPU's bytes) and it is destroyed. One used, drawn into or
+texels go into its memory and it is destroyed. The game may be using that memory for something else by then, its threads
+storing as the texels go in: a page the CPU wrote since the drawing keeps the CPU's bytes, known by its stamp, its write
+mark or a capture not taken yet, asked right before the page is written and again right after, and the texels go in by
+compare-and-swap, 16 bytes at a time (`memory_publish`, `gpu/vk/guarded_write.h`). A mark can be older than the drawing:
+one the replay's collection set again on a page no capture has scanned yet, or the renderer's own. Those have a value of
+their own (`MkwVkHost.mark_older`), which any store of the game's replaces: an eviction leaves such a page alone, while a
+texture written back because the game is about to read it goes in, unless the mark is a store's that was found after the
+drawing was recorded, and until the next capture takes the mark. Host code that writes more than a page of guest memory
+for the game marks it before its first byte as well as after its last (`hos_writing`, `host/hos.h`;
+`host_sys::mem::writing` in Rust): a file's read takes milliseconds, and until its mark the memory would look unused. (The
+cloth's particles, moved in place, are marked after only.) A stack's stores never mark, so its pages are marked when the game
+hands it over (`hos_thread_create`, `InitializeFiber`). One used, drawn into or
 finalized while retiring is live again, and one drawn over by another image since is not written back
 (`gpu/vk/evict_retire.h`). Guest pages unmapped or remapped under a retiring texture (`vmap_changing`) write it back
 into the old mapping at once and make it live again; its pending write-back is dropped, since it would land in the new

@@ -60,6 +60,7 @@ struct Host {
     }
     static const uint8_t* gpu_ptr(uint64_t, uint64_t* avail) { return *avail = 4096, no_pointer ? nullptr : reinterpret_cast<const uint8_t*>(guest.data()); }
     static void mark_written(const void*, uint64_t) { marked = true, remarked++; }
+    static void mark_older(const void*) { marked = true, remarked++; }
     static void free_pages(uint32_t*) {}
 } the_host, *host = &the_host;
 std::mutex collect_mu;
@@ -68,6 +69,10 @@ uint32_t early_check_collect_begin() { return 0; }
 void early_check_cpu_pages(const uint32_t*, int64_t, bool, uint32_t) {}
 void cap_view_bump() {}
 void stamp_page(uint32_t, uint64_t) { stamps++; }
+std::vector<std::pair<uint64_t, uint64_t>> scanned_ranges;
+bool scan_since_collect = false;
+std::vector<std::pair<uint32_t, uint64_t>> older_found;
+constexpr uint32_t kOlderMark = 1u << 31;
 std::vector<std::pair<uint64_t, uint64_t>> capture_ranges_merged() {
     return captured ? std::vector<std::pair<uint64_t, uint64_t>>{{kLo, kLo + 4096}} : std::vector<std::pair<uint64_t, uint64_t>>{};
 }

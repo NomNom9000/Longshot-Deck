@@ -57,7 +57,7 @@ int main(void) {
     stale(a, n);
     c.x[0] = a, c.x[1] = n;
     imp__ZN2nn2os15FreeMemoryPagesEmm(&c);
-    CHECK(c.x[0] == 0 && bytes_are(a, n, 0) && marked_in(a, n) == 8 && marked_in_all() == 8 && !marked_before_write);
+    CHECK(c.x[0] == 0 && bytes_are(a, n, 0) && marked_in(a, n) == 8 && marked_in_all() == 8 && !marked_before_write && !not_announced);
     CHECK(GIVEN(a, n) && GIVEN(a + n - 1, 1) && !GIVEN(a - 0x1000, 0x1000) && !GIVEN(a + n, 0x1000));
     CHECK(gave_calls == 1 && gave_stale);
     c.x[0] = a, c.x[1] = n;
@@ -78,7 +78,7 @@ int main(void) {
     imported_answer = 1, imported_calls = 0, discards = 0;
     hos_region_free(r);
     CHECK(imported_calls == 1 && bytes_are(r, size, 0) && marked_in(r, size) == 32 && marked_in_all() == 32);
-    CHECK(!marked_before_write && discards == 0 && cores_away == 0 && GIVEN(r, size) && gave_calls == 1 && gave_stale);
+    CHECK(!marked_before_write && !not_announced && discards == 0 && cores_away == 0 && GIVEN(r, size) && gave_calls == 1 && gave_stale);
     const uint64_t r2 = hos_region_alloc(size, 0x10000);
     CHECK(r2 >= WIN_BASE && r2 + size <= HOS_SPACE_END && !GIVEN(r2, size));
     stale(r2, size);

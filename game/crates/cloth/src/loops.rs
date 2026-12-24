@@ -10,7 +10,7 @@ use crate::check::{self, Copies, PENDING, Pending, SPAN};
 use crate::declines;
 use crate::ffi;
 use crate::layout::TABLE_PTR;
-use crate::mem::{host, mark, overlaps, span};
+use crate::mem::{host, mark, overlaps, span, writing};
 use crate::regs::Regs;
 use crate::stats::{self, Pass, S};
 use crate::{Answer, FPSR_IN, Mode, decline, gate_open};
@@ -230,6 +230,9 @@ fn cull_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answer
             return Answer::Refused;
         }
         out = check::scratch();
+    }
+    if !checking {
+        writing(x0, 2 * n);
     }
     let k = ffi::CullArgs {
         positions,
@@ -452,6 +455,9 @@ fn bones_answer(r: &mut Regs, cp: Option<&mut Copies>, count: &mut u64) -> Answe
             return Answer::Refused;
         }
         out = check::scratch();
+    }
+    if !checking {
+        writing(og, on);
     }
     // (the kernel's; not handed back)
     let mut last: ffi::BonesLast = [0; 39];
