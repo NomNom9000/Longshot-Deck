@@ -300,10 +300,13 @@ impl Rom for HostRom {
         if zs {
             return host_sys::files::zs_write(path, data);
         }
-        let mut tmp = path.as_os_str().to_owned();
-        tmp.push(".new");
-        let tmp = PathBuf::from(tmp);
-        if std::fs::write(&tmp, data).is_err() || std::fs::rename(&tmp, path).is_err() {
+        // (under a name of this write's own, never another run's writing the same file: moved to its name by one while
+        // the other still writes it, it would be there half written)
+        let Some((mut file, tmp)) = own_temp(path) else { return false };
+        // (on the disk before it has its name, as a frame is: a power cut must not leave a short file that is kept)
+        let written = std::io::Write::write_all(&mut file, data).and_then(|()| file.sync_all());
+        drop(file);
+        if written.is_err() || !moved(&tmp, path) {
             let _ = std::fs::remove_file(&tmp);
             return false;
         }
@@ -340,6 +343,15 @@ pub struct PatchFile {
     /// Its text when Longshot made it rather than read it from `host` (a mod's game language's texts,
     /// api::loader's `language_patches`).
     pub text: Option<Vec<u8>>,
+}
+
+/// What the content stage's patches of changed placements of one map file have in common in their names: `change-3` of
+/// `content/patches/change-3.json` and of `content/patches/change-3-0001.json`. `None` for any other patch, a mod's own
+/// too.
+fn changes_stem(name: &str) -> Option<&str> {
+    let stem = name.strip_prefix("content/patches/")?.strip_suffix(".json")?;
+    let number = stem.strip_prefix("change-")?.split('-').next()?;
+    Some(&stem[.."change-".len() + number.len()])
 }
 
 /// An asset patch of a mod's (`romfs/<path>.lspatch`, `crate::binpatch`).
@@ -905,7 +917,7 @@ impl Step<'_, '_, '_> {
     fn serve(&mut self, rel: &str, key: u64, data: &[u8]) -> bool {
         let path = self.made_path(rel, key);
         if !self.rom.exists(&path) {
-            if !self.rom.write(&path, data, is_zs(rel)) {
+            if !put(self.rom, &path, data, is_zs(rel)) {
                 host_sys::log::warn(&format!(
                     "mods: cannot write {}: {rel} is served as the layers have it",
                     path.display()
@@ -1108,7 +1120,7 @@ impl Step<'_, '_, '_> {
                     continue;
                 };
                 // (written as it is: the bytes as stored, a .zs's frame and all)
-                if !self.rom.write(&path, &made, false) {
+                if !put(self.rom, &path, &made, false) {
                     self.count(e.layer).ext_failed += 1;
                     continue;
                 }
@@ -1178,7 +1190,7 @@ impl Step<'_, '_, '_> {
         let cached = self.rom.exists(&path) && self.rom.host(&path, is_zs(&a.rel)).is_some_and(|d| head.makes(&d));
         if !cached {
             let made = crate::binpatch::apply(&original, &patch).map_err(|e| e.to_string())?;
-            if !self.rom.write(&path, &made, is_zs(&a.rel)) {
+            if !put(self.rom, &path, &made, is_zs(&a.rel)) {
                 return Err(format!("{} cannot be written", path.display()));
             }
             self.out.written += 1;
@@ -1339,7 +1351,8 @@ impl Step<'_, '_, '_> {
         // only once the bytes on disk can be read back, so it never stands for an archive that is not there whole)
         let whole =
             format!("mods: cannot write {}: {}'s whole file is served for {rel}", path.display(), (self.names)(top));
-        if !self.rom.write(&path, &bytes, is_zs(rel)) {
+        // (not `put`: a damaged one is not read whole first)
+        if !self.rom.write(&path, &bytes, is_zs(rel)) && !holds(self.rom, &path, &bytes, is_zs(rel)) {
             host_sys::log::warn(&whole);
             return Archive::Kept;
         }
@@ -2345,16 +2358,24 @@ impl Step<'_, '_, '_> {
     /// Takes out of the patches the ops that use a new actor [`Step::new_packs`] did not add: its rows, the placements
     /// of it and those that give it, its pause-menu slots. A placement whose actor a patch changes to it keeps the actor
     /// it had, and what the patch sets in it after that, made for the new actor, goes too, up to the patch's next change
-    /// of that placement's actor (a later declaration's), which applies as it is.
-    fn withhold(&self, reads: &mut [Read]) {
+    /// of that placement's actor (a later declaration's), which applies as it is. The content stage's changes of one map
+    /// file are one patch here, however many files they are in ([`changes_stem`]).
+    fn withhold(&self, reads: &mut [Read], parts: &Parts) {
         if self.unmade.is_empty() {
             return;
         }
+        // (the placements whose last change of actor was taken out, in the patch or the stage's changes `last`)
+        let (mut left, mut last) = (BTreeSet::<u64>::new(), None);
         for r in reads {
+            let file = &parts.patches[r.file];
+            // (the parts follow each other: the reads are in their targets', layers' and names' order)
+            let this = changes_stem(&file.name).map(|stem| (file.layer, stem));
+            if this.is_none() || this != last {
+                left.clear();
+            }
+            last = this;
             let kind = r.patch.kind;
             let mut out = Vec::new();
-            // (the placements whose last change of actor was taken out)
-            let mut left: BTreeSet<u64> = BTreeSet::new();
             r.patch.ops.retain(|op| {
                 let set = kind == PatchKind::Placements && op.op == OpKind::Set;
                 let swap = set && op.parts.len() == 2 && op.parts[1] == "Gyaml";
@@ -2794,7 +2815,7 @@ impl Step<'_, '_, '_> {
             let rel = format!("{}.zs", m.path);
             let path = self.made_path(&rel, key);
             if !self.rom.exists(&path) {
-                if !self.rom.write(&path, &m.data, true) {
+                if !put(self.rom, &path, &m.data, true) {
                     host_sys::log::warn(&format!("mods: cannot write {}: {name}'s skin is not served", path.display()));
                     return false;
                 }
@@ -2933,6 +2954,52 @@ fn walk_packs(rom: &dyn Rom, rel: &str, depth: usize, out: &mut Vec<(String, u64
 
 /// `modcache/files/` at most, beyond what this start uses: about 1 GiB.
 pub const FILES_MAX: u64 = 1 << 30;
+
+/// `data` at `path` whole (a zstd frame when `zs`): there already, or written. Looked at first, as a write waits for a
+/// file the game has open (Windows), and again after: another run of the game that makes the same file at this moment
+/// may have refused this one's.
+pub fn put(rom: &dyn Rom, path: &Path, data: &[u8], zs: bool) -> bool {
+    holds(rom, path, data, zs) || rom.write(path, data, zs) || holds(rom, path, data, zs)
+}
+
+/// Whether the file at `path` is `data` (a zstd frame of it when `zs`).
+fn holds(rom: &dyn Rom, path: &Path, data: &[u8], zs: bool) -> bool {
+    rom.host(path, zs).is_some_and(|there| there == data)
+}
+
+/// `from` moved over `to`: tried again for a second while a program (a virus scanner, another run) holds either
+/// (Windows), as host/hos_atomic_file.h's `hos_af_move` does.
+fn moved(from: &Path, to: &Path) -> bool {
+    // (ERROR_ACCESS_DENIED, ERROR_SHARING_VIOLATION)
+    let held = |e: &std::io::Error| cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32));
+    for _ in 0..40 {
+        match std::fs::rename(from, to) {
+            Ok(()) => return true,
+            Err(e) if held(&e) => std::thread::sleep(std::time::Duration::from_millis(25)),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// A new file beside `path` that is this write's alone, named as host/zs.c's `zs_temp` names its own (the process, the
+/// time and a count). One a stopped write left goes with its folder: [`stale_zs_temp`] in the merge's, the sweep of the content
+/// folders in one of theirs; one of a kept plan's stays, and is small.
+fn own_temp(path: &Path) -> Option<(std::fs::File, PathBuf)> {
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?;
+    let stamp = u64::try_from(now.as_nanos()).ok()?;
+    for _ in 0..256 {
+        let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let tmp = path.with_file_name(format!(".zs-{}-{}.new", std::process::id(), stamp.wrapping_add(n)));
+        match std::fs::File::create_new(&tmp) {
+            Ok(file) => return Some((file, tmp)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(_) => return None,
+        }
+    }
+    None
+}
 
 /// The compressed writer in host/zs.c shares this directory with other running games.
 /// Only collect its temporary files after a day without writes.
@@ -3185,7 +3252,7 @@ pub fn merge(
     let groups = step.groups(&reads);
     step.patches(&reads, &groups, parts, false);
     step.new_packs(parts);
-    step.withhold(&mut reads);
+    step.withhold(&mut reads, parts);
     step.patches(&reads, &groups, parts, true);
     step.write_packs();
     step.event_rows();
@@ -5836,6 +5903,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Two runs of the game write the same file at once: each has a file of its own until it is whole, so what one put
+    /// in place, and a link made to it, is never the file the other still writes.
+    #[test]
+    fn a_file_two_runs_write_at_once_is_whole() {
+        let dir = std::env::temp_dir().join(format!("longshot-merge-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (path, link) = (dir.join("BGM.bwav"), dir.join("kept"));
+        // (the other run's, half written, under this write's name for it or under the one name both once had)
+        let (mut other, own) = own_temp(&path).unwrap();
+        let mut fixed = std::fs::File::create(dir.join("BGM.bwav.new")).unwrap();
+        for f in [&mut other, &mut fixed] {
+            std::io::Write::write_all(f, b"ha").unwrap();
+        }
+        assert!(HostRom::new().write(&path, b"the whole sound", false));
+        std::fs::hard_link(&path, &link).unwrap();
+        for f in [&mut other, &mut fixed] {
+            std::io::Write::write_all(f, b"lf").unwrap();
+        }
+        for p in [&path, &link] {
+            assert_eq!(std::fs::read(p).unwrap(), b"the whole sound");
+        }
+        assert_eq!(std::fs::read(&own).unwrap(), b"half", "the other run's is its own");
+        let name = own.file_name().unwrap().to_str().unwrap().to_owned();
+        let left = HostFile { name, size: 4, mtime: 1 };
+        assert!(stale_zs_temp(&left, std::time::SystemTime::now()), "collected when its writer was stopped");
+        drop((other, fixed));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A file another run of the game (or a virus scanner) holds open: the same bytes are taken as they are, and other
+    /// bytes are written once it lets go.
+    #[cfg(windows)]
+    #[test]
+    fn a_held_file_is_taken_when_it_is_the_same_and_waited_for_when_not() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let dir = std::env::temp_dir().join(format!("longshot-merge-held-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("plan.json");
+        std::fs::write(&path, b"one").unwrap();
+        // (readers share it, no one replaces it: FILE_SHARE_READ)
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(1).open(&path).unwrap();
+        let rom = HostRom::new();
+        let held = hold();
+        let from = std::time::Instant::now();
+        assert!(put(&rom, &path, b"one", false), "the same");
+        assert!(from.elapsed() < std::time::Duration::from_millis(500), "and not waited for");
+        assert!(!put(&rom, &path, b"two", false), "another, held all along");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing left beside it");
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(held);
+        });
+        assert!(put(&rom, &path, b"two", false), "another, once it is let go");
+        free.join().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"two");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_clash_whose_name_has_a_control_character_is_one_log_line() {
         host_sys::fake::reset();
@@ -6323,6 +6448,47 @@ mod tests {
             "only what was set for it goes: the change before and the one after stay"
         );
         assert_eq!((&served[1], &served[2]), (&None, &None), "nor their packs");
+        // (the stage's changes in two parts, the second starting with what was set for the actor in the first)
+        let at = changes.find(r#"{"op": "set", "hash": "0xa", "path": "Dynamic/Late""#).unwrap();
+        let (first, second) = changes.split_at(at);
+        let first = format!("{}]}}", first.trim_end().trim_end_matches(','));
+        let second = format!(r#"{{"target": "{map}", "placements": [{second}"#);
+        parts.patches.retain(|p| p.name != "patches/change-0.json");
+        patch(&rom, &mut parts, 1, "content/patches/change-0-0000.json", &first);
+        patch(&rom, &mut parts, 1, "content/patches/change-0-0001.json", &second);
+        let served = run(&rom, &parts, &[], &ask);
+        assert_eq!(placed(&served), left, "the same in several parts");
+        assert_eq!(twice(&served), [true, false], "what a later part sets for it goes too");
+        // (the memory ends with those parts: another patch of the same mod, and another mod's changes, apply)
+        let set = |key: &str, value: i32| {
+            let op = format!(r#"{{"op": "set", "hash": "0xa", "path": "Dynamic/{key}", "value": {value}}}"#);
+            format!(r#"{{"target": "{map}", "placements": [{op}]}}"#)
+        };
+        let gives = r#", {"op": "set", "hash": "0xa", "path": "Gyaml", "value": "Obj_A"}"#;
+        assert_eq!(second.matches(gives.trim_start_matches(", ")).count(), 1);
+        let end = second.find(gives.trim_start_matches(", ")).unwrap();
+        let open = format!("{}]}}", second[..end].trim_end().trim_end_matches(','));
+        parts.patches.retain(|p| p.name != "content/patches/change-0-0001.json");
+        patch(&rom, &mut parts, 1, "content/patches/change-0-0001.json", &open);
+        patch(&rom, &mut parts, 1, "content/patches/patch-0.json", &set("Early", 2));
+        patch(&rom, &mut parts, 2, "content/patches/change-0.json", &set("Late", 3));
+        let served = run(&rom, &parts, &[], &ask);
+        let actors = field(served[0].as_ref().unwrap(), "Actors");
+        let dynamic = actors.as_array().unwrap()[2].get("Dynamic").unwrap().clone();
+        assert_eq!(["Early", "Late"].map(|k| dynamic.get(k)), [Some(&Node::Int(2)), Some(&Node::Int(3))]);
+    }
+
+    #[test]
+    fn the_stages_changes_of_one_file_are_known_by_name() {
+        for (name, stem) in [
+            ("content/patches/change-3.json", Some("change-3")),
+            ("content/patches/change-3-0001.json", Some("change-3")),
+            ("content/patches/change-31.json", Some("change-31")),
+            ("content/patches/place-3-0001.json", None),
+            ("patches/change-3-0001.json", None),
+        ] {
+            assert_eq!(changes_stem(name), stem, "{name}");
+        }
     }
 
     #[test]

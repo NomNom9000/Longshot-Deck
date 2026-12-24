@@ -1105,7 +1105,7 @@ alias({
 | Field | What |
 |---|---|
 | `from` | the game's file: its RomFS path, at most 255 bytes, `/` between its parts, no leading `/`, no `.` or `..` part, no `\` or `:` |
-| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), no part ending in `.new`, and not ending in `.lspatch` (the layers read such a file as an asset patch of another, [Asset patches](files.md#asset-patches)); it ends in `.zs` when `from` does, and not when it does not (in any case) |
+| `to` | the path it is served at too, the same rules, and a path every system can write: at most 24 parts, each a name Windows holds too (no device name such as `CON`, no `.` or space at its end, none of `<>:"\|?*`), no folder ending in `.zs` (the layers read such a folder as an archive's members), no part ending in `.new` or starting with `.lslink-` (Longshot's own names while it writes), and not ending in `.lspatch` (the layers read such a file as an asset patch of another, [Asset patches](files.md#asset-patches)); it ends in `.zs` when `from` does, and not when it does not (in any case) |
 
 A `from` the game does not have, or cannot read (over 256 MiB, or not decoded), is not served: the log says which
 (`mods: <id>: content: romfs/<to> is not made: ...`), and the copy is tried again at the next start, as it is after a
@@ -1555,6 +1555,27 @@ against: an actor you copy that it has no pack of, a map file it lacks, is in `p
 ["Enemy_Octorok", "Enemy_Octorok"] }`: a name `modelOf` takes, and its project and file) is the game's models: a name
 not there is the stage's error (`error`); without it every name is the model `<name>.<name>`. Your `bool`, `int`, `uint` and
 `enum` flags are in the fake game's flags from the start (`game.flag(name)`), as they are in the game's.
+
+## The first preparation, and the ones after it
+
+What a content module declares is made into the game's files on the player's PC, once: the images of a mod with many models
+take most of it (a model's textures and an item's icon are encoded on several threads, and the log says how far it is). The
+images of an actor's [skin](assets.md#skins) are made after these, one actor at a time, each with a line in the log. A file made by a recipe (a texture,
+a sound, a copy of the game's) is kept by its recipe, its place in the mod's folder and the file's size and last write, so
+a **new version** of a mod that is a folder (a mod being developed, or one in the profile's mods folder) makes only what
+changed in it. A mod installed as a package or from the store has a new folder for each version, and makes its files again.
+The outputs of earlier versions are removed as newer ones come: the newest four that no mod that is on uses are kept,
+and none that another run of the game on the same PC uses, or that was made or served in the last two days.
+
+In a game started with `HOS_SANDBOX=1`, and on a disk with no hard links, nothing is kept by its recipe: a new version of
+your mod makes all its files again.
+
+A mod declares at most **4,096** things, one declaration is at most 64 KB as JSON, and all of them together at most 12 MiB
+(the saved plan is read back within 16 MiB: a mod past it would run its module again at every start).
+
+Many placements, changes or paths of one map file, or texts of one message file, are written as several patches. The actors and
+items of a mod share one patch for each of the game's tables, which holds at most 10,000 ops and stays under 1 MiB: past
+that the content is refused, with an error that says how large the patch would be.
 
 ## What is not yet
 

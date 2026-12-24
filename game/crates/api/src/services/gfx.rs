@@ -2415,17 +2415,24 @@ mod tests {
         fn rename(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
             false
         }
+        fn link(&self, _: &std::path::Path, _: &std::path::Path) -> bool {
+            false
+        }
         fn remove_file(&self, _: &std::path::Path) -> bool {
             false
         }
         fn remove_dir(&self, _: &std::path::Path) -> bool {
             false
         }
+        fn sync_dir(&self, _: &std::path::Path) {}
         fn make_dirs(&self, _: &std::path::Path) -> bool {
             false
         }
         fn edit_lock(&self, _: &std::path::Path) -> Option<crate::disk::EditLock> {
             None
+        }
+        fn file_lock(&self, _: &std::path::Path, _: bool) -> crate::disk::Locking {
+            crate::disk::Locking::Unavailable
         }
     }
 

@@ -23,8 +23,10 @@
 //! **The outputs** ([`Content::outputs`]), in the stage's folder (`modcache/content/<key>/`):
 //!
 //! - `patches/rows-<table>.json`, `patches/texts-<code>-<n>.json`, `patches/place-<n>.json`,
-//!   `patches/change-<n>.json`, `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
-//!   `patches/pouch.json` (the pause menu's slots), `patches/rails-<n>.json` (each map file's new rails),
+//!   `patches/change-<n>.json`, `patches/rails-<n>.json` (each map file's new rails) (these four
+//!   `<name>-<part>.json` when a file's ops need several patches),
+//!   `patches/flags.json`, `patches/patch-<n>.json` (each content.patch's text as given),
+//!   `patches/pouch.json` (the pause menu's slots),
 //!   `patches/anchors-<n>.json` (the places schedules go to), `patches/walk-<n>.json` (the placements that follow
 //!   the rails and are linked to the anchors: named so it applies after theirs and the placements' own) and
 //!   `patches/schedule-<n>.json` (each of the game's actors' schedule; a mod's own actor's is a component of its
@@ -67,9 +69,22 @@ pub const BINDS: [&str; 1] = ["ocarina.sung"];
 /// A game name's buffer, its NUL included: names are at most `NAME - 1` bytes.
 pub const NAME: usize = 64;
 /// Declarations of one mod, at most.
-pub const DECLS: usize = 1024;
+pub const DECLS: usize = 4096;
 /// Bytes of one declaration's JSON, at most.
 pub const DEF_MAX: usize = 65536;
+/// Bytes of all of a mod's declarations' JSON together, at most: with the plan's other lines it stays within the
+/// 16 MiB the loader reads a saved plan back with, so a module that fits is not run again at every start.
+pub const DEF_TOTAL: usize = 12 << 20;
+/// How the name of a hard link starts while the stage makes it, beside the file it replaces: no output has a part that
+/// starts so, in any case (a disk may hold names by any case).
+pub const LINK_TMP: &str = ".lslink-";
+
+/// Whether a path's part is a name of [`LINK_TMP`]'s.
+#[must_use]
+pub fn link_tmp(part: &str) -> bool {
+    part.get(..LINK_TMP.len()).is_some_and(|p| p.eq_ignore_ascii_case(LINK_TMP))
+}
+
 /// Files a plan keeps as read by its module's sync reads, at most.
 pub const READS: usize = 8192;
 /// Points of one path, at most.
@@ -231,6 +246,9 @@ pub enum DeclareError {
     /// The declaration's JSON is longer than [`DEF_MAX`].
     #[error("a declaration is at most {DEF_MAX} bytes as JSON")]
     TooLarge,
+    /// The declarations together are longer than [`DEF_TOTAL`].
+    #[error("a mod's declarations are at most {} MiB as JSON together", DEF_TOTAL >> 20)]
+    TooMuch,
     /// The declaration is not JSON.
     #[error("not JSON: {0}")]
     NotJson(JsonError),
@@ -349,6 +367,8 @@ pub struct Content {
     lang: String,
     word: String,
     decls: Vec<Decl>,
+    /// Bytes of the declarations' JSON together ([`DEF_TOTAL`]).
+    def_bytes: usize,
     /// The files its module read, in the order of their paths.
     reads: Vec<Read>,
     /// Its module read more files than [`READS`]: none is kept in `reads`, and it counts as having read every one.
@@ -367,6 +387,7 @@ impl Content {
             lang: default_language.to_owned(),
             word: word(mod_id),
             decls: Vec::new(),
+            def_bytes: 0,
             reads: Vec::new(),
             reads_over: false,
             saved_allowed: true,
@@ -395,6 +416,9 @@ impl Content {
         if def.len() > DEF_MAX {
             return Err(DeclareError::TooLarge);
         }
+        if self.def_bytes + def.len() > DEF_TOTAL {
+            return Err(DeclareError::TooMuch);
+        }
         let d = json::parse(def).map_err(DeclareError::NotJson)?;
         // (valid JSON is UTF-8 throughout, so this is the text as given)
         let text = String::from_utf8_lossy(def).into_owned();
@@ -420,22 +444,26 @@ impl Content {
                 .map_err(|why| DeclareError::Invalid { why })?;
             let json = json::parse(actor.as_bytes()).map_err(DeclareError::NotJson)?;
             let spans = raw::spans(actor.as_bytes()).unwrap_or_default();
+            // (by the text the mod gave, which the plan keeps and declares again)
+            self.def_bytes += text.len();
             self.decls.push(Decl { kind: k, id, name: name.clone(), def: actor, json, spans, given: Some(text) });
             return Ok(name);
         }
         let checked = declare::check(self, k, raw::Src { text: &text, json: &d, spans: &spans })?;
         let id = if k.has_id() { id.unwrap_or_default().to_owned() } else { checked.own_id };
         let name = checked.name.clone();
+        self.def_bytes += text.len();
         self.decls.push(Decl { kind: k, id, name: checked.name, def: text, json: d, spans, given: None });
         Ok(name)
     }
 
     /// Several declarations of `kind` as one: all of them, or none when one is refused.
     pub fn declare_all(&mut self, kind: &str, defs: &[String]) -> Result<(), DeclareError> {
-        let had = self.decls.len();
+        let (had, bytes) = (self.decls.len(), self.def_bytes);
         for def in defs {
             if let Err(e) = self.declare(kind, def.as_bytes()) {
                 self.decls.truncate(had);
+                self.def_bytes = bytes;
                 return Err(e);
             }
         }
@@ -473,7 +501,7 @@ impl Content {
 
     /// A plan's declarations read back for the mod `mod_id`, each declared again.
     pub fn from_plan(mod_id: &str, default_language: &str, text: &[u8]) -> Result<Content, PlanError> {
-        let root = json::parse_with_members(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
+        let root = json::parse_plan(text, DECLS.max(READS) + 8).map_err(PlanError::NotJson)?;
         let ok = root.get("content").and_then(Json::as_f64) == Some(1.0)
             && root.get("mod").and_then(Json::as_str) == Some(mod_id);
         let Some(decls) = root.get("decls").and_then(Json::as_array).filter(|_| ok) else {
@@ -490,10 +518,13 @@ impl Content {
                 c.reads.push(Read { target: target.to_owned(), view });
             }
         }
-        for d in decls {
-            let index = c.decls.len() + 1;
+        // (each by its place: a walk from the plan's root for each would take the square of their number)
+        let places = root.get("decls").and_then(|v| raw::child(&root, &spans, v));
+        for (i, d) in decls.iter().enumerate() {
+            let index = i + 1;
             let kind = str_field(d, "kind");
-            let def = d.get("def").and_then(|v| raw::find_bytes(text, &root, &spans, v));
+            let place = places.and_then(|s| s.at(i));
+            let def = d.get("def").zip(place).and_then(|(v, s)| raw::child(d, s, v)?.of(text));
             let (Some(kind), Some(def)) = (kind, def) else {
                 return Err(PlanError::Declaration { index, why: "not one".to_owned() });
             };
@@ -693,6 +724,7 @@ mod tests {
         let two = [patch(DECLS), patch(DECLS + 1)];
         assert!(matches!(c.declare_all("patch", &two), Err(DeclareError::TooMany)));
         assert_eq!(c.decls.len(), DECLS - 1, "neither of the two");
+        assert_eq!(c.def_bytes, c.decls.iter().map(|d| d.def.len()).sum::<usize>(), "nor their bytes");
         c.declare_all("patch", &two[..1]).expect("room for one");
         assert_eq!(c.decls.len(), DECLS);
     }
@@ -717,6 +749,51 @@ mod tests {
         assert_ne!(rail, path_hash("local/seven-rupee", "Banc/Field/Field_Child_Static.bcett.byml.zs", "Loop"));
         assert_ne!(rail, place_hash("local/seven-rupee", "Banc/Field/Field_Adult_Static.bcett.byml.zs", "Loop"));
         assert_ne!(path_point_hash(rail, 0), path_point_hash(rail, 1));
+    }
+
+    /// The declarations together stay within what the loader reads a saved plan back with, so such a plan is kept.
+    #[test]
+    fn declarations_are_bounded_together_so_their_plan_can_be_read_back() {
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        let mut refused = None;
+        for n in 0..300 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            if let Err(e) = c.declare("place", def.as_bytes()) {
+                refused = Some((n, e));
+                break;
+            }
+        }
+        let (n, e) = refused.expect("12 MiB of declarations is refused");
+        assert_eq!(e, DeclareError::TooMuch);
+        assert!(n > 150, "{n} declarations fit");
+        let plan = c.plan();
+        assert!(plan.len() < 16 << 20, "{} bytes of plan", plan.len());
+        assert!(plan.len() > 1 << 20, "a plan over a content file's 1 MiB");
+        let again = Content::from_plan("a/b", "", plan.as_bytes()).unwrap();
+        assert_eq!(again.plan(), plan, "read back whole");
+    }
+
+    /// A prop counts for that total too: the plan keeps it as the mod gave it, not as the actor it is made as.
+    #[test]
+    fn a_prop_counts_for_the_declarations_total() {
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"id": "Table", "mesh": "models/table.lsmesh", "textures": {"basecolor": "t/albedo.png"}}"#;
+        c.declare("prop", def).unwrap();
+        assert_eq!(c.def_bytes, def.len());
+    }
+
+    #[test]
+    fn an_alias_is_not_named_as_a_link_being_made() {
+        let mut c = Content::new("a/b", "");
+        let mut to = |to: &str| c.declare("alias", format!(r#"{{"from": "A/X.bin", "to": "{to}"}}"#).as_bytes());
+        for bad in ["Data/.lslink-1-2", ".LsLink-x/Y.bin"] {
+            let e = to(bad).unwrap_err().to_string();
+            assert!(e.contains(".lslink-"), "{bad}: {e}");
+        }
+        assert!(to("Data/lslink-1.bin").is_ok() && to("Data/x.lslink-1").is_ok());
     }
 
     #[test]

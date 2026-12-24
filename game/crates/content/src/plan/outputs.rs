@@ -433,6 +433,49 @@ impl Out<'_> {
     }
 }
 
+/// The patches of one file, written op by op: a patch has a largest size and count of ops, so many ops, or large ones, are
+/// several patches. One is `<stem>.json`, several `<stem>-0000.json` and on.
+struct Parts {
+    stem: String,
+    /// Each patch's text before its first op.
+    head: Buf,
+    /// The ops of one patch, at most.
+    most: usize,
+    patch: Buf,
+    ops: usize,
+    part: usize,
+}
+
+impl Parts {
+    fn new(stem: String, head: Buf, most: usize) -> Parts {
+        Parts { stem, head, most, patch: Buf::default(), ops: 0, part: 0 }
+    }
+    /// One op more, in the order they are to apply.
+    fn op(&mut self, o: &mut Out<'_>, one: &Buf) {
+        if self.ops == self.most
+            || (self.ops > 0 && self.patch.0.len() + 1 + one.0.len() + PATCH_END.len() > PATCH_BYTES)
+        {
+            self.patch.s(PATCH_END);
+            // (the part's number padded: patches apply in their paths' order, and part 10 is not to come before part 2)
+            o.emit(format!("{}-{:04}.json", self.stem, self.part), std::mem::take(&mut self.patch));
+            (self.part, self.ops) = (self.part + 1, 0);
+        }
+        if self.ops == 0 {
+            self.patch.0.extend_from_slice(&self.head.0);
+        }
+        self.patch.sep(&mut self.ops, ",");
+        self.patch.0.extend_from_slice(&one.0);
+    }
+    /// The last patch (none when there was no op).
+    fn end(mut self, o: &mut Out<'_>) {
+        if self.ops > 0 {
+            self.patch.s(PATCH_END);
+            let part = if self.part > 0 { format!("-{:04}", self.part) } else { String::new() };
+            o.emit(format!("{}{part}.json", self.stem), self.patch);
+        }
+    }
+}
+
 impl Content {
     /// The files made of the declarations, in the order the C made them, `plan.json` last (its presence says the
     /// outputs are whole); or why none can be made (an item's slot, a modelOf or a patrol the game lacks).
@@ -835,7 +878,7 @@ impl Content {
         }
     }
 
-    /// One texts patch for each archive and message file the texts name.
+    /// The texts patches of each archive and message file the texts name ([`Parts`]).
     fn texts_patches(&self, o: &mut Out<'_>, g: &Game<'_>) {
         const POUCH: &str = "ActorMsg/PouchContent.msbt";
         // (the names of those who speak, an enemy's among them)
@@ -860,7 +903,6 @@ impl Content {
         for archive in g.mals {
             for (fi, file) in files.iter().enumerate() {
                 let mut b = Buf::default();
-                let mut any = 0;
                 b.s("{\"description\": \"the content stage: texts\", \"target\": ");
                 b.js(archive);
                 b.s(", \"file\": ");
@@ -870,14 +912,16 @@ impl Content {
                     b.s(", \"create\": true");
                 }
                 b.s(", \"texts\": [");
-                let mut op = |b: &mut Buf, label: &str, v: Option<&Json>| {
+                let mut parts = Parts::new(format!("patches/texts-{}-{fi}", lang_keys(archive, "")[0]), b, PATCH_OPS);
+                let mut op = |label: &str, v: Option<&Json>| {
                     if let Some(t) = text_for(v, archive, &self.lang) {
-                        b.sep(&mut any, ",");
-                        b.s("\n  {\"op\": \"set\", \"label\": ");
-                        b.js(label);
-                        b.s(", \"text\": ");
-                        b.js(t);
-                        b.s("}");
+                        let mut one = Buf::default();
+                        one.s("\n  {\"op\": \"set\", \"label\": ");
+                        one.js(label);
+                        one.s(", \"text\": ");
+                        one.js(t);
+                        one.s("}");
+                        parts.op(o, &one);
                     }
                 };
                 for e in &self.decls {
@@ -887,30 +931,26 @@ impl Content {
                         let name = e.json.get("name");
                         let get = e.json.get("getMessage").or(name);
                         let desc = e.json.get("description").or(name).or(get);
-                        op(&mut b, &format!("{}_Name", e.name), name);
-                        op(&mut b, &format!("{}_Caption", e.name), desc);
-                        op(&mut b, &format!("{}_GetCaption", e.name), desc);
-                        op(&mut b, &format!("{}_GetMessage", e.name), get);
+                        op(&format!("{}_Name", e.name), name);
+                        op(&format!("{}_Caption", e.name), desc);
+                        op(&format!("{}_GetCaption", e.name), desc);
+                        op(&format!("{}_GetMessage", e.name), get);
                     } else if named(e) && *file == PEOPLE {
-                        op(&mut b, &format!("{}_Name", e.name), e.json.get("name"));
+                        op(&format!("{}_Name", e.name), e.json.get("name"));
                     } else if e.kind == Kind::Text && str_field(&e.json, "file") == Some(*file) {
-                        op(&mut b, str_field(&e.json, "label").unwrap_or_default(), e.json.get("text"));
+                        op(str_field(&e.json, "label").unwrap_or_default(), e.json.get("text"));
                     } else if e.kind == Kind::Messages && e.name == *file {
                         for (k, m) in e.json.get("labels").and_then(Json::as_object).unwrap_or_default() {
-                            op(&mut b, k, Some(m));
+                            op(k, Some(m));
                         }
                     }
                 }
-                b.s("\n]}\n");
-                if any > 0 {
-                    let code = &lang_keys(archive, "")[0];
-                    o.emit(format!("patches/texts-{code}-{fi}.json"), b);
-                }
+                parts.end(o);
             }
         }
     }
 
-    /// The new placements: a patch of add ops for each map file they go into, in their order.
+    /// The new placements: patches of add ops for each map file they go into, in their order ([`Parts`]).
     fn place_patches(&self, o: &mut Out<'_>) {
         // (each map file the placements go into, once, in their order: a child's, then an adult's)
         let files_of = |e: &Decl| -> Vec<String> {
@@ -935,45 +975,43 @@ impl Content {
         }
         for (fi, file) in files.iter().enumerate() {
             let mut b = Buf::default();
-            let mut any = 0;
             b.s("{\"description\": \"the content stage: placements\", \"target\": ");
             b.js(file);
             b.s(", \"placements\": [");
+            let mut parts = Parts::new(format!("patches/place-{fi}"), b, PLACEMENTS);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Place && files_of(e).contains(file)) {
                 let t = numbers(e.json.get("position"), 1.0, 0.0);
                 let r = numbers(e.json.get("rotation"), PI / 180.0, 0.0);
                 let s = numbers(e.json.get("scale"), 1.0, 1.0);
                 let srt = [s[0], s[1], s[2], r[0], r[1], r[2], t[0], t[1], t[2]];
-                b.sep(&mut any, ",");
-                b.s(&format!(
+                let mut one = Buf::default();
+                one.s(&format!(
                     "\n  {{\"op\": \"add\", \"hash\": \"0x{:016x}\", \"value\": {{\"Gyaml\": ",
                     place_hash(&self.mod_id, file, &e.id)
                 ));
-                b.js(str_field(&e.json, "actor").unwrap_or_default());
-                b.s(&format!(", \"SRTHash\": {}, \"Translate\": {}", srt_hash(&srt), triple(&t)));
+                one.js(str_field(&e.json, "actor").unwrap_or_default());
+                one.s(&format!(", \"SRTHash\": {}, \"Translate\": {}", srt_hash(&srt), triple(&t)));
                 if e.json.get("rotation").is_some() {
-                    b.s(&format!(", \"Rotate\": {}", triple(&r)));
+                    one.s(&format!(", \"Rotate\": {}", triple(&r)));
                 }
                 if e.json.get("scale").is_some() {
-                    b.s(&format!(", \"Scale\": {}", triple(&s)));
+                    one.s(&format!(", \"Scale\": {}", triple(&s)));
                 }
                 if let Some(n) = e.json.get("createRange").and_then(Json::as_f64) {
-                    b.s(&format!(", \"ExtraCreateRadius\": {n:?}"));
+                    one.s(&format!(", \"ExtraCreateRadius\": {n:?}"));
                 }
                 if let Some(p) = e.json.get("params").filter(|p| count(p) > 0) {
-                    b.s(", \"Dynamic\": ");
-                    b.s(e.raw(p));
+                    one.s(", \"Dynamic\": ");
+                    one.s(e.raw(p));
                 }
                 // (the map's baked light is looked up only for a placement that says so, as the game's `Land_` pieces do)
                 if e.json.get("bakeable").and_then(Json::as_bool) == Some(true) {
-                    b.s(", \"Bakeable\": true");
+                    one.s(", \"Bakeable\": true");
                 }
-                b.s("}}");
+                one.s("}}");
+                parts.op(o, &one);
             }
-            b.s("\n]}\n");
-            if any > 0 {
-                o.emit(format!("patches/place-{fi}.json"), b);
-            }
+            parts.end(o);
         }
     }
 
@@ -1059,7 +1097,8 @@ impl Content {
         Ok(out)
     }
 
-    /// The changes of the game's placements: a patch of set ops for each map file they change, in their order.
+    /// The changes of the game's placements: patches of set ops for each map file they change, in their order
+    /// ([`Parts`]).
     fn change_patches(&self, o: &mut Out<'_>) {
         let mut files: Vec<&str> = Vec::new();
         for e in self.decls.iter().filter(|e| e.kind == Kind::Change) {
@@ -1070,31 +1109,29 @@ impl Content {
         }
         for (fi, file) in files.iter().enumerate() {
             let mut b = Buf::default();
-            let mut any = 0;
             b.s("{\"description\": \"the content stage: changed placements\", \"target\": ");
             b.js(file);
             b.s(", \"placements\": [");
+            let mut parts = Parts::new(format!("patches/change-{fi}"), b, PATCH_OPS);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Change && str_field(&e.json, "file") == Some(*file)) {
-                if let Some(actor) = e.json.get("actor") {
-                    b.sep(&mut any, ",");
-                    b.s(&format!("\n  {{\"op\": \"set\", \"hash\": \"{}\", \"path\": \"Gyaml\", \"value\": ", e.name));
-                    b.s(e.raw(actor));
-                    b.s("}");
-                }
-                for (k, v) in e.json.get("params").and_then(Json::as_object).unwrap_or_default() {
-                    b.sep(&mut any, ",");
-                    b.s(&format!(
-                        "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"path\": \"Dynamic/{k}\", \"value\": ",
+                let mut set = |path: &str, v: &Json| {
+                    let mut one = Buf::default();
+                    one.s(&format!(
+                        "\n  {{\"op\": \"set\", \"hash\": \"{}\", \"path\": \"{path}\", \"value\": ",
                         e.name
                     ));
-                    b.s(e.raw(v));
-                    b.s("}");
+                    one.s(e.raw(v));
+                    one.s("}");
+                    parts.op(o, &one);
+                };
+                if let Some(actor) = e.json.get("actor") {
+                    set("Gyaml", actor);
+                }
+                for (k, v) in e.json.get("params").and_then(Json::as_object).unwrap_or_default() {
+                    set(&format!("Dynamic/{k}"), v);
                 }
             }
-            b.s("\n]}\n");
-            if any > 0 {
-                o.emit(format!("patches/change-{fi}.json"), b);
-            }
+            parts.end(o);
         }
     }
 
@@ -1274,7 +1311,7 @@ impl Content {
         Ok(out)
     }
 
-    /// The new rails: a patch of add ops for each map file the paths go into, each path the game's Guide rail through
+    /// The new rails: patches ([`Parts`]) of add ops for each map file the paths go into, each path the game's Guide rail through
     /// its points ([`curve::rail`]), a point's stop written as the game's rails have one (its wait in frames, its
     /// animation, and the way it faces as the point's rotation).
     fn rails_patches(&self, o: &mut Out<'_>) {
@@ -1288,16 +1325,16 @@ impl Content {
         }
         for (fi, file) in files.iter().enumerate() {
             let mut b = Buf::default();
-            let mut any = 0;
             b.s("{\"description\": \"the content stage: paths\", \"target\": ");
             b.js(file);
             b.s(", \"rails\": [");
+            let mut parts = Parts::new(format!("patches/rails-{fi}"), b, PATCH_OPS);
             for e in self.decls.iter().filter(|e| e.kind == Kind::Path && path_files(&e.json).contains(file)) {
                 let rail = path_hash(&self.mod_id, file, &e.id);
                 let closed = path_closed(&e.json);
                 let smooth = str_field(&e.json, "curve") != Some("straight");
                 let stops = path_stops(&e.json);
-                b.sep(&mut any, ",");
+                let mut b = Buf::default();
                 b.s(&format!(
                     "\n  {{\"op\": \"add\", \"hash\": \"0x{rail:016x}\", \"value\": {{\"Gyaml\": \"Guide\", \"Name\": \
                      \"Guide\", \"IsClosed\": {closed}, \"Points\": ["
@@ -1337,11 +1374,9 @@ impl Content {
                     b.s("}");
                 }
                 b.s("]}}");
+                parts.op(o, &b);
             }
-            b.s("\n]}\n");
-            if any > 0 {
-                o.emit(format!("patches/rails-{fi}.json"), b);
-            }
+            parts.end(o);
         }
     }
 
@@ -1946,6 +1981,21 @@ impl Content {
         Ok(Some(out))
     }
 }
+
+/// How a patch of [`Parts`] ends, after its last op.
+const PATCH_END: &str = "\n]}\n";
+/// Placements of one patch, at most (under [`crate::patch::OPS`]).
+const PLACEMENTS: usize = 1500;
+/// Changes, texts or paths of one patch, at most.
+const PATCH_OPS: usize = 5000;
+/// Bytes of one patch of [`Parts`], at most: a part ends before the op that would pass it, so only one op alone, of a
+/// declaration of at most [`super::DEF_MAX`], can make a longer one.
+const PATCH_BYTES: usize = 900 << 10;
+// (either way a patch the loader reads: a value is written at most three times as long as declared, an op's own keys and
+// the patch's around it are well under 4 KiB, and a path's op is under 512 bytes for each of its points)
+const _: () = assert!(PATCH_OPS < crate::patch::OPS && PLACEMENTS < crate::patch::OPS);
+const _: () = assert!(PATCH_BYTES < crate::patch::MAX && 3 * super::DEF_MAX + 4096 < crate::patch::MAX);
+const _: () = assert!(super::PATH_POINTS * 512 + 4096 < crate::patch::MAX);
 
 /// The actors' "range", read against the game's own row: the distances a row ends up with are the game's (or the
 /// copied actor's), the actor's own `rows` over them, and its range over those, and its files are read (`LoadRadius`)
@@ -3342,6 +3392,169 @@ mod tests {
         };
         assert!(changed("").unwrap_err().to_string().contains("has no run"));
         changed(r#"{"game": "Villagers_Animation"}"#).unwrap();
+    }
+
+    #[test]
+    fn many_placements_are_several_patches() {
+        let mut c = Content::new("a/b", "");
+        for n in 0..3100 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "rotation": [0, 45, 0]}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut count = 0;
+        for path in ["patches/place-0-0000.json", "patches/place-0-0001.json", "patches/place-0-0002.json"] {
+            let Some(Output { file: OutputFile::Bytes(text), .. }) = out.iter().find(|o| o.path == path) else {
+                panic!("no {path}")
+            };
+            assert!(text.len() < crate::patch::MAX, "{path} is {} bytes", text.len());
+            count += crate::patch::Patch::parse(text).unwrap().ops.len();
+        }
+        assert_eq!(count, 3100);
+    }
+
+    #[test]
+    fn a_placements_create_range_is_its_own_in_a_second_part() {
+        // (the last of one part and the first of the next: each key in its own placement's value)
+        let mut c = Content::new("a/b", "");
+        for n in 0..=PLACEMENTS {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "createRange": {}}}"#,
+                n + 1
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        for (path, first) in [("patches/place-0-0000.json", 0), ("patches/place-0-0001.json", PLACEMENTS)] {
+            let Some(Output { file: OutputFile::Bytes(text), .. }) = out.iter().find(|o| o.path == path) else {
+                panic!("no {path}")
+            };
+            let root = json::parse_plan(text, PLACEMENTS + 8).unwrap();
+            let placed = root.get("placements").and_then(Json::as_array).unwrap();
+            for (i, p) in placed.iter().enumerate() {
+                let range = p.get("value").and_then(|v| v.get("ExtraCreateRadius")).and_then(Json::as_f64);
+                assert_eq!(range, Some((first + i + 1) as f64), "{path}: {i}");
+            }
+        }
+    }
+
+    #[test]
+    fn large_placements_are_split_by_their_bytes() {
+        // (each about 60 KB of params: 1,500 of them would be a patch of 90 MB, which the loader refuses)
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        for n in 0..40 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let parts: Vec<&Output> = out.iter().filter(|o| o.path.starts_with("patches/place-0")).collect();
+        assert!(parts.len() >= 3, "{} parts", parts.len());
+        let mut count = 0;
+        for p in parts {
+            let OutputFile::Bytes(text) = &p.file else { panic!("{} is no patch", p.path) };
+            assert!(text.len() < crate::patch::MAX, "{} is {} bytes", p.path, text.len());
+            count += crate::patch::Patch::parse(text).unwrap().ops.len();
+        }
+        assert_eq!(count, 40);
+    }
+
+    /// The patches whose paths start with `stem`, in the order they apply, each one the loader reads.
+    fn parts_of(out: &[Output], stem: &str) -> Vec<crate::patch::Patch> {
+        let mut parts: Vec<&Output> = out.iter().filter(|o| o.path.starts_with(stem)).collect();
+        parts.sort_by(|a, b| a.path.cmp(&b.path));
+        let read = |o: &&Output| {
+            let OutputFile::Bytes(text) = &o.file else { panic!("{} is no patch", o.path) };
+            assert!(text.len() < crate::patch::MAX, "{} is {} bytes", o.path, text.len());
+            crate::patch::Patch::parse(text).unwrap_or_else(|e| panic!("{}: {e}", o.path))
+        };
+        parts.iter().map(read).collect()
+    }
+
+    #[test]
+    fn many_changes_of_one_map_are_several_patches() {
+        // (as many as a mod may declare, 12,288 ops: over what one patch holds, and the merge refuses such a one whole)
+        let mut c = Content::new("a/b", "");
+        for n in 0..super::super::DECLS {
+            let def = format!(
+                r#"{{"file": "Banc/M/M_Static.bcett.byml.zs", "placement": "{:016x}", "params": {{"A": {n}, "B": 1, "C": 2}}}}"#,
+                n + 1
+            );
+            c.declare("change", def.as_bytes()).unwrap();
+        }
+        let parts = parts_of(&c.outputs(&Game::default()).unwrap(), "patches/change-0-");
+        assert_eq!(parts.len(), 3);
+        let hashes: Vec<u64> = parts.iter().flat_map(|p| &p.ops).step_by(3).map(|o| o.hash).collect();
+        assert_eq!(hashes, (1..=super::super::DECLS as u64).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn many_texts_of_one_file_are_several_patches() {
+        // (2,000 of about 1 KB in a message file of the mod's own: each part makes the file, as another may be refused)
+        let mut c = Content::new("a/b", "");
+        let labels: Vec<String> = (0..50).map(|k| format!(r#""L{k}": "{}""#, "x".repeat(1000))).collect();
+        let labels = labels.join(", ");
+        c.declare("messages", format!(r#"{{"file": "EventFlowMsg/Talk.msbt", "labels": {{{labels}}}}}"#).as_bytes())
+            .unwrap();
+        let file = c.decls[0].name.clone();
+        for n in 0..2000 {
+            let def = format!(r#"{{"file": "{file}", "label": "T{n}", "text": "{}"}}"#, "y".repeat(1000));
+            c.declare("text", def.as_bytes()).unwrap();
+        }
+        let mals = ["Mals/USen.Product.100.sarc.zs"];
+        let out = c.outputs(&Game { mals: &mals, ..Game::default() }).unwrap();
+        let parts = parts_of(&out, "patches/texts-USen-0-");
+        assert!(parts.len() >= 3, "{} parts", parts.len());
+        assert!(parts.iter().all(|p| p.create));
+        assert_eq!(parts.iter().map(|p| p.ops.len()).sum::<usize>(), 2050);
+    }
+
+    #[test]
+    fn many_paths_of_one_map_are_several_patches() {
+        // (150 smooth ones of the most points: over the bytes one patch holds)
+        let mut c = Content::new("a/b", "");
+        for n in 0..150 {
+            let points: Vec<String> =
+                (0..64).map(|k| format!("[{k}.123, {n}.456, {}.789]", (k * 7 + n) % 50)).collect();
+            let def = format!(r#"{{"id": "P{n}", "map": "M", "age": "child", "points": [{}]}}"#, points.join(", "));
+            c.declare("path", def.as_bytes()).unwrap();
+        }
+        let file = path_files(&c.decls[0].json).remove(0);
+        let parts = parts_of(&c.outputs(&Game::default()).unwrap(), "patches/rails-0-");
+        assert!(parts.len() >= 2, "{} parts", parts.len());
+        let hashes: Vec<u64> = parts.iter().flat_map(|p| &p.ops).map(|o| o.hash).collect();
+        let declared: Vec<u64> = (0..150).map(|n| path_hash("a/b", &file, &format!("P{n}"))).collect();
+        assert_eq!(hashes, declared);
+    }
+
+    /// The patches apply in their paths' order: with a part 10 and more, the placements still come in declaration order.
+    #[test]
+    fn placement_parts_apply_in_declaration_order_past_part_nine() {
+        let mut c = Content::new("a/b", "");
+        let text = "x".repeat(60_000);
+        for n in 0..200 {
+            let def = format!(
+                r#"{{"id": "P{n}", "map": "M", "age": "child", "actor": "Obj_A", "position": [{n}, 0, 0], "params": {{"Text": "{text}"}}}}"#
+            );
+            c.declare("place", def.as_bytes()).unwrap();
+        }
+        let out = c.outputs(&Game::default()).unwrap();
+        let mut parts: Vec<&Output> = out.iter().filter(|o| o.path.starts_with("patches/place-0")).collect();
+        assert!(parts.len() > 10, "{} parts", parts.len());
+        parts.sort_by(|a, b| a.path.cmp(&b.path));
+        let mut seen = Vec::new();
+        for p in parts {
+            let OutputFile::Bytes(bytes) = &p.file else { panic!("{} is no patch", p.path) };
+            let text = String::from_utf8_lossy(bytes);
+            for chunk in text.split("\"Translate\": [").skip(1) {
+                seen.push(chunk.split(',').next().unwrap().trim().parse::<f64>().unwrap() as usize);
+            }
+        }
+        assert_eq!(seen, (0..200).collect::<Vec<_>>());
     }
 
     #[test]

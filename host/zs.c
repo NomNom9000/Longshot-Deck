@@ -437,6 +437,16 @@ static int zs_write(const char *path, const uint8_t *data, size_t n, int keep) {
     ok &= fclose(f) == 0;
     if (!ok) return remove(tmp), 0;
     ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+#ifdef _WIN32
+    /* (a virus scanner or another run of the game holds one of the two for a moment: tried again for a second, as
+       hos_atomic_file.h's hos_af_move does) */
+    for (int tries = 0; !ok && tries < 40; tries++) {
+        const DWORD e = GetLastError();
+        if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) break;
+        Sleep(25);
+        ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    }
+#endif
     if (!ok && !keep) remove(tmp);
     return ok;
 }

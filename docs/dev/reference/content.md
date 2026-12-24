@@ -42,11 +42,29 @@ the FNV-1a 64 of `longshot content place`, the mod's id, the map's file and the 
 placement's SRTHash is not known: the FNV-1a 32 of its scale, rotation and position stands in.
 
 **The outputs**, in the stage's folder (`modcache/content/<key>/`): typed patches (`patches/rows-<table>.json`,
-`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json`, `anchors-<n>.json`, `walk-<n>.json`,
+`texts-<code>-<n>.json`, `place-<n>.json`, `change-<n>.json`, `rails-<n>.json` (these four
+`<name>-<part>.json`, the part four digits, when one patch cannot hold a file's ops: `Parts`, `plan/outputs.rs`), `anchors-<n>.json`, `walk-<n>.json`,
 `schedule-<n>.json`,
 `flags.json`, `patch-<n>.json`, `pouch.json`, `sounds-links.json`, `sounds-lists.json`), each new or changed actor's pack spec (`packs/`), behaviour-tree changes (`trees/`), the mod's files copied or made on the player's
 PC by a recipe (`skins/`, `romfs/`: `bntx:`, `bwav:`, `zs:`), the player's own game files an alias copies
-(`romfs/<to>` from `game:<from>`, read whole and written again, a zstd frame for a `.zs`), and `plan.json` last.
+(`romfs/<to>` from `game:<from>`, read whole and written again, a zstd frame for a `.zs`), and `plan.json` last: a folder
+that has one is taken as made whole, so it is left out when a file of the mod's was changed while the outputs were made. Beside them, `used` is an empty file whose time says when a start last took the
+folder (written before anything else), and `made.txt` names the files of `modcache/content/made/` its outputs are links
+to: each file a recipe or an alias made, kept once by what it is made of (its recipe, its output's path, the mod's folder, and
+the file's size and last write, with its bytes' hash where that time is before 1981 and so says nothing; the game's file
+by its hash; a sound by the hash of the game's stream it replaces too, and its folder's key takes the game's build). A file
+with such a time is read whole at every start. The next version of a mod that is a folder takes it as it is. A package or a mod of the store has another
+folder for each version, so its files are made again. `made.txt` is written before the first link is made, naming all the folder
+may take, and again when the folder is whole, naming those it took.
+
+**The sweep** (`sweep_content`, `loader/stage.rs`), after the layers are published: of the folders this run has not served,
+over all mods, the newest four stay, as do those made or used in the last two days and those another run of the game uses
+or is still making. The others are removed, `plan.json` first, then the made files no folder left names. Runs tell each
+other by locks: `modcache/content/locks/` holds an empty file for the last three digits of a folder's key, never removed.
+A start shares its folder's lock before it looks for the plan and holds it until the game ends; the sweep removes a folder
+only while it holds the lock alone, and a start that chooses the folder then waits and makes it again. Where the disk has
+no locks, the sweep removes nothing; a start refused its lock marks the folder (`unlocked`), and no sweep removes one so
+marked, as nothing says when that run ends.
 
 **The layers.** Layer 0 is the game's own RomFS; each mod that is on is a layer above it, in the list's order, and a
 path several layers have is served the last layer's copy whole, except an archive several mods ship (a `.zs` whose

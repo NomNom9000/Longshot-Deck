@@ -457,7 +457,8 @@ export type ContentAlias = {
   /** The game's file: its RomFS path, such as `"Model/Player_Adult_Demo_Animation.Skeleton.bfres.zs"`. */
   readonly from: string;
   /** Where the game finds it too: a RomFS path of at most 24 parts, each a name every system holds, no folder ending
-   *  in `.zs`, no part ending in `.new`, not ending in `.lspatch`; ending in `.zs` when `from` does (and not when it does not). */
+   *  in `.zs`, no part ending in `.new` or starting with `.lslink-`, not ending in `.lspatch`; ending in `.zs` when
+   *  `from` does (and not when it does not). */
   readonly to: string;
 };
 /** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch.

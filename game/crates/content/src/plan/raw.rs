@@ -110,10 +110,26 @@ impl<'a> Src<'a> {
     }
 }
 
-/// The bytes of `target` (a value inside `root`, the tree read from `text`) as `text` wrote it.
-pub(super) fn find_bytes<'t>(text: &'t [u8], root: &Json, span: &Span, target: &Json) -> Option<&'t [u8]> {
-    let s = locate(root, span, target)?;
-    text.get(s.start..s.end)
+/// The span of `target`, one of `json`'s own values (not one deeper): found without a walk of what the others hold.
+pub(super) fn child<'s>(json: &Json, span: &'s Span, target: &Json) -> Option<&'s Span> {
+    let at = match json {
+        Json::Array(v) => v.iter().position(|j| std::ptr::eq(j, target)),
+        Json::Object(m) => m.iter().position(|(_, j)| std::ptr::eq(j, target)),
+        _ => None,
+    };
+    span.children.get(at?)
+}
+
+impl Span {
+    /// Its `i`-th value's.
+    pub(super) fn at(&self, i: usize) -> Option<&Span> {
+        self.children.get(i)
+    }
+
+    /// Its bytes in `text`, the text it was read from.
+    pub(super) fn of<'t>(&self, text: &'t [u8]) -> Option<&'t [u8]> {
+        text.get(self.start..self.end)
+    }
 }
 
 /// The text of `target` as `text` wrote it.
@@ -148,6 +164,9 @@ mod tests {
         assert_eq!(find(text, &root, &sp, &a.as_array().unwrap()[0]), Some("1.50"));
         assert_eq!(find(text, &root, &sp, root.get("c").unwrap()), Some("true"));
         assert_eq!(find(text, &root, &sp, root.get("d").unwrap()), Some("{}"));
+        let list = child(&root, &sp, a).expect("a value of its own");
+        assert_eq!(list.at(1).and_then(|s| s.of(text.as_bytes())), Some(&b"{\"b\":\"x\\\"}\"}"[..]));
+        assert!(child(&root, &sp, &a.as_array().unwrap()[0]).is_none(), "one deeper");
         let other = Json::Null;
         assert_eq!(find(text, &root, &sp, &other), None, "a value of another tree");
     }

@@ -127,7 +127,7 @@ pub(super) fn names_a_word(s: &str) -> bool {
 
 /// A label of a message file: 1 to 255 bytes, no control character, '"' or '\\'.
 fn label_ok(label: &str) -> bool {
-    !label.is_empty() && label.len() <= 255 && label.bytes().all(|c| c >= 0x20 && c != b'"' && c != b'\\')
+    !label.is_empty() && label.len() <= 255 && label.bytes().all(|c| c >= 0x20 && c != 0x7F && c != b'"' && c != b'\\')
 }
 
 // ---- the shapes several kinds share
@@ -193,7 +193,8 @@ fn localized_ok(v: Option<&Json>, what: &str) -> R {
         Some(s) => vec![s],
         None => members.iter().filter_map(|(_, m)| m.as_str()).collect(),
     };
-    if texts.iter().any(|t| t.bytes().any(|c| c < 0x20 && c != b'\n')) {
+    // (as the patch reader has it: one it refuses would lose every text of its patch)
+    if texts.iter().any(|t| t.bytes().any(|c| (c < 0x20 && c != b'\n') || c == 0x7F)) {
         bail!("{what} holds a control character");
     }
     texts.iter().try_for_each(|t| tags_ok(t, what))
@@ -1946,8 +1947,8 @@ fn sound_ok(c: &Content, d: &Json) -> R<String> {
 /// neither does, in any case (the copy is the game's file as it is). `to` is a path the stage can write on every
 /// system and the layers serve: each part a portable name ([`crate::portable_part_ok`]), at most [`ROMFS_PARTS`] parts,
 /// no folder named as an archive (`.zs`, which the layers read as its members), not a writer's temporary name
-/// (any part ending in `.new`), and not an asset patch's name (`.lspatch`, which the layers read as a patch of another
-/// file). Named by `to`: one alias a path.
+/// (any part ending in `.new`, or starting as a link being made does, [`super::LINK_TMP`]), and not an asset patch's
+/// name (`.lspatch`, which the layers read as a patch of another file). Named by `to`: one alias a path.
 fn alias_ok(c: &Content, d: &Json) -> R<String> {
     only(d, &["from", "to"], "an alias")?;
     let (Some(from), Some(to)) = (str_field(d, "from"), str_field(d, "to")) else {
@@ -2027,6 +2028,12 @@ fn alias_to_ok(to: &str) -> Result<(), String> {
             "has a part ending in .new, the name a file is written under before it is moved to its own".to_owned()
         );
     }
+    if parts.iter().any(|p| super::link_tmp(p)) {
+        return Err(format!(
+            "has a part starting with {}, the name a link has while the stage makes it",
+            super::LINK_TMP
+        ));
+    }
     if to.to_ascii_lowercase().ends_with(crate::binpatch::EXTENSION) {
         return Err(format!(
             "ends in {}, the name of an asset patch, which the layers apply to another file rather than serve",
@@ -2098,6 +2105,16 @@ fn flag_ok(c: &Content, src: Src<'_>) -> Result<String, DeclareError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_text_the_patch_reader_refuses_is_refused_where_it_is_declared() {
+        let mut c = Content::new("a/b", "");
+        for (label, text) in [("L", "a\u{7f}b"), ("L\u{7f}", "a")] {
+            let def = format!(r#"{{"file": "EventFlowMsg/Npc.msbt", "label": "{label}", "text": "{text}"}}"#);
+            assert!(c.declare("text", def.as_bytes()).is_err(), "{def:?}");
+        }
+        c.declare("text", br#"{"file": "EventFlowMsg/Npc.msbt", "label": "L", "text": "a\nb"}"#).unwrap();
+    }
 
     #[test]
     fn the_names_rules() {

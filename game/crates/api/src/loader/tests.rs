@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, LazyLock};
 
 use super::*;
-use crate::disk::{EditLock, MemDisk};
+use crate::disk::{EditLock, FaultDisk, Locking, MemDisk, Taker};
 use crate::mods::{Manifest, ModCx, ModError};
 use crate::script::StartError;
 use crate::value::Value;
@@ -1570,11 +1570,17 @@ impl Disk for Locks {
     fn rename(&self, from: &Path, to: &Path) -> bool {
         self.mem.rename(from, to)
     }
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        self.mem.link(from, to)
+    }
     fn remove_file(&self, path: &Path) -> bool {
         self.mem.remove_file(path)
     }
     fn remove_dir(&self, path: &Path) -> bool {
         self.mem.remove_dir(path)
+    }
+    fn sync_dir(&self, path: &Path) {
+        self.mem.sync_dir(path);
     }
     fn make_dirs(&self, path: &Path) -> bool {
         self.mem.make_dirs(path)
@@ -1582,6 +1588,9 @@ impl Disk for Locks {
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
         self.taken.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         (!self.held.load(std::sync::atomic::Ordering::Relaxed)).then(EditLock::none)
+    }
+    fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+        self.mem.file_lock(path, alone)
     }
 }
 
@@ -3284,6 +3293,21 @@ fn a_content_alias_is_made_again_when_the_game_file_changes_or_its_write_failed(
     assert_eq!(out, out2);
     assert_eq!(again.as_deref(), Some(&b"new"[..]), "made at the next start");
     assert!(disk.get(out2.join("plan.json")).is_some());
+    // (another run making the same folder holds the file it wrote there: this one's write is refused, the bytes the same;
+    // the one kept of it is not there yet)
+    disk.remove_file(&out2.join("plan.json"));
+    let kept = String::from_utf8(disk.get(out2.join("made.txt")).unwrap()).unwrap();
+    assert!(disk.remove_file(&out2.with_file_name("made").join(&kept)), "{kept}");
+    *rom.refuse.lock().unwrap() = Some(TO.to_owned());
+    assert_eq!(alias_start(&disk, &rom, &mut run, TO), (Some(b"new".to_vec()), out2.clone()));
+    assert!(disk.get(out2.join("plan.json")).is_some(), "whole: the other run's file is this one's");
+    // (every file of the folder has the writer two runs may share a folder with, its plan too)
+    disk.remove_file(&out2.join("plan.json"));
+    *rom.refuse.lock().unwrap() = Some("plan.json".to_owned());
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 0, "its plan refused, and none there");
 }
 
 #[test]
@@ -5593,17 +5617,26 @@ impl Disk for InPlaceOnly {
     fn rename(&self, from: &Path, to: &Path) -> bool {
         self.0.rename(from, to)
     }
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        self.0.link(from, to)
+    }
     fn remove_file(&self, path: &Path) -> bool {
         self.0.remove_file(path)
     }
     fn remove_dir(&self, path: &Path) -> bool {
         self.0.remove_dir(path)
     }
+    fn sync_dir(&self, path: &Path) {
+        self.0.sync_dir(path);
+    }
     fn make_dirs(&self, path: &Path) -> bool {
         self.0.make_dirs(path)
     }
     fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
         self.0.edit_lock(profile)
+    }
+    fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+        self.0.file_lock(path, alone)
     }
 }
 
@@ -7260,6 +7293,478 @@ fn a_package_of_romfslite_alone_is_served() {
     let a = layers.live().find(&content::layers::key("UI/a.bin")).and_then(|e| e.served().map(Path::to_owned));
     assert!(a.is_some_and(|p| p.ends_with("romfslite/UI/a.bin")));
     std::fs::remove_dir_all(&d).unwrap();
+}
+
+/// The content stage's made files: a second version of a mod takes the file the first made for the same output (its key
+/// the same), and the sweep keeps the newest four old folders, every folder served since the start (one a rebuild moved
+/// off too) and the made files the folders left name.
+#[test]
+fn a_made_file_serves_the_next_version_and_the_sweep_keeps_what_is_used() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let disk = Arc::new(MemDisk::new());
+    alias_mod(&disk, &[(FROM, "Model/A.bfres.zs")]);
+    let mut rom = boots_game(&disk);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let mut run = Declares { disk: Arc::clone(&disk), ran: Vec::new() };
+    let (made, first) = alias_start(&disk, &rom, &mut run, "Model/A.bfres.zs");
+    assert_eq!(made.as_deref(), Some(&b"the game's skeleton"[..]));
+    let base = first.parent().unwrap().to_path_buf();
+    let made_dir = base.join("made");
+    let key = disk.text(first.join("made.txt")).expect("the made files it uses").trim().to_owned();
+    assert_eq!(disk.get(made_dir.join(&key)).as_deref(), Some(&b"the game's skeleton"[..]));
+    // (a second version: its alias of the same file to the same path is the made file, not made again)
+    disk.put(made_dir.join(&key), "kept");
+    alias_mod(&disk, &[(FROM, "Model/A.bfres.zs"), (FROM, "Model/B.bfres.zs")]);
+    let mut stage = Services::for_tests(Arc::clone(&disk) as Arc<dyn Disk>);
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+    let layers = content::layers::Layers::new();
+    l.publish_layers(&layers, Some(&rom), None);
+    let i = l.row("mooki/alias").unwrap();
+    let second = l.rows()[i].content_out.clone().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(served(&layers, &disk, "Model/A.bfres.zs").as_deref(), Some(&b"kept"[..]), "the made file, linked");
+    assert_eq!(served(&layers, &disk, "Model/B.bfres.zs").as_deref(), Some(&b"the game's skeleton"[..]));
+    // the sweep: old folders (their plans' times unknown here: the newest by name), each naming a made file
+    let hex = |n: u64| format!("{n:016x}");
+    for n in 0..6 {
+        disk.put(base.join(hex(0xa0 + n)).join("plan.json"), "{}");
+        disk.put(base.join(hex(0xa0 + n)).join("made.txt"), hex(0xb0 + n));
+        disk.put(made_dir.join(hex(0xb0 + n)), "old");
+    }
+    disk.put(made_dir.join(hex(0xcc)), "named by none");
+    disk.put(made_dir.join(".lslink-1-2"), "left by a run that was stopped");
+    assert_eq!(l.sweep_content(), 3, "seven old folders: the newest four kept");
+    for n in 0..6 {
+        let gone = n < 3;
+        assert_eq!(disk.get(base.join(hex(0xa0 + n)).join("plan.json")).is_none(), gone, "folder {n}");
+        assert_eq!(disk.get(made_dir.join(hex(0xb0 + n))).is_none(), gone, "made file {n}");
+    }
+    assert!(disk.get(made_dir.join(hex(0xcc))).is_none(), "a made file no folder names");
+    assert!(disk.get(made_dir.join(".lslink-1-2")).is_none(), "a link's passing name");
+    assert!(disk.get(made_dir.join(&key)).is_some(), "the one the folders left name");
+    assert!(disk.get(second.join("plan.json")).is_some(), "the folder in use");
+    // (a rebuild while the game runs serves another folder: the one served before is kept, though it is the oldest)
+    let earlier = base.join(hex(1));
+    disk.put(earlier.join("plan.json"), "{}");
+    l.rows[i].content_out = Some(earlier.clone());
+    assert_eq!(l.sweep_content(), 0);
+    l.rows[i].content_out = Some(second.clone());
+    for n in 6..10 {
+        disk.put(base.join(hex(0xa0 + n)).join("plan.json"), "{}");
+    }
+    assert_eq!(l.sweep_content(), 4, "eight old folders that were never served: the newest four kept");
+    assert!(disk.get(earlier.join("plan.json")).is_some(), "a folder served since the start is kept");
+}
+
+/// The made files over the disk the game has: the system mods' over the store's over the system's. A second version of
+/// a mod takes the file the first made.
+#[test]
+fn a_made_file_serves_the_next_version_over_the_games_own_disk() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let mem = Arc::new(MemDisk::new());
+    let store = crate::store_disk::StoreDisk::new(Arc::clone(&mem) as Arc<dyn Disk>, Path::new("/store"));
+    let games = crate::system_disk::SystemDisk::new(Arc::new(store), Path::new("/g/system"), Vec::new());
+    let games: Arc<dyn Disk> = Arc::new(games);
+    let mut rom = boots_game(&mem);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+    let mut start = |aliases: &[(&str, &str)]| {
+        alias_mod(&mem, aliases);
+        let mut stage = Services::for_tests(Arc::clone(&games));
+        let mut l = Loader::new(LoaderConfig { disk: Arc::clone(&games), ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap()
+    };
+    let first = start(&[(FROM, "Model/A.bfres.zs")]);
+    let key = mem.text(first.join("made.txt")).expect("the made file is kept").trim().to_owned();
+    mem.put(first.with_file_name("made").join(&key), "kept");
+    let second = start(&[(FROM, "Model/A.bfres.zs"), (FROM, "Model/B.bfres.zs")]);
+    assert_ne!(first, second);
+    assert_eq!(mem.get(second.join("romfs/Model/A.bfres.zs")).as_deref(), Some(&b"kept"[..]), "the made file, linked");
+}
+
+/// A sound made for a mod is kept by the file it is made of and by the game's stream it takes its channels and loop from:
+/// a game update that changes the stream makes it again, one saved while it was made is not kept for the next, and one
+/// whose last write says nothing is known by its bytes.
+#[test]
+fn a_made_sound_is_kept_by_its_file_and_the_games_stream() {
+    const STREAM: &str = "Sound/Resource/Stream/BGM_Field.bwav";
+    let mem = Arc::new(MemDisk::new());
+    let put = |version: &str| {
+        let more = format!("sound {{\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}}\n{version}");
+        content_mod(&mem, "mooki/tune", &more, "\"content.add\"");
+        mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
+    };
+    let lately = std::cell::Cell::new(u64::MAX / 2);
+    let start = |loops: Option<usize>, saved: Option<Vec<u8>>| {
+        let mut rom = boots_game(&mem);
+        rom.build = format!("{loops:?}");
+        rom.game.insert(STREAM.to_owned(), content::assets::bwav::write(&vec![0i16; 2 * 4800], 2, loops).unwrap());
+        rom.game.insert("Model/A.bfres.zs".to_owned(), b"a".to_vec());
+        let saved = saved.map(|b| ("/p/mods/mooki/tune/tune.wav".into(), b));
+        let at = lately.get();
+        let fault = Arc::new(FaultDisk { mem: Arc::clone(&mem), saved, at, ..Default::default() });
+        let disk = Arc::clone(&fault) as Arc<dyn Disk>;
+        let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+        let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        let dir = l.rows()[l.row("mooki/tune").unwrap()].content_out.clone().unwrap();
+        let sound = mem.get(dir.join("romfs").join(STREAM)).expect("the sound");
+        if mem.get(dir.join("plan.json")).is_none() {
+            // (another run's plan was there and is removed: gone on the disk too)
+            let synced = fault.synced.lock().unwrap();
+            assert!(synced.last().is_some_and(|(p, _, plan)| *p == dir && !plan), "{synced:?}");
+        }
+        (content::assets::bwav::stream(STREAM, &sound).unwrap().loops, sound, dir)
+    };
+    let alias = |to: &str| format!("alias {{\"from\": \"Model/A.bfres.zs\", \"to\": \"Model/{to}.bfres.zs\"}}");
+    mem.put("/p/mods/mooki/tune/tune.wav", wav(24_000, 2400));
+    put("");
+    assert!(start(Some(0), None).0, "the game's stream loops");
+    assert!(!start(None, None).0, "the game's stream loops no longer: made again, the mod the same");
+    // (saved as it was read: what was made of the old one is not the new one's)
+    mem.put("/p/mods/mooki/tune/tune.wav", wav(24_000, 1200));
+    put(&alias("C"));
+    let (_, old, dir) = start(None, Some(wav(24_000, 600)));
+    assert!(mem.get(dir.join("made.txt")).is_some_and(|t| t.len() == 16), "the alias's alone");
+    put(&alias("D"));
+    let (_, new, _) = start(None, None);
+    assert!(new.len() < old.len(), "made of the file as it was saved: {} and {} bytes", new.len(), old.len());
+    // (unpacked by a program that gives every file the package's one time: the same size, other samples)
+    lately.set(0);
+    let first = start(None, None).1;
+    let mut other = wav(24_000, 600);
+    other.iter_mut().skip(44).for_each(|b| *b ^= 0x5a);
+    mem.put("/p/mods/mooki/tune/tune.wav", other);
+    let second = start(None, None).1;
+    assert!(second != first, "made of the other file");
+    // (saved as the folder's key was taken, and then put back: the folder is not taken as made of the first)
+    let mut third = wav(24_000, 600);
+    third.iter_mut().skip(44).for_each(|b| *b ^= 0x33);
+    mem.put("/p/mods/mooki/tune/tune.wav", third.clone());
+    let (_, saved, dir) = start(None, Some(wav(24_000, 600)));
+    assert_eq!(saved, first, "made of the file as it was saved");
+    assert!(mem.get(dir.join("plan.json")).is_none(), "its folder is not whole");
+    mem.put("/p/mods/mooki/tune/tune.wav", third);
+    let (_, again, same) = start(None, None);
+    assert_eq!(same, dir, "the same folder");
+    assert!(again != first && again != second, "made of the file as it is");
+    assert!(mem.get(dir.join("plan.json")).is_some(), "and whole now");
+}
+
+/// A sound that could not be written (a full disk, a file held): its folder is not taken as whole, and the next start
+/// makes it.
+#[test]
+fn a_sound_not_written_is_made_at_the_next_start() {
+    const STREAM: &str = "Sound/Resource/Stream/BGM_Field.bwav";
+    let mem = Arc::new(MemDisk::new());
+    content_mod(&mem, "mooki/tune", "sound {\"replace\": \"BGM_Field\", \"file\": \"tune.wav\"}", "\"content.add\"");
+    mem.put("/p/profile.json", "{\"mods\":[{\"id\":\"mooki/tune\",\"granted\":[\"content.add\"]}]}");
+    mem.put("/p/mods/mooki/tune/tune.wav", wav(24_000, 2400));
+    let mut rom = boots_game(&mem);
+    rom.game.insert(STREAM.to_owned(), content::assets::bwav::write(&vec![0i16; 2 * 4800], 2, None).unwrap());
+    let start = || {
+        let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+        let mut l = Loader::new(config(&mem, &[]));
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        let dir = l.rows()[l.row("mooki/tune").unwrap()].content_out.clone().unwrap();
+        (mem.get(dir.join("romfs").join(STREAM)).is_some(), mem.get(dir.join("plan.json")).is_some())
+    };
+    *rom.refuse.lock().unwrap() = Some("BGM_Field.bwav".to_owned());
+    assert_eq!(start(), (false, false), "not written: not whole");
+    *rom.refuse.lock().unwrap() = None;
+    assert_eq!(start(), (true, true), "made at the next start");
+}
+
+/// A folder another run is preparing (stamped as it starts, its plan not written yet) is not swept, though it sorts as
+/// the oldest; one that run left half made and old is.
+#[test]
+fn a_folder_in_the_making_is_left_by_the_sweep() {
+    let disk = Arc::new(MemDisk::new());
+    let base = std::path::PathBuf::from("/g/modcache/content");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    let hex = |n: u64| format!("{n:016x}");
+    for n in 1..=4u64 {
+        disk.put(base.join(hex(0xb0 + n)).join("plan.json"), "{}");
+    }
+    // (another run's, its images still being made: the stamp, some made files, no plan)
+    let making = base.join(hex(0xa0));
+    disk.put(making.join("used"), "");
+    disk.put(making.join("romfs").join("Tex").join("a.bntx.zs"), "x");
+    assert_eq!(l.sweep_content(), 0, "five old folders, one in the making: none removed");
+    assert!(disk.get(making.join("romfs").join("Tex").join("a.bntx.zs")).is_some());
+    // (a folder with neither: no run is making it)
+    disk.put(base.join(hex(0xa1)).join("romfs").join("b"), "x");
+    assert_eq!(l.sweep_content(), 1, "the one no run stamped");
+    assert!(disk.get(base.join(hex(0xa1)).join("romfs").join("b")).is_none());
+}
+
+/// The content folder a start takes is stamped as in use when it is chosen: before anything else is written in it when
+/// it is made, and again when it was made before (a run sweeping beside this one sees it in use, not old).
+#[test]
+fn a_content_folder_is_stamped_before_it_is_made_and_when_it_was_made_before() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let mem = Arc::new(MemDisk::new());
+    alias_mod(&mem, &[(FROM, "Model/A.bfres.zs")]);
+    let mut rom = boots_game(&mem);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    for again in [false, true] {
+        let disk = Arc::new(FaultDisk { mem: Arc::clone(&mem), ..Default::default() });
+        let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+        let mut l = Loader::new(LoaderConfig { disk: Arc::clone(&disk) as Arc<dyn Disk>, ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        let dir = l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap();
+        let written = disk.written.lock().unwrap();
+        let mut inside = written.iter().filter(|p| p.starts_with(&dir));
+        assert_eq!(inside.next(), Some(&dir.join("used")), "made before: {again}");
+        if !again {
+            assert_eq!(inside.next(), Some(&dir.join("made.txt")), "the made files it takes, for a sweep beside it");
+        }
+        assert_eq!(inside.next().is_none(), again, "made before: nothing else is written");
+    }
+}
+
+/// Each folder of a stage's outputs is on the disk, with every file in it, before the plan that says they are whole.
+#[test]
+fn a_content_folders_names_are_on_the_disk_before_its_plan() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let mem = Arc::new(MemDisk::new());
+    alias_mod(&mem, &[(FROM, "Model/A.bfres.zs"), (FROM, "Tex/B.bfres.zs")]);
+    let mut rom = boots_game(&mem);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let disk = Arc::new(FaultDisk { mem: Arc::clone(&mem), ..Default::default() });
+    let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+    let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+    let mut l = Loader::new(LoaderConfig { disk: Arc::clone(&disk) as Arc<dyn Disk>, ..config(&mem, &[]) });
+    l.scan();
+    assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+    let dir = l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap();
+    let synced = disk.synced.lock().unwrap();
+    for (folder, file) in [("", "romfs"), ("romfs", "Tex"), ("romfs/Model", "A.bfres.zs"), ("romfs/Tex", "B.bfres.zs")]
+    {
+        let (_, there, plan) =
+            synced.iter().find(|(p, ..)| *p == dir.join(folder)).unwrap_or_else(|| panic!("{folder}"));
+        assert!(there.iter().any(|n| n == file), "{folder}: {there:?}");
+        assert!(!plan, "{folder}: the plan is there already");
+    }
+    assert!(synced.iter().all(|(.., plan)| !plan), "none again once the plan is there");
+    assert!(mem.get(dir.join("plan.json")).is_some());
+}
+
+/// A folder the sweep could not remove whole has no plan left, so a later start makes it again; one whose plan cannot be
+/// removed is left as it was.
+#[test]
+fn a_folder_removed_in_part_is_not_taken_as_made() {
+    let old = std::path::PathBuf::from("/g/modcache/content/00000000000000a0");
+    // (in the order a folder is listed, before its plan, and after)
+    for held in ["packs/a.txt", "romfs/b.bin", "plan.json"] {
+        let mem = Arc::new(MemDisk::new());
+        for f in ["packs/a.txt", "plan.json", "romfs/b.bin"] {
+            mem.put(old.join(f), "x");
+        }
+        for n in 1..=4 {
+            mem.put(old.with_file_name(format!("{:016x}", 0xb0 + n)).join("plan.json"), "{}");
+        }
+        let disk = Arc::new(FaultDisk { mem: Arc::clone(&mem), held: Some(old.join(held)), ..Default::default() });
+        let mut l = Loader::new(LoaderConfig { disk: Arc::clone(&disk) as Arc<dyn Disk>, ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.sweep_content(), 0, "{held} is held: not removed whole");
+        let left = ["packs/a.txt", "plan.json", "romfs/b.bin"].map(|f| mem.get(old.join(f)).is_some());
+        if held == "plan.json" {
+            assert_eq!(left, [true; 3], "its plan held: the folder is whole");
+        } else {
+            assert!(!left[1], "{held} held: its plan is gone");
+            // (and gone on the disk before any other file goes)
+            let synced = disk.synced.lock().unwrap();
+            assert_eq!(*synced, [(old.clone(), vec!["packs".to_owned(), "romfs".to_owned()], false)]);
+        }
+    }
+}
+
+/// A folder another run chose, and stamped, while the sweep removed the ones before it was used lately: it stays.
+#[test]
+fn a_folder_chosen_while_the_sweep_runs_is_left() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = |n: u64| std::path::PathBuf::from(format!("/g/modcache/content/{n:016x}"));
+    for n in [0xa0, 0xa1, 0xb1, 0xb2, 0xb3, 0xb4] {
+        mem.put(dir(n).join("plan.json"), "{}");
+    }
+    let disk = FaultDisk { mem: Arc::clone(&mem), chosen: Some(dir(0xa1)), ..Default::default() };
+    let mut l = Loader::new(LoaderConfig { disk: Arc::new(disk), ..config(&mem, &[]) });
+    l.scan();
+    assert!(mem.get(dir(0xa1).join("used")).is_none(), "not chosen before the sweep");
+    assert_eq!(l.sweep_content(), 1, "two are old, one of them chosen since");
+    assert!(mem.get(dir(0xa0).join("plan.json")).is_none());
+    assert!(mem.get(dir(0xa1).join("plan.json")).is_some());
+}
+
+/// A run refused the folder's lock marks it as the sweep takes its plan: the outputs it serves stay.
+#[test]
+fn a_folder_marked_as_the_sweep_takes_its_plan_keeps_its_outputs() {
+    let mem = Arc::new(MemDisk::new());
+    let dir = |n: u64| std::path::PathBuf::from(format!("/g/modcache/content/{n:016x}"));
+    for n in [0xa0, 0xb1, 0xb2, 0xb3, 0xb4] {
+        mem.put(dir(n).join("plan.json"), "{}");
+        mem.put(dir(n).join("romfs/b.bin"), "b");
+    }
+    let disk = FaultDisk { mem: Arc::clone(&mem), marked: Some(dir(0xa0)), ..Default::default() };
+    let mut l = Loader::new(LoaderConfig { disk: Arc::new(disk), ..config(&mem, &[]) });
+    l.scan();
+    assert_eq!(l.sweep_content(), 0, "the one that is old was chosen meanwhile");
+    assert!(mem.get(dir(0xa0).join("romfs/b.bin")).is_some());
+}
+
+/// Another run's start that chooses a folder as the sweep looks at it has its lock, and the folder stays whole; one that
+/// chooses it as the sweep removes it does not get the lock before it is gone.
+#[test]
+fn a_start_never_takes_a_folder_the_sweep_removes() {
+    let dir = |n: u64| std::path::PathBuf::from(format!("/g/modcache/content/{n:016x}"));
+    for at_removal in [false, true] {
+        let mem = Arc::new(MemDisk::new());
+        for n in [0xa0, 0xa1, 0xb1, 0xb2, 0xb3, 0xb4] {
+            mem.put(dir(n).join("plan.json"), "{}");
+        }
+        let (folder, lock) = (dir(0xa1), super::stage::lock_path(&dir(0xa1)));
+        let taker = Some(Taker { folder, lock, at_removal, held: std::sync::Mutex::default() });
+        let disk = Arc::new(FaultDisk { mem: Arc::clone(&mem), taker, ..Default::default() });
+        let mut l = Loader::new(LoaderConfig { disk: Arc::clone(&disk) as Arc<dyn Disk>, ..config(&mem, &[]) });
+        l.scan();
+        let swept = l.sweep_content();
+        let taken = disk.taker.as_ref().unwrap().held.lock().unwrap().is_some();
+        assert_eq!(taken, !at_removal, "chosen as it is removed: {at_removal}");
+        assert_eq!(mem.get(dir(0xa1).join("plan.json")).is_some(), taken, "there for the one that took it alone");
+        assert_eq!(swept, if taken { 1 } else { 2 });
+    }
+}
+
+/// A run holds the folders it took until it ends, however old their stamps are; then a sweep may remove them.
+#[test]
+fn a_run_holds_the_content_folders_it_took_until_it_ends() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let mem = Arc::new(MemDisk::new());
+    alias_mod(&mem, &[(FROM, "Model/A.bfres.zs")]);
+    let mut rom = boots_game(&mem);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let start = |disk: Arc<dyn Disk>| {
+        let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+        let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        let dir = l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap();
+        (l, dir)
+    };
+    let (first, dir) = start(Arc::clone(&mem) as Arc<dyn Disk>);
+    // (four newer ones by name: a memory disk's files have no time, so the stamp of the first is as an old one)
+    for n in 0..4 {
+        mem.put(dir.with_file_name(format!("{:016x}", u64::MAX - n)).join("plan.json"), "{}");
+    }
+    let mut other = Loader::new(config(&mem, &[]));
+    other.scan();
+    assert_eq!(other.sweep_content(), 0, "a run has it");
+    assert!(mem.get(dir.join("plan.json")).is_some());
+    drop(first);
+    assert_eq!(other.sweep_content(), 1, "the run ended");
+    assert!(mem.get(dir.join("plan.json")).is_none());
+    // (a sweep that holds the lock as a start chooses the folder: waited for, then the folder is made and held)
+    let lock = super::stage::lock_path(&dir);
+    let sweeping = mem.file_lock(&lock, true);
+    let (again, same) = std::thread::scope(|s| {
+        s.spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            drop(sweeping);
+        });
+        start(Arc::clone(&mem) as Arc<dyn Disk>)
+    });
+    assert_eq!(same, dir);
+    assert!(matches!(mem.file_lock(&lock, true), Locking::Busy), "held by the start that waited");
+    drop(again);
+    // (a disk with no locks: the start goes on, and a sweep removes nothing)
+    mem.remove_file(&dir.join("plan.json"));
+    let none = Arc::new(FaultDisk { mem: Arc::clone(&mem), no_locks: true, ..Default::default() });
+    drop(start(Arc::clone(&none) as Arc<dyn Disk>));
+    let mut other = Loader::new(LoaderConfig { disk: none, ..config(&mem, &[]) });
+    other.scan();
+    assert_eq!(other.sweep_content(), 0, "no lock to hold: none removed");
+}
+
+/// A start the disk refused the lock still uses its folder: a sweep that is given that lock later leaves it, also after
+/// another run that had the lock has used the same folder.
+#[test]
+fn a_sweep_leaves_a_folder_whose_run_was_refused_its_lock() {
+    const FROM: &str = "Model/Hero_Demo.Skeleton.bfres.zs";
+    let mem = Arc::new(MemDisk::new());
+    alias_mod(&mem, &[(FROM, "Model/A.bfres.zs")]);
+    let mut rom = boots_game(&mem);
+    rom.game.insert(FROM.to_owned(), b"the game's skeleton".to_vec());
+    let start = |disk: Arc<dyn Disk>| {
+        let mut stage = Services::for_tests(Arc::clone(&mem) as Arc<dyn Disk>);
+        let mut run = Declares { disk: Arc::clone(&mem), ran: Vec::new() };
+        let mut l = Loader::new(LoaderConfig { disk, ..config(&mem, &[]) });
+        l.scan();
+        assert_eq!(l.content_stage(&mut stage, &mut run, rom.stage()), 1);
+        let dir = l.rows()[l.row("mooki/alias").unwrap()].content_out.clone().unwrap();
+        (l, dir)
+    };
+    let refused = Arc::new(FaultDisk { mem: Arc::clone(&mem), no_locks: true, ..Default::default() });
+    let (still_running, dir) = start(refused);
+    for n in 0..4 {
+        mem.put(dir.with_file_name(format!("{:016x}", u64::MAX - n)).join("plan.json"), "{}");
+    }
+    let sweep = || {
+        let mut other = Loader::new(config(&mem, &[]));
+        other.scan();
+        other.sweep_content()
+    };
+    assert_eq!(sweep(), 0, "the sweep has the lock the run was refused");
+    let (second, same) = start(Arc::clone(&mem) as Arc<dyn Disk>);
+    assert_eq!(same, dir);
+    drop(second);
+    assert_eq!(sweep(), 0, "a run with the lock came and went: the first still serves the folder");
+    assert!(mem.get(dir.join("plan.json")).is_some());
+    drop(still_running);
+}
+
+/// A folder made or served in the last two days is not another run's to remove; one with no time known, or older, is.
+#[test]
+fn a_folder_used_lately_is_left_by_the_sweep() {
+    let day = 24 * 3600 * 10_000_000u64;
+    let now = 100 * day;
+    assert!(super::stage::recently(now - day, now));
+    assert!(super::stage::recently(now, now));
+    assert!(!super::stage::recently(now - 3 * day, now));
+    assert!(!super::stage::recently(0, now), "a time not known is no use to go by");
+}
+
+/// An evicted folder is removed whole: an alias may go 24 folders below `romfs`.
+#[test]
+fn an_evicted_folder_with_a_deep_alias_is_removed_whole() {
+    let disk = Arc::new(MemDisk::new());
+    let base = std::path::PathBuf::from("/g/modcache/content");
+    let mut deep = base.join("00000000000000a0").join("romfs");
+    for k in 0..24 {
+        deep = deep.join(format!("d{k}"));
+    }
+    disk.put(deep.join("f.bin"), "x");
+    disk.put(base.join("00000000000000a0").join("plan.json"), "{}");
+    let mut l = Loader::new(config(&disk, &[]));
+    l.scan();
+    for n in 1..=4u64 {
+        disk.put(base.join(format!("{:016x}", 0xb0 + n)).join("plan.json"), "{}");
+    }
+    assert_eq!(l.sweep_content(), 1);
+    assert!(disk.get(deep.join("f.bin")).is_none());
+    assert!(disk.get(base.join("00000000000000a0").join("plan.json")).is_none());
 }
 
 /// The settings page a mod mounts is told the Mods tab: under the tab's heading, or bare when its title is empty; none

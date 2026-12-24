@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use api::disk::{Disk, DiskError, EditLock, Entry, EntryKind, MemDisk, OsDisk};
+use api::disk::{Disk, DiskError, EditLock, Entry, EntryKind, Locking, MemDisk, OsDisk};
 
 /// The fake game's user folder: its stores live here, in memory.
 pub const USER: &str = "/longshot-fake-game/user";
@@ -56,16 +56,25 @@ impl Disk for TestDisk {
     fn rename(&self, from: &Path, to: &Path) -> bool {
         Self::ours(from) && Self::ours(to) && self.mem.rename(from, to)
     }
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        Self::ours(from) && Self::ours(to) && self.mem.link(from, to)
+    }
     fn remove_file(&self, path: &Path) -> bool {
         Self::ours(path) && self.mem.remove_file(path)
     }
     fn remove_dir(&self, path: &Path) -> bool {
         Self::ours(path) && self.mem.remove_dir(path)
     }
+    fn sync_dir(&self, path: &Path) {
+        self.mem.sync_dir(path);
+    }
     fn make_dirs(&self, path: &Path) -> bool {
         Self::ours(path) && self.mem.make_dirs(path)
     }
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
         Some(EditLock::none())
+    }
+    fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+        if Self::ours(path) { self.mem.file_lock(path, alone) } else { Locking::Unavailable }
     }
 }

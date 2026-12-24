@@ -3857,17 +3857,26 @@ mod tests {
         fn rename(&self, from: &std::path::Path, to: &std::path::Path) -> bool {
             self.mem.rename(from, to)
         }
+        fn link(&self, from: &std::path::Path, to: &std::path::Path) -> bool {
+            self.mem.link(from, to)
+        }
         fn remove_file(&self, path: &std::path::Path) -> bool {
             self.mem.remove_file(path)
         }
         fn remove_dir(&self, path: &std::path::Path) -> bool {
             self.mem.remove_dir(path)
         }
+        fn sync_dir(&self, path: &std::path::Path) {
+            self.mem.sync_dir(path);
+        }
         fn make_dirs(&self, path: &std::path::Path) -> bool {
             self.mem.make_dirs(path)
         }
         fn edit_lock(&self, profile: &std::path::Path) -> Option<crate::disk::EditLock> {
             self.mem.edit_lock(profile)
+        }
+        fn file_lock(&self, path: &std::path::Path, alone: bool) -> crate::disk::Locking {
+            self.mem.file_lock(path, alone)
         }
     }
 

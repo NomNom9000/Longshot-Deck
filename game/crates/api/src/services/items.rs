@@ -2177,7 +2177,7 @@ mod tests {
     /// failed replacement can take its whole retry time, at a frame's end).
     #[test]
     fn a_flush_makes_a_missing_folder_first_and_writes_once() {
-        use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, MemDisk};
+        use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, Locking, MemDisk};
         use std::path::Path;
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -2209,17 +2209,26 @@ mod tests {
             fn rename(&self, from: &Path, to: &Path) -> bool {
                 self.mem.rename(from, to)
             }
+            fn link(&self, from: &Path, to: &Path) -> bool {
+                self.mem.link(from, to)
+            }
             fn remove_file(&self, path: &Path) -> bool {
                 self.mem.remove_file(path)
             }
             fn remove_dir(&self, path: &Path) -> bool {
                 self.mem.remove_dir(path)
             }
+            fn sync_dir(&self, path: &Path) {
+                self.mem.sync_dir(path);
+            }
             fn make_dirs(&self, path: &Path) -> bool {
                 self.mem.make_dirs(path)
             }
             fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
                 self.mem.edit_lock(profile)
+            }
+            fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+                self.mem.file_lock(path, alone)
             }
         }
 
@@ -4443,7 +4452,7 @@ mod tests {
 
     #[test]
     fn shutdown_during_atomic_grant_write_keeps_the_published_reward() {
-        use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, MemDisk};
+        use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, Locking, MemDisk};
         use crate::storage::SaveWriteKind::{Published, Staged, Started};
         use std::path::Path;
         use std::sync::{Arc, Mutex, mpsc};
@@ -4480,17 +4489,26 @@ mod tests {
             fn rename(&self, p: &Path, q: &Path) -> bool {
                 self.disk.rename(p, q)
             }
+            fn link(&self, p: &Path, q: &Path) -> bool {
+                self.disk.link(p, q)
+            }
             fn remove_file(&self, p: &Path) -> bool {
                 self.disk.remove_file(p)
             }
             fn remove_dir(&self, p: &Path) -> bool {
                 self.disk.remove_dir(p)
             }
+            fn sync_dir(&self, p: &Path) {
+                self.disk.sync_dir(p);
+            }
             fn make_dirs(&self, p: &Path) -> bool {
                 self.disk.make_dirs(p)
             }
             fn edit_lock(&self, p: &Path) -> Option<EditLock> {
                 self.disk.edit_lock(p)
+            }
+            fn file_lock(&self, p: &Path, alone: bool) -> Locking {
+                self.disk.file_lock(p, alone)
             }
         }
         let main = MainThread::for_tests();

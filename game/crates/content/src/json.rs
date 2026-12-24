@@ -28,6 +28,15 @@ pub fn parse(text: &[u8]) -> Result<Json, JsonError> {
     parse_with_members(text, strict_json::MEMBERS)
 }
 
+/// The most bytes a saved plan is read back from (the loader keeps one up to this).
+pub const PLAN_MAX: usize = 16 << 20;
+
+/// A saved plan's text read: [`parse_with_members`] with a plan's size, not a content file's 1 MiB.
+pub fn parse_plan(text: &[u8], members: usize) -> Result<Json, JsonError> {
+    strict_json::parse_bytes(text, Rules { members: Some(members), max_bytes: Some(PLAN_MAX), ..Rules::CONTENT })
+        .map(Json::from)
+}
+
 /// [`parse`] with another cap of values in one array or object than [`strict_json::MEMBERS`].
 pub fn parse_with_members(text: &[u8], members: usize) -> Result<Json, JsonError> {
     strict_json::parse_bytes(text, Rules { members: Some(members), ..Rules::CONTENT }).map(Json::from)

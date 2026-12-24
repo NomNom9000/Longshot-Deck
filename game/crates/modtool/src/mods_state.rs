@@ -22,7 +22,7 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use api::disk::{Disk, DiskError, EditLock, Entry, EntryKind, OsDisk};
+use api::disk::{Disk, DiskError, EditLock, Entry, EntryKind, Locking, OsDisk};
 use api::loader::{Loader, LoaderConfig};
 use api::settings::OptionsFile;
 
@@ -328,17 +328,24 @@ impl Disk for Overlay {
     fn rename(&self, _from: &Path, _to: &Path) -> bool {
         false
     }
+    fn link(&self, _from: &Path, _to: &Path) -> bool {
+        false
+    }
     fn remove_file(&self, _path: &Path) -> bool {
         false
     }
     fn remove_dir(&self, _path: &Path) -> bool {
         false
     }
+    fn sync_dir(&self, _: &Path) {}
     fn make_dirs(&self, _path: &Path) -> bool {
         false
     }
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
         Some(EditLock::none())
+    }
+    fn file_lock(&self, _path: &Path, _alone: bool) -> Locking {
+        Locking::Unavailable
     }
     fn writes(&self) -> bool {
         false
@@ -380,17 +387,26 @@ impl Disk for FileDisk {
     fn rename(&self, from: &Path, to: &Path) -> bool {
         self.0.rename(from, to)
     }
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        self.0.link(from, to)
+    }
     fn remove_file(&self, path: &Path) -> bool {
         self.0.remove_file(path)
     }
     fn remove_dir(&self, path: &Path) -> bool {
         self.0.remove_dir(path)
     }
+    fn sync_dir(&self, path: &Path) {
+        self.0.sync_dir(path);
+    }
     fn make_dirs(&self, path: &Path) -> bool {
         self.0.make_dirs(path)
     }
     fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
         self.0.edit_lock(profile)
+    }
+    fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+        self.0.file_lock(path, alone)
     }
     fn writes(&self) -> bool {
         self.0.writes()
@@ -431,17 +447,24 @@ impl Disk for ReadOnly {
     fn rename(&self, _from: &Path, _to: &Path) -> bool {
         false
     }
+    fn link(&self, _from: &Path, _to: &Path) -> bool {
+        false
+    }
     fn remove_file(&self, _path: &Path) -> bool {
         false
     }
     fn remove_dir(&self, _path: &Path) -> bool {
         false
     }
+    fn sync_dir(&self, _: &Path) {}
     fn make_dirs(&self, _path: &Path) -> bool {
         false
     }
     fn edit_lock(&self, _profile: &Path) -> Option<EditLock> {
         Some(EditLock::none())
+    }
+    fn file_lock(&self, _path: &Path, _alone: bool) -> Locking {
+        Locking::Unavailable
     }
     fn writes(&self) -> bool {
         false

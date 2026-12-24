@@ -620,6 +620,11 @@ pub struct Loader {
     /// The mods switched off while the game runs whose files stay served, since a content module below read them, as
     /// the log said once ([`Loader::hot_files`]).
     held_for_readers: Vec<String>,
+    /// The content stage's folders served since the game started, which a sweep keeps ([`Loader::sweep_content`]).
+    content_served: std::collections::BTreeSet<PathBuf>,
+    /// The locks of the content stage's folders this run took, by their files: held until it ends, so no other run's
+    /// sweep removes one ([`Loader::sweep_content`]).
+    content_locks: std::collections::BTreeMap<PathBuf, crate::disk::FileLock>,
     /// The game's tree schema was looked at this run (made, or found made: the content stage's).
     schema_checked: bool,
     /// What hot reload's rebuild of the layers needs of the game ([`Loader::set_layers_host`]).
@@ -1302,6 +1307,8 @@ impl Loader {
             content_waits: Vec::new(),
             staged_before: None,
             held_for_readers: Vec::new(),
+            content_served: std::collections::BTreeSet::new(),
+            content_locks: std::collections::BTreeMap::new(),
             schema_checked: false,
             layers_host: None,
             rebuilding: None,
@@ -1837,6 +1844,7 @@ impl Loader {
             // (the made files no mod that is on uses now, oldest first, while there are too many)
             if let (Some(rom), Some(m)) = (rom, merged) {
                 content::merge::sweep(rom, &self.cfg.cache_dir, &m.used, content::merge::FILES_MAX);
+                self.sweep_content();
             }
             // (the scan published the tab before the layers existed: the archive sentences are in this snapshot.
             // A rebuild while the game runs takes in the archives it serves, and the tab is published later, with the

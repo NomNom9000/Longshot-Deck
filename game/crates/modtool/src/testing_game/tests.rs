@@ -1988,7 +1988,7 @@ fn the_particle_limit_is_both_its_patches_or_neither() {
     await game.frames(1);
     assert.equal(game.content.error, null);
     const made = Object.keys(game.content.outputs).filter((k) => k.startsWith("patches/"));
-    assert.equal(made.length, 1023, "the module's own alone");
+    assert.equal(made.length, 4095, "the module's own alone");
     const raised = made.filter((k) => game.content.outputs[k].ops[0].path === "MaxEmitterSet");
     assert.deepEqual(raised, [], "the slots are not raised alone");
   } };"#,
@@ -2001,12 +2001,12 @@ fn the_particle_limit_is_both_its_patches_or_neither() {
     s.write(
         "src/content.js",
         r#"import { particleLimit, patch } from "longshot/content";
-for (let k = 0; k < 1023; k++) {
+for (let k = 0; k < 4095; k++) {
   patch({ target: "gsys/Test.bgyml", ops: [{ op: "set", path: `K${k}`, value: 1 }] });
 }
 let why = "";
 try { particleLimit(1024); } catch (e) { why = `${e.name}: ${e.message}`; }
-if (!why.startsWith("ArgumentError") || !why.includes("at most 1024")) throw new Error(why || "taken");"#,
+if (!why.startsWith("ArgumentError") || !why.includes("at most 4096")) throw new Error(why || "taken");"#,
     );
     let t = run_dir(&s, None);
     let t = status_of(&t, "both or neither");

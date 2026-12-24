@@ -20,10 +20,13 @@
 //!   (`read.placementsSync`, `rowSync`, `mapParamSync`, `mapPagesSync`: the ordered view of the game with the changes
 //!   of the mods above it, `super::view`) keeps what it read in its plan, each file with the hash of its inputs: the plan is taken only
 //!   while each hashes the same, so a mod above that changed a file it read runs it again.
-//! - `<key>/`: the outputs, by the plan, the game files they name and the mod's files they copy (size, last write):
-//!   a start with the same ones writes nothing. [`Loader::publish_layers`] serves them as the mod's own files: its
+//! - `<key>/`: the outputs, by the plan, the game files they name and the mod's files they copy (each one's `Stamp`):
+//!   a start with the same ones writes only its stamp (`used`). [`Loader::publish_layers`] serves them as the mod's own files: its
 //!   `romfs/` as its romfs folder, its `patches/` as its patches, its `packs/<name>.txt` as new packs
 //!   (`content::merge`).
+//! - `locks/<the key's last three digits>`: empty files, never removed. A run holds its folders' locks, shared with the
+//!   other runs, from before it looks at their plans until it ends; a sweep removes a folder only with its lock held alone,
+//!   and never one a run was refused the lock of (`<key>/unlocked`).
 //!
 //! A mod whose tree adds nodes has the game's tree schema made first (`modcache/ainb-schema.txt`,
 //! [`content::merge::ainb_schema`]), once a run: its new packs' trees are checked by it.
@@ -32,19 +35,21 @@
 //!
 //! With no mod that has a content module, nothing here runs (and `game_init` makes no services for it).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 pub(super) use content::fnv::{SEED, mix, mix_str};
-use content::merge::Rom;
-use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, OutputFile};
+use content::merge::{Rom, put};
+use content::plan::{Content, Game, GameFiles, GameModel, GameSchedule, Output, OutputFile};
 
 use super::view::StageView;
 use super::{Loader, RowKind, log, warn};
 use crate::bindings::Permission;
 use crate::call::ModId;
-use crate::disk::EntryKind;
+use crate::disk::{EntryKind, FileLock, Locking};
 use crate::manifest::ModManifest;
 use crate::perms::Grants;
 use crate::script::{ContentModule, ContentRunner};
@@ -54,6 +59,60 @@ use crate::services::mods_host::fit;
 
 /// The stage's folder in `modcache/`.
 pub const CONTENT_DIR: &str = "content";
+/// The files made by recipes, each once, in the stage's folder: an output of the same recipe is this file under its name.
+const MADE_DIR: &str = "made";
+/// The made files a stage's outputs use, one a line, beside their `plan.json`.
+const MADE_FILE: &str = "made.txt";
+/// Outputs of earlier versions, or of mods that are off, that are kept: the newest.
+const KEPT: usize = 4;
+/// Images made at once, at most.
+const WORKERS: usize = 8;
+/// Bytes of finished images that wait to be written past which a worker starts no other image, unless the next to be
+/// written is its own. Each worker may finish the one it is at, so at most this and an image a worker wait (a 4096 x
+/// 4096 one is about 22 MiB made in BC7, 85 MiB in RGBA8: under 1 GiB when every image is of the largest kind).
+const HELD_MAX: usize = 256 << 20;
+/// How deep a folder of the stage's outputs is removed (an alias may go 24 folders below its `romfs`).
+const TREE_DEPTH: usize = 40;
+/// A file in a stage's folder that is written at every start that serves it, and at every sweep while it is served: its
+/// time says the folder was in use then.
+const USED_FILE: &str = "used";
+/// A file in a stage's folder that a run served with no lock to hold (its disk refused one): nothing says when that run
+/// ends, so no sweep removes the folder. Its own file, as another run that has the lock writes [`USED_FILE`] again.
+const UNLOCKED_FILE: &str = "unlocked";
+/// How long ago (100 ns ticks: two days) a folder was made or served, at most, for the sweep to leave it.
+const RECENT: u64 = 2 * 24 * 3600 * 10_000_000;
+/// The locks of the stage's folders, in the stage's folder: outside them, so a folder is removed with its lock held.
+const LOCKS_DIR: &str = "locks";
+/// How long a start waits, at most, for a sweep of another run's to remove a folder before it takes it.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The lock of a stage's folder: a file for the last three digits of its key, so there are never more than 4,096 of them
+/// and none is removed (one removed while another run opens it would be two locks). Two folders of the same digits share
+/// one: while a run uses the first, no sweep removes the second.
+pub(super) fn lock_path(dir: &Path) -> PathBuf {
+    let key = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    let digits = key.get(key.len().saturating_sub(3)..).unwrap_or_default();
+    dir.with_file_name(LOCKS_DIR).join(digits)
+}
+
+/// A folder's lock shared with the other runs that use it, waited for while a sweep holds it. `None` on a disk with no
+/// locks (the folder is marked [`UNLOCKED_FILE`] then). `Err`: a sweep held it the whole time, so the folder may be half
+/// removed.
+fn share_lock(disk: &dyn crate::disk::Disk, lock: &Path) -> Result<Option<FileLock>, String> {
+    let from = std::time::Instant::now();
+    loop {
+        match disk.file_lock(lock, false) {
+            Locking::Held(l) => return Ok(Some(l)),
+            Locking::Unavailable => return Ok(None),
+            Locking::Busy if from.elapsed() < LOCK_WAIT => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Locking::Busy => return Err(format!("another run of the game holds {}", lock.display())),
+        }
+    }
+}
+/// Why an output is not made when its file could not be written: its folder is not whole then.
+const NOT_WRITTEN: &str = "it cannot be written";
+/// How often the making says how far it is, in ns.
+const SAY_NS: i64 = 5_000_000_000;
 /// What to say of a stage's outputs at each start, one line each, beside their `plan.json` (none: no file).
 const NOTES_FILE: &str = "notes.txt";
 /// Script files a plan's key reads, at most.
@@ -252,6 +311,9 @@ fn recipe_file(from: &str) -> &str {
     if let Some(f) = from.strip_prefix("zs:") {
         return f;
     }
+    if let Some(f) = from.strip_prefix("game:") {
+        return f;
+    }
     for r in ["bntx:", "bwav:"] {
         if let Some(rest) = from.strip_prefix(r) {
             return rest.split_once(':').map_or("", |(_, f)| f);
@@ -263,6 +325,304 @@ fn recipe_file(from: &str) -> &str {
 /// The `from` of an alias's output: the game's RomFS path after it, read from the player's own game.
 const GAME_COPY: &str = "game:";
 
+/// The last writes that say nothing of a file: before 1981, in 100 ns ticks (none known, and the 1980-01-01 a package's
+/// entries all have, which some programs that unpack one give its files).
+const UNTIMED: u64 = 347_155_200 * 10_000_000;
+
+/// What tells a mod's file from the same one changed: its size and last write, and its bytes' hash where the last write
+/// says nothing ([`UNTIMED`]).
+#[derive(PartialEq, Eq)]
+struct Stamp {
+    size: u64,
+    at: u64,
+    bytes: Option<u64>,
+}
+
+impl Stamp {
+    /// The stamp of `file` in the mod's folder `root`, `None` when it is not there.
+    fn of(disk: &dyn crate::disk::Disk, root: &Path, file: &str) -> Option<Stamp> {
+        let (size, at) = disk.meta(&root.join(file))?;
+        let bytes = (at < UNTIMED).then(|| disk.read_inside(root, file, ASSET_MAX).map_or(0, |d| mix(SEED, &d)));
+        Some(Stamp { size, at, bytes })
+    }
+
+    /// `key` with it.
+    fn mix(&self, key: u64) -> u64 {
+        let key = mix(mix(key, &self.size.to_le_bytes()), &self.at.to_le_bytes());
+        self.bytes.map_or(key, |h| mix(key, &h.to_le_bytes()))
+    }
+}
+
+/// What a file made by a recipe is known by: its recipe, what it is made as (its name goes into it), and the file it is made
+/// of, by its [`Stamp`] in `stamps`, the outputs' key's own (a game file by its bytes' hash, `games`, which the outputs' key took as it read them); a
+/// sound by the game's stream it replaces too, whose channels and loop it takes. Asked before any of them is read.
+/// `None` for a file of the mod's as it is, which needs no making, and for one that is not there.
+fn made_key(
+    rom: &dyn Rom,
+    games: &BTreeMap<String, u64>,
+    stamps: &BTreeMap<&str, Option<Stamp>>,
+    root: &Path,
+    rel: &str,
+    from: &str,
+) -> Option<String> {
+    let of = recipe_file(from);
+    if of == from {
+        return None;
+    }
+    let key = mix(mix_str(SEED, "longshot content made"), &content::plan::VERSION.to_le_bytes());
+    let mut key = mix_str(mix_str(mix_str(key, rel), from), &root.to_string_lossy());
+    // (a game file by its bytes, as the stage's key has it: a game update that changes it, at any size, makes it again)
+    if let Some(file) = from.strip_prefix(GAME_COPY) {
+        return Some(format!("{:016x}", mix(key, &games.get(file)?.to_le_bytes())));
+    }
+    if from.starts_with("bwav:") {
+        key = mix(key, &mix(SEED, &rom.game(game_stream(rel))?).to_le_bytes());
+    }
+    Some(format!("{:016x}", stamps.get(of)?.as_ref()?.mix(key)))
+}
+
+/// The game's stream a sound's output replaces, by the output's path.
+fn game_stream(rel: &str) -> &str {
+    rel.strip_prefix("romfs/").unwrap_or(rel)
+}
+
+/// A folder and all in it removed, no link followed: `true` when it is gone.
+fn remove_tree(disk: &dyn crate::disk::Disk, dir: &Path, depth: usize) -> bool {
+    if depth > TREE_DEPTH {
+        return false;
+    }
+    for e in disk.list(dir).unwrap_or_default() {
+        let Some(name) = e.name else { return false };
+        let path = dir.join(name);
+        let gone = match e.kind {
+            EntryKind::Dir => remove_tree(disk, &path, depth + 1),
+            EntryKind::File => disk.remove_file(&path),
+            EntryKind::Other => false,
+        };
+        if !gone {
+            return false;
+        }
+    }
+    disk.remove_dir(dir)
+}
+
+/// Whether a folder's last use (its time, 100 ns ticks since 1970; 0 when not known) is within [`RECENT`] of `now`.
+pub(super) fn recently(stamp: u64, now: u64) -> bool {
+    stamp != 0 && now.saturating_sub(stamp) < RECENT
+}
+
+/// Now, in 100 ns ticks since 1970 (what [`crate::disk::Disk::meta`] gives for a file's last write).
+fn now_ticks() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_nanos() / 100).unwrap_or(u64::MAX))
+}
+
+/// One image of the outputs to make: the output's number, its path, its recipe's colour format, and the mod's file.
+struct Job<'a> {
+    n: usize,
+    rel: &'a str,
+    bc7: bool,
+    srgb: bool,
+    file: &'a str,
+}
+
+/// The images of these outputs that are not made yet: each a recipe for a BNTX whose made file (`keys`, an output's at its
+/// place) is not there.
+fn image_jobs<'a>(
+    disk: &dyn crate::disk::Disk,
+    outputs: &'a [content::plan::Output],
+    keys: &[Option<String>],
+    made_dir: &Path,
+) -> Vec<Job<'a>> {
+    use content::assets::recipe::Recipe;
+    let mut jobs = Vec::new();
+    for (n, (o, key)) in outputs.iter().zip(keys).enumerate() {
+        let OutputFile::Copy { from } = &o.file else { continue };
+        let Some(Recipe::Bntx { bc7, srgb, file }) = Recipe::parse(from) else { continue };
+        let made = key.as_ref().map(|k| made_dir.join(k));
+        if out_ok(&o.path) && made.is_none_or(|m| disk.kind(&m) != Some(EntryKind::File)) {
+            jobs.push(Job { n, rel: &o.path, bc7, srgb, file });
+        }
+    }
+    jobs
+}
+
+/// What the workers share with the one that writes the outputs.
+#[derive(Default)]
+struct PoolState {
+    /// The images made, by their outputs' numbers, not written yet.
+    done: BTreeMap<usize, Result<Vec<u8>, String>>,
+    /// Bytes of the images in `done`.
+    held: usize,
+    /// The number of the output whose image is written next: its worker never waits for room.
+    needed: usize,
+    /// The writing is over: the workers stop.
+    stop: bool,
+}
+
+/// The images of a stage's outputs made on worker threads while the main one writes the outputs in their order: a model's
+/// textures are most of a mod's first preparation, and each is its own. The finished ones waiting to be written are
+/// bounded by [`HELD_MAX`].
+struct Pool<'a> {
+    disk: &'a dyn crate::disk::Disk,
+    root: &'a Path,
+    jobs: Vec<Job<'a>>,
+    next: AtomicUsize,
+    live: AtomicUsize,
+    state: Mutex<PoolState>,
+    room: Condvar,
+}
+
+impl<'a> Pool<'a> {
+    fn new(disk: &'a dyn crate::disk::Disk, root: &'a Path, jobs: Vec<Job<'a>>) -> Self {
+        let needed = jobs.first().map_or(usize::MAX, |j| j.n);
+        Pool {
+            disk,
+            root,
+            jobs,
+            next: AtomicUsize::new(0),
+            live: AtomicUsize::new(0),
+            state: Mutex::new(PoolState { needed, ..PoolState::default() }),
+            room: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PoolState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// One worker thread's start (a thread that cannot start leaves its work to the others, and in the end to the one
+    /// that writes). It is counted until it ends ([`Live`]): with none left, the writer makes what is left itself.
+    fn start<'scope>(&'scope self, s: &'scope std::thread::Scope<'scope, '_>) {
+        self.live.fetch_add(1, Ordering::SeqCst);
+        let spawned = std::thread::Builder::new().name("lsmod-prepare".into()).spawn_scoped(s, move || {
+            let _live = Live(self);
+            self.work();
+        });
+        if spawned.is_err() {
+            self.live.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+
+    /// Images made, one after another, until there are none left or the writing is over.
+    fn work(&self) {
+        while self.work_one(true) {}
+    }
+
+    /// The next image made: `false` when there is none left or the writing is over. A worker (`wait`) waits for room
+    /// while the images held are over [`HELD_MAX`] and its own is not the next written; the one that writes, making
+    /// them when no worker could start, never does (it is the one that would make the room).
+    fn work_one(&self, wait: bool) -> bool {
+        use content::assets::recipe::make_bntx;
+        let Some(job) = self.jobs.get(self.next.fetch_add(1, Ordering::SeqCst)) else { return false };
+        {
+            let mut st = self.lock();
+            while wait && !st.stop && st.held >= HELD_MAX && job.n > st.needed {
+                st = self.room.wait(st).unwrap_or_else(PoisonError::into_inner);
+            }
+            if st.stop {
+                return false;
+            }
+        }
+        {
+            let make = || {
+                let image = self.disk.read_inside(self.root, job.file, ASSET_MAX);
+                let image = image.map_err(|e| format!("{} cannot be read: {e}", job.file))?;
+                make_bntx(job.rel, job.bc7, job.srgb, job.file, &image).map_err(|e| e.to_string())
+            };
+            // (a panic is this image's error, in a build that unwinds: the tests, modtool. The game's aborts)
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
+                .unwrap_or_else(|_| Err(format!("{}: making it panicked", job.file)));
+            let mut st = self.lock();
+            st.held += made.as_ref().map_or(0, Vec::len);
+            st.done.insert(job.n, made);
+            self.room.notify_all();
+        }
+        true
+    }
+
+    /// The image of output `n`, waited for (`None`: it has none to make); `say` is called about once a second while it
+    /// is waited for.
+    fn take(&self, n: usize, say: &mut dyn FnMut()) -> Option<Result<Vec<u8>, String>> {
+        let at = self.jobs.binary_search_by_key(&n, |j| j.n).ok()?;
+        let after = self.jobs.get(at + 1).map_or(usize::MAX, |j| j.n);
+        let mut st = self.lock();
+        loop {
+            if let Some(made) = st.done.remove(&n) {
+                st.held -= made.as_ref().map_or(0, Vec::len);
+                st.needed = after;
+                self.room.notify_all();
+                return Some(made);
+            }
+            st.needed = n;
+            self.room.notify_all();
+            if self.live.load(Ordering::SeqCst) == 0 {
+                // (no worker could start, or none is left: the images are made here, one at a time up to this one,
+                // never waiting for room; one no worker left made is an error, not a wait with nobody to end it)
+                drop(st);
+                if !self.work_one(false) {
+                    st = self.lock();
+                    if let Some(made) = st.done.remove(&n) {
+                        st.held -= made.as_ref().map_or(0, Vec::len);
+                        st.needed = after;
+                        return Some(made);
+                    }
+                    return Some(Err("its image was not made: the threads that make them stopped".to_owned()));
+                }
+                st = self.lock();
+                continue;
+            }
+            st =
+                self.room.wait_timeout(st, std::time::Duration::from_secs(1)).unwrap_or_else(PoisonError::into_inner).0;
+            drop(st);
+            say();
+            st = self.lock();
+        }
+    }
+
+    /// The writing is over: workers that wait stop.
+    fn stop(&self) {
+        self.lock().stop = true;
+        self.room.notify_all();
+    }
+}
+
+/// A worker counted in [`Pool::live`] while it runs: dropped as it ends, by a panic too (a build that unwinds: the
+/// tests, modtool), so the writer waiting for an image never waits on a worker that is gone.
+struct Live<'p, 'a>(&'p Pool<'a>);
+
+impl Drop for Live<'_, '_> {
+    fn drop(&mut self) {
+        self.0.live.fetch_sub(1, Ordering::SeqCst);
+        let _st = self.0.lock();
+        self.0.room.notify_all();
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+
+    /// A worker whose image panics gives that image an error and goes on to the next: the writer waits for neither, and
+    /// the worker is counted no longer once it ends.
+    #[test]
+    fn an_image_that_panics_is_an_error_and_its_worker_goes_on() {
+        let disk = crate::disk::FaultDisk { read_panics: true, ..Default::default() };
+        let job = |n| Job { n, rel: "romfs/Tex/A.bntx.zs", bc7: false, srgb: true, file: "a.png" };
+        let pool = Pool::new(&disk, Path::new("/m"), vec![job(0), job(3)]);
+        std::thread::scope(|s| {
+            pool.start(s);
+            let made = [0, 3].map(|n| pool.take(n, &mut || {}));
+            pool.stop();
+            for m in made {
+                assert_eq!(m, Some(Err("a.png: making it panicked".to_owned())));
+            }
+        });
+        assert_eq!(pool.live.load(Ordering::SeqCst), 0);
+    }
+}
+
 /// The first line of a kept plan: the Longshot and the game build that made it. (The schema's hash is for a developer's
 /// builds: the version's fingerprint leaves `game/` out.) A Longshot from before the stamps reads no JSON in it, and
 /// runs the module.
@@ -271,9 +631,17 @@ fn plan_stamp() -> String {
     format!("{:016x}\n", mix_str(h, crate::bindings::SCHEMA_SHA256))
 }
 
-/// A path the outputs name, kept inside the stage's folder.
+/// The folders the outputs are in, by their paths in the stage's folder, with those above them (`""`: the stage's own).
+fn folders_of(outputs: &[Output]) -> BTreeSet<&Path> {
+    outputs.iter().filter(|o| out_ok(&o.path)).flat_map(|o| Path::new(&o.path).ancestors().skip(1)).collect()
+}
+
+/// A path the outputs name, kept inside the stage's folder: none of its names is a link's while it is made
+/// ([`content::plan::LINK_TMP`], which an alias is refused for as it is declared).
 fn out_ok(rel: &str) -> bool {
-    !rel.is_empty() && !rel.contains(['\\', ':']) && rel.split('/').all(|p| !p.is_empty() && p != "." && p != "..")
+    !rel.is_empty()
+        && !rel.contains(['\\', ':'])
+        && rel.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && !content::plan::link_tmp(p))
 }
 
 impl Loader {
@@ -567,7 +935,7 @@ impl Loader {
                     content::plan::READS
                 ));
             } else if !(self.cfg.disk.make_dirs(&base.join("plans"))
-                && self.cfg.disk.write_atomic(&plan_path, (stamp + &c.plan()).as_bytes()))
+                && put(rom.as_ref(), &plan_path, (stamp + &c.plan()).as_bytes(), false))
             {
                 warn(&format!(
                     "mods: {id}: content: its plan cannot be kept ({}): its module runs again at the next start",
@@ -612,7 +980,7 @@ impl Loader {
     /// A stage's outputs made in `modcache/content/<key>/` (found made before, or written now, `plan.json` last): the
     /// folder, and how many files were written now (`None`: made before). `None` when they cannot be made.
     fn stage_outputs(
-        &self,
+        &mut self,
         id: &ModId,
         root: &Path,
         c: &Content,
@@ -648,8 +1016,13 @@ impl Loader {
                 return None;
             }
         };
-        // (the key: the plan's outputs, the mod's files they copy by size and last write)
+        // (the key: the plan's outputs, the mod's files they copy by their stamps)
         let mut key = mix(mix_str(SEED, "longshot content outputs"), &content::plan::VERSION.to_le_bytes());
+        // (each alias's game file read once, here: the made files' keys take its hash)
+        let mut games: BTreeMap<String, u64> = BTreeMap::new();
+        // (each file of the mod's looked at once: the made files' keys take the same stamps, so what a folder and a made
+        // file say they are made of is one thing, and it is looked at again when they are made)
+        let mut stamps: BTreeMap<&str, Option<Stamp>> = BTreeMap::new();
         for o in &outputs {
             key = mix_str(key, &o.path);
             match &o.file {
@@ -660,14 +1033,24 @@ impl Loader {
                         // (an alias's game file by its bytes: a game update that changes it makes the copy again, and
                         // a file the game lacks, or cannot be read, is not one that is empty)
                         key = match rom.game(game) {
-                            Some(d) => mix(mix_str(key, "game file"), &d),
+                            Some(d) => {
+                                let h = mix(SEED, &d);
+                                games.insert(game.to_owned(), h);
+                                mix(mix_str(key, "game file"), &h.to_le_bytes())
+                            }
                             None if rom.game_size(game).is_some() => mix_str(key, "game file unreadable"),
                             None => mix_str(key, "no game file"),
                         };
                         continue;
                     }
-                    let (size, at) = disk.meta(&root.join(recipe_file(from))).unwrap_or((0, 0));
-                    key = mix(mix(key, &size.to_le_bytes()), &at.to_le_bytes());
+                    // (a sound takes the channels and loop of the game's stream it replaces: a game update looks at it
+                    // again, the made file's key by the stream's own bytes)
+                    if from.starts_with("bwav:") {
+                        key = mix_str(key, &rom.game_build());
+                    }
+                    let file = recipe_file(from);
+                    let stamp = stamps.entry(file).or_insert_with(|| Stamp::of(disk, root, file));
+                    key = stamp.as_ref().map_or_else(|| mix_str(key, "no file"), |s| s.mix(key));
                 }
             }
         }
@@ -676,6 +1059,32 @@ impl Loader {
         // has another key: `content::plan::VERSION` is in it, so no plan.json is found with notes never made)
         let notes_path = dir.join(NOTES_FILE);
         let say = |line: &str| warn(&format!("mods: {id}: content: {line}"));
+        // (its lock shared before its plan is looked at, and held until the game ends: a run sweeping beside this one
+        //  removes it before, and it is made anew here, or not at all: [`Loader::sweep_content`])
+        let lock = lock_path(&dir);
+        if let std::collections::btree_map::Entry::Vacant(free) = self.content_locks.entry(lock) {
+            match share_lock(disk, free.key()) {
+                Ok(Some(l)) => {
+                    free.insert(l);
+                }
+                // (a later sweep may get the lock this start was refused: the mark keeps the folder from it)
+                Ok(None) => {
+                    if !(disk.make_dirs(&dir) && disk.write_atomic(&dir.join(UNLOCKED_FILE), b"")) {
+                        warn(&format!(
+                            "mods: {id}: {} can be neither locked nor marked: another run of the game may remove it two \
+                             days from now",
+                            dir.display()
+                        ));
+                    }
+                }
+                Err(why) => {
+                    warn(&format!("mods: {id}: its content cannot be made: {why}"));
+                    return None;
+                }
+            }
+        }
+        // (stamped in use as it is chosen, made before or not: it is used lately for the sweeps after this run)
+        let _ = disk.make_dirs(&dir) && disk.write_atomic(&dir.join(USED_FILE), b"");
         if disk.kind(&dir.join("plan.json")) == Some(EntryKind::File) {
             let notes = disk.read(&notes_path, PLAN_MAX).unwrap_or_default();
             String::from_utf8_lossy(&notes).lines().for_each(say);
@@ -687,43 +1096,249 @@ impl Loader {
             warn(&format!("mods: {id}: content: {} cannot be written", notes_path.display()));
         }
         let mut written = 0;
-        // (an alias, a mesh or a skin's image not made: its folder is left without its plan, made again at the next
-        // start, as a full disk or a locked file may have stopped it; the plan's key is the files' size and last write,
-        // which a file unlocked does not change)
+        // (a file not written, or an alias, a mesh or a skin's image not made: its folder is left without its plan, made
+        // again at the next start, as a full disk or a locked file may have stopped it; the folder's key is the files'
+        // size and last write, which a file unlocked does not change)
         let mut again = false;
-        for o in &outputs {
-            if !out_ok(&o.path) {
-                continue;
-            }
-            if again && o.path == "plan.json" {
-                warn(&format!(
-                    "mods: {id}: content: an alias, a mesh or a skin's image was not made: its outputs are made again \
-                     at the next start"
+        let made_dir = self.cfg.cache_dir.join(CONTENT_DIR).join(MADE_DIR);
+        let mut used: Vec<&str> = Vec::new();
+        // (a file of the mod's is still the one the keys name: not saved since)
+        let stands = |file: &str| stamps.get(file).is_none_or(|was| Stamp::of(disk, root, file) == *was);
+        let keys: Vec<Option<String>> = outputs
+            .iter()
+            .map(|o| match &o.file {
+                OutputFile::Copy { from } => made_key(rom, &games, &stamps, root, &o.path, from),
+                OutputFile::Bytes(_) => None,
+            })
+            .collect();
+        // (named before the first is linked: a run that sweeps beside this one keeps the made files a folder names)
+        let named = |mut names: Vec<&str>| {
+            names.sort_unstable();
+            names.dedup();
+            let _ = disk.make_dirs(&dir) && disk.write_atomic(&dir.join(MADE_FILE), names.join("\n").as_bytes());
+        };
+        let any = keys.iter().any(Option::is_some);
+        if any {
+            named(keys.iter().flatten().map(String::as_str).collect());
+        }
+        let jobs = image_jobs(disk, &outputs, &keys, &made_dir);
+        let pool = Pool::new(disk, root, jobs);
+        let started = host_sys::time::now_ns();
+        let mut said = started;
+        let mut say = |n: usize| {
+            let now = host_sys::time::now_ns();
+            if now - said > SAY_NS {
+                said = now;
+                log(&format!(
+                    "mods: {id}: content: preparing, {n} of {} files ({} s); kept for the next start",
+                    outputs.len(),
+                    (now - started) / 1_000_000_000
                 ));
-                continue;
             }
-            let path = dir.join(&o.path);
-            let made = match &o.file {
-                OutputFile::Bytes(b) => path.parent().is_some_and(|p| disk.make_dirs(p)) && disk.write_atomic(&path, b),
-                OutputFile::Copy { from } => match self.make_copy(root, &o.path, from, &path, rom, decoder) {
-                    Ok(()) => true,
-                    Err(why) => {
-                        // (the rest is still made: a missing model leaves the actor with its own)
-                        warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
-                        again |= from.starts_with(GAME_COPY)
-                            || o.path.starts_with("meshes/")
-                            || o.path.starts_with("skins/");
+        };
+        let cores = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        let finished = std::thread::scope(|scope| {
+            for _ in 0..cores.min(WORKERS).min(pool.jobs.len()) {
+                pool.start(scope);
+            }
+            let r = (|| {
+                for (n, o) in outputs.iter().enumerate() {
+                    say(n);
+                    // (its image, made on a worker: waited for, the progress said meanwhile)
+                    let image = pool.take(n, &mut || say(n));
+                    if !out_ok(&o.path) {
                         continue;
                     }
-                },
-            };
-            if !made {
-                warn(&format!("mods: {id}: its content cannot be made: {} cannot be written", path.display()));
-                return None;
-            }
-            written += 1;
+                    // (a folder made in part of another file than its key names is never taken as made)
+                    if o.path == "plan.json"
+                        && let Some(file) = stamps.keys().find(|f| !stands(f))
+                    {
+                        warn(&format!(
+                            "mods: {id}: content: {file} was changed while its outputs were made: they are made again at \
+                             the next start"
+                        ));
+                        // (nor by the plan of a run that made it beside this one, before the file was saved)
+                        disk.remove_file(&dir.join("plan.json"));
+                        disk.sync_dir(&dir);
+                        continue;
+                    }
+                    if again && o.path == "plan.json" {
+                        warn(&format!(
+                            "mods: {id}: content: a file was not written, or an alias, a mesh or a skin's image not \
+                             made: its outputs are made again at the next start"
+                        ));
+                        continue;
+                    }
+                    // (every name the plan speaks for on the disk before the plan: a power cut must not leave it alone)
+                    if o.path == "plan.json" {
+                        for folder in folders_of(&outputs) {
+                            disk.sync_dir(&dir.join(folder));
+                        }
+                    }
+                    let path = dir.join(&o.path);
+                    // (a file of a recipe, made before: the same file under this name)
+                    let key = keys.get(n).and_then(Option::as_ref);
+                    let made_file = key.map(|k| made_dir.join(k));
+                    if let (Some(k), Some(file)) = (key, &made_file)
+                        && disk.kind(file) == Some(EntryKind::File)
+                        && path.parent().is_some_and(|p| disk.make_dirs(p))
+                        && disk.link(file, &path)
+                    {
+                        used.push(k);
+                        written += 1;
+                        continue;
+                    }
+                    let made = match &o.file {
+                        OutputFile::Bytes(b) => {
+                            path.parent().is_some_and(|p| disk.make_dirs(p)) && put(rom, &path, b, false)
+                        }
+                        OutputFile::Copy { from } => match match image {
+                            Some(image) => image.and_then(|b| {
+                                let dirs = path.parent().is_some_and(|p| disk.make_dirs(p));
+                                if dirs && put(rom, &path, &b, true) { Ok(()) } else { Err(NOT_WRITTEN.into()) }
+                            }),
+                            None => self.make_copy(root, &o.path, from, &path, rom, decoder),
+                        } {
+                            Ok(()) => {
+                                // (kept under its recipe for the next version, where the disk can, and unless the
+                                // file it was made of was saved since)
+                                if let (Some(k), Some(file)) = (key, &made_file)
+                                    && stands(recipe_file(from))
+                                    && disk.make_dirs(&made_dir)
+                                    && disk.link(&path, file)
+                                {
+                                    used.push(k);
+                                }
+                                true
+                            }
+                            Err(why) => {
+                                // (the rest is still made: a missing model leaves the actor with its own)
+                                warn(&format!("mods: {id}: content: {} is not made: {why}", o.path));
+                                again |= why == NOT_WRITTEN
+                                    || from.starts_with(GAME_COPY)
+                                    || o.path.starts_with("meshes/")
+                                    || o.path.starts_with("skins/");
+                                continue;
+                            }
+                        },
+                    };
+                    if !made {
+                        warn(&format!("mods: {id}: its content cannot be made: {} cannot be written", path.display()));
+                        return None;
+                    }
+                    written += 1;
+                }
+                Some(())
+            })();
+            pool.stop();
+            r
+        });
+        finished?;
+        if any {
+            named(used);
         }
         Some((dir, Some(written)))
+    }
+
+    /// The outputs of earlier versions, and of mods that are off, but for the newest few: their folders removed, and the made
+    /// files nothing that is left uses. A folder served since the game started is never removed: this start's, and an
+    /// earlier one a rebuild while the game runs moved off (the game may still read its files). The cache is shared by every
+    /// run of the game on the PC (another profile, another version of a mod): a folder goes only with its lock held alone
+    /// ([`lock_path`]), so never one another run has chosen, however long ago (on a disk with no locks, none goes; nor
+    /// one a run was refused the lock of, [`UNLOCKED_FILE`]). Nor
+    /// does one made or served in the last two days: each run stamps the folders it serves ([`USED_FILE`]). How many
+    /// folders went.
+    pub(super) fn sweep_content(&mut self) -> usize {
+        self.content_served.extend(self.rows.iter().filter_map(|r| r.content_out.clone()));
+        let disk = self.cfg.disk.as_ref();
+        // (what this run serves is stamped as in use now, for the runs that sweep beside it)
+        for dir in &self.content_served {
+            if disk.kind(dir) == Some(EntryKind::Dir) {
+                let _ = disk.write_atomic(&dir.join(USED_FILE), b"");
+            }
+        }
+        let now = now_ticks();
+        let stamp = |p: &Path| {
+            [USED_FILE, "plan.json"].iter().filter_map(|f| disk.meta(&p.join(f))).map(|(_, at)| at).max().unwrap_or(0)
+        };
+        let base = self.cfg.cache_dir.join(CONTENT_DIR);
+        let is_key = |n: &str| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit());
+        let used: BTreeSet<&Path> = self.content_served.iter().map(PathBuf::as_path).collect();
+        let mut old: Vec<(u64, PathBuf)> = disk
+            .list(&base)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| e.kind == EntryKind::Dir)
+            .filter_map(|e| e.name.filter(|n| is_key(n)).map(|n| base.join(n)))
+            .filter(|p| !used.contains(p.as_path()))
+            .map(|p| (stamp(&p), p))
+            .collect();
+        if old.len() <= KEPT {
+            return 0;
+        }
+        old.sort();
+        let gone = old.len() - KEPT;
+        let mut removed = 0;
+        // (one in the making: stamped, its plan not written yet, by a run beside this one; its time not known, or
+        //  lately, it is that run's still)
+        let making = |p: &Path, at: u64| {
+            disk.kind(&p.join("plan.json")).is_none()
+                && disk.kind(&p.join(USED_FILE)) == Some(EntryKind::File)
+                && (at == 0 || recently(at, now))
+        };
+        // (its plan first, and nothing else when that cannot go: a folder with a plan is taken as made whole, so one
+        //  whose removal stopped part way must have none)
+        let unlocked = |p: &Path| disk.kind(&p.join(UNLOCKED_FILE)).is_some();
+        let remove = |p: &Path| {
+            let plan = p.join("plan.json");
+            let no_plan = || {
+                let gone = disk.kind(&plan).is_none() || disk.remove_file(&plan);
+                // (on the disk before the rest goes: a power cut must not bring the plan back over a part of its files)
+                if gone {
+                    disk.sync_dir(p);
+                }
+                gone
+            };
+            // (looked at again once the plan is gone: a run that got no lock may have chosen the folder just before. One
+            //  that chooses it while its files go, in the same moment, is not seen: only a lock could tell)
+            no_plan() && !unlocked(p) && remove_tree(disk, p, 0)
+        };
+        // (one used lately, one in the making, or one that could not be removed whole, stays among those the made files
+        //  are kept for. So does one a run uses now, this one or another: the lock is held alone until the folder is gone,
+        //  and a start that chooses it meanwhile waits. Its stamp is read again under the lock: a run may have chosen it
+        //  since the list was made, and ended)
+        for (_, p) in old.drain(..gone).collect::<Vec<_>>() {
+            let lock = disk.file_lock(&lock_path(&p), true);
+            let at = stamp(&p);
+            let free = matches!(lock, Locking::Held(_)) && !unlocked(&p) && !recently(at, now) && !making(&p, at);
+            if free && remove(&p) {
+                removed += 1;
+            } else {
+                old.push((at, p));
+            }
+        }
+        // (the made files: those a folder that is left names)
+        let left = used.into_iter().map(Path::to_path_buf).chain(old.into_iter().map(|(_, p)| p));
+        let mut named: BTreeSet<String> = BTreeSet::new();
+        for dir in left {
+            let text = disk.read(&dir.join(MADE_FILE), PLAN_MAX).unwrap_or_default();
+            named.extend(String::from_utf8_lossy(&text).lines().map(str::to_owned));
+        }
+        let made = base.join(MADE_DIR);
+        for e in disk.list(&made).unwrap_or_default() {
+            // (and a link's passing name a run that was stopped left: one being made now fails, and its file is made)
+            let gone = |n: &str| n.starts_with(content::plan::LINK_TMP) || (is_key(n) && !named.contains(n));
+            if let Some(n) = e.name.filter(|n| e.kind == EntryKind::File && gone(n)) {
+                disk.remove_file(&made.join(n));
+            }
+        }
+        if removed > 0 {
+            log(&format!(
+                "mods: modcache: {removed} prepared versions of content no mod that is on uses now removed (the newest \
+                 {KEPT} are kept)"
+            ));
+        }
+        removed
     }
 
     /// One copied or made output: one of the player's own game files (`game:<RomFS path>`, an alias), a file of the
@@ -743,7 +1358,7 @@ impl Loader {
         let read =
             |file: &str| disk.read_inside(root, file, ASSET_MAX).map_err(|e| format!("{file} cannot be read: {e}"));
         if !path.parent().is_some_and(|p| disk.make_dirs(p)) {
-            return Err(format!("{} cannot be made", path.display()));
+            return Err(NOT_WRITTEN.into());
         }
         if let Some(game) = from.strip_prefix(GAME_COPY) {
             // (an alias: the player's own game file, decoded and written again as it was, a zstd frame for a .zs)
@@ -751,24 +1366,20 @@ impl Loader {
                 Some(n) => format!("the game's {game} ({n} bytes) cannot be read or decoded"),
                 None => format!("the game has no {game} to serve at {rel}"),
             })?;
-            return if rom.write(path, &data, content::plan::is_zs(game)) {
-                Ok(())
-            } else {
-                Err("it cannot be written".into())
-            };
+            return if put(rom, path, &data, content::plan::is_zs(game)) { Ok(()) } else { Err(NOT_WRITTEN.into()) };
         }
         if let Some(file) = from.strip_prefix("zs:") {
             let data = read(file)?;
-            return if rom.write(path, &data, true) { Ok(()) } else { Err("it cannot be written".into()) };
+            return if put(rom, path, &data, true) { Ok(()) } else { Err(NOT_WRITTEN.into()) };
         }
         match content::assets::recipe::Recipe::parse(from) {
             Some(content::assets::recipe::Recipe::Bntx { bc7, srgb, file }) => {
                 let bntx = content::assets::recipe::make_bntx(rel, bc7, srgb, file, &read(file)?)?;
-                return if rom.write(path, &bntx, true) { Ok(()) } else { Err("it cannot be written".into()) };
+                return if put(rom, path, &bntx, true) { Ok(()) } else { Err(NOT_WRITTEN.into()) };
             }
             Some(content::assets::recipe::Recipe::Bwav { how, file }) => {
                 // (the game's stream it replaces says the channels and whether it loops)
-                let game = rel.strip_prefix("romfs/").unwrap_or(rel);
+                let game = game_stream(rel);
                 let head = rom.game(game).ok_or_else(|| format!("the game has no {game} for {file} to replace"))?;
                 let stream = content::assets::bwav::stream(game, &head)?;
                 let pcm = crate::services::audio_mix::decode_whole(&read(file)?, SOUND_MAX, decoder)
@@ -776,12 +1387,12 @@ impl Loader {
                 let bwav =
                     content::assets::bwav::from_sound(&pcm.samples, usize::from(pcm.channels), pcm.rate, stream, how)
                         .map_err(|e| format!("{file}: {e}"))?;
-                return if rom.write(path, &bwav, false) { Ok(()) } else { Err("it cannot be written".into()) };
+                return if put(rom, path, &bwav, false) { Ok(()) } else { Err(NOT_WRITTEN.into()) };
             }
             _ => {}
         }
         let data = read(from)?;
-        if disk.write_atomic(path, &data) { Ok(()) } else { Err("it cannot be written".into()) }
+        if put(rom, path, &data, false) { Ok(()) } else { Err(NOT_WRITTEN.into()) }
     }
 }
 

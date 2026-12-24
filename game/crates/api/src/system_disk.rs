@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, rel_ok};
+use crate::disk::{Disk, DiskError, EditLock, Entry, EntryKind, Locking, rel_ok};
 
 /// One embedded mod: its folder's name and its files, `(path in the folder, bytes)`.
 pub type Embedded = (&'static str, &'static [(&'static str, &'static [u8])]);
@@ -184,6 +184,10 @@ impl Disk for SystemDisk {
         self.at(from).is_none() && self.at(to).is_none() && self.inner.rename(from, to)
     }
 
+    fn link(&self, from: &Path, to: &Path) -> bool {
+        self.at(from).is_none() && self.at(to).is_none() && self.inner.link(from, to)
+    }
+
     fn remove_file(&self, path: &Path) -> bool {
         self.at(path).is_none() && self.inner.remove_file(path)
     }
@@ -192,12 +196,22 @@ impl Disk for SystemDisk {
         self.at(path).is_none() && self.inner.remove_dir(path)
     }
 
+    fn sync_dir(&self, path: &Path) {
+        if self.at(path).is_none() {
+            self.inner.sync_dir(path);
+        }
+    }
+
     fn make_dirs(&self, path: &Path) -> bool {
         self.at(path).is_none() && self.inner.make_dirs(path)
     }
 
     fn edit_lock(&self, profile: &Path) -> Option<EditLock> {
         self.inner.edit_lock(profile)
+    }
+
+    fn file_lock(&self, path: &Path, alone: bool) -> Locking {
+        self.inner.file_lock(path, alone)
     }
 
     fn writes(&self) -> bool {
