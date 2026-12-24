@@ -352,7 +352,8 @@ declare module "longshot/testing" {
     readonly placements?: readonly { readonly op: "add" | "set"; readonly hash: string; readonly rail?: string;
       readonly link?: string; readonly value: {
       readonly Gyaml: string; readonly SRTHash: number; readonly Translate: readonly number[]; readonly Rotate?: readonly number[];
-      readonly Scale?: readonly number[]; readonly Dynamic?: { readonly [key: string]: Value } } }[];
+      readonly Scale?: readonly number[]; readonly ExtraCreateRadius?: number; readonly Dynamic?: { readonly [key: string]: Value };
+      readonly Bakeable?: true } }[];
     /** A map's new rails (content.path): each the game's Guide rail through the path's points, a point's handles
      *  (Control0, Control1) left out at a corner and its lengths at an open path's ends. */
     readonly rails?: readonly { readonly op: "add"; readonly hash: string; readonly value: {

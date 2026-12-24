@@ -964,6 +964,10 @@ impl Content {
                     b.s(", \"Dynamic\": ");
                     b.s(e.raw(p));
                 }
+                // (the map's baked light is looked up only for a placement that says so, as the game's `Land_` pieces do)
+                if e.json.get("bakeable").and_then(Json::as_bool) == Some(true) {
+                    b.s(", \"Bakeable\": true");
+                }
                 b.s("}}");
             }
             b.s("\n]}\n");
@@ -2421,6 +2425,7 @@ mod tests {
         let text = String::from_utf8(b.clone()).unwrap();
         assert!(text.contains(&format!("\"hash\": \"{id}\"")), "the child's file's hash is the declaration's: {text}");
         assert!(text.contains("\"Translate\": [1, 2, 3]"), "{text}");
+        assert!(!text.contains("Bakeable"), "{text}");
         assert_eq!(out.last().unwrap().path, "plan.json");
     }
 
@@ -2516,6 +2521,34 @@ mod tests {
         for label in ["_Caption", "_GetCaption", "_GetMessage"] {
             let set = format!("\"label\": \"{name}{label}\", \"text\": \"You got a gem!\"");
             assert!(text.contains(&set), "{name}{label}: {text}");
+        }
+    }
+
+    #[test]
+    fn a_bakeable_placement_says_so_in_its_patch() {
+        let mut c = Content::new("a/b", "");
+        let def = br#"{"id": "Wall", "map": "M", "actor": "Land_Wall", "position": [0, 0, 0], "bakeable": true}"#;
+        c.declare("place", def).unwrap();
+        let out = c.outputs(&Game::default()).unwrap();
+        let place = out.iter().find(|o| o.path == "patches/place-0.json").unwrap();
+        let OutputFile::Bytes(b) = &place.file else { panic!("a file") };
+        let text = String::from_utf8(b.clone()).unwrap();
+        assert!(text.contains(", \"Bakeable\": true}"), "{text}");
+    }
+
+    /// `bakeable: false` and no `bakeable` leave the key out of the patch, as the game's own placements have it.
+    #[test]
+    fn a_placement_that_is_not_bakeable_leaves_the_key_out() {
+        for def in [
+            &br#"{"id": "Wall", "map": "M", "actor": "Land_Wall", "position": [0, 0, 0], "bakeable": false}"#[..],
+            &br#"{"id": "Wall", "map": "M", "actor": "Land_Wall", "position": [0, 0, 0]}"#[..],
+        ] {
+            let mut c = Content::new("a/b", "");
+            c.declare("place", def).unwrap();
+            let out = c.outputs(&Game::default()).unwrap();
+            let place = out.iter().find(|o| o.path == "patches/place-0.json").unwrap();
+            let OutputFile::Bytes(b) = &place.file else { panic!("a file") };
+            assert!(!String::from_utf8_lossy(b).contains("Bakeable"));
         }
     }
 

@@ -220,6 +220,11 @@ export type ContentPlace = {
   readonly age?: "child" | "adult" | "both";
   /** The map's file of dynamic placements (when left out) or of static ones. */
   readonly layer?: "dynamic" | "static";
+  /** The map's baked light (its `Bake/Scene` light maps, which name placements by their id) is looked up for it, as
+   *  for the game's own scenery: for a map whose bake the mod makes itself. Each age's map has its own id for a
+   *  placement (`place` returns the child's): to bake both, place each age on its own. Require
+   *  content.place.bakeable in the manifest: a Longshot without it refuses the field. */
+  readonly bakeable?: boolean;
   /** How much farther from the player than others of its actor it is made, in the map's units (0 to 2000). */
   readonly createRange?: number;
 };
@@ -666,6 +671,7 @@ returns = { type = "string", doc = "The prop's game name, an actor's (`Obj_M1a2b
 
 [[function]]
 name = "place"
+features = ["content.place.bakeable"]
 since = "0.1"
 permission = "content.add"
 contexts = ["content"]
@@ -673,7 +679,7 @@ doc = """An actor placed in a map: the game's own or the mod's, at a position, w
 parameters, under a placement id made of the mod's id. A check (`items.checked`) of it names that id."""
 params = [
   { name = "def", type = "value", doc = """The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, \
-layer?, createRange? }` (docs/modding/content.md#placements)""" },
+layer?, createRange?, bakeable? }` (docs/modding/content.md#placements)""" },
 ]
 ts = "place(def: ContentPlace): string"
 returns = { type = "string", doc = "The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages)." }

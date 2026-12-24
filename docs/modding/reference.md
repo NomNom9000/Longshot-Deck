@@ -4543,7 +4543,7 @@ An actor placed in a map: the game's own or the mod's, at a position, with a rot
 | Context | `content` |
 | Since | 0.1 |
 | Feature | `content.place` |
-| `def` | [`value`](#values): The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, layer?, createRange? }` (docs/modding/content.md#placements) |
+| `def` | [`value`](#values): The placement: `{ id, map, actor, position, rotation?, scale?, params?, age?, layer?, createRange?, bakeable? }` (docs/modding/content.md#placements) |
 | Returns | `string`: The placement id, `0x` and 16 hex digits (the child's, when it is placed for both ages). |
 | Throws | `ArgumentError`, `ContextError`, `PermissionError`, `NotAvailableError` |
 
@@ -11016,6 +11016,7 @@ A field's feature is the path of the function returning its record (or a list of
 | `content.path` | function |
 | `content.patrol` | function |
 | `content.place` | function |
+| `content.place.bakeable` | option |
 | `content.prop` | function |
 | `content.read` | namespace |
 | `content.read.actorName` | function |

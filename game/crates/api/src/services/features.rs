@@ -828,6 +828,14 @@ mod tests {
     }
 
     #[test]
+    fn a_placements_bakeable_is_a_feature_a_mod_can_ask_for() {
+        // (a build without it refuses the field, and with it the mod's whole content)
+        let name = "content.place.bakeable";
+        assert!(present(false, Drawn::default()).iter().any(|n| n == name), "missing {name}");
+        assert!(is_stage_declaration(name));
+    }
+
+    #[test]
     fn a_changed_actors_sounds_are_a_feature_a_mod_can_ask_for() {
         // (a mod falls back to its SLink's UserName in a build without it)
         let name = "content.changeActor.sounds";

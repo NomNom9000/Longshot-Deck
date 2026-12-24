@@ -394,6 +394,11 @@ Built from reading the game's files; the feature tests are its only runs in the 
   short sounds (steps, rolls, swings) played from its archive.
 - An item of a mod in a pause menu slot shows its icon.
 - A placement of a mod's appears in its map, and a changed placement takes its change.
+- A placement with `bakeable` is lit by a mod-made bake entry of its id. **Seen in a run** (Windows, 2026-12-23, child
+  Kokiri Forest): of four pillars with an entry each, two in the Static file and two in the Dynamic one, those with the
+  flag showed their light map and those without it did not, and with the flags swapped so did the light; a fifth, with
+  the flag and no entry, stayed dark. The light maps took the place of the textures the map's `Bake/Scene` file already
+  names (each of the game's `Bake/Scene` files names one set of textures); ones added to its list were not loaded.
 - New texts show, with the named control tags (`color`, `icon`, `page`) drawn as the game draws its own.
 - A replaced music stream plays, and loops where it is set to.
 - A saved flag is kept through a save and a load, an older save loads with it unset, and a save made with it loads

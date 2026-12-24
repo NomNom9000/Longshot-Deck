@@ -627,7 +627,27 @@ An actor placed in one of the game's maps (`Banc/<map>/<map>_<Child|Adult>_<Dyna
 contents), and `createRange` makes it that much farther from the player than the game would
 ([how far away](#how-far-away)). Its id is made of your mod's id, the map's file and your id, so it is the same every session; `items.checked`
 names it as `<map>/<its id without 0x>` when the game saves it as a check. **New maps** are not possible: a map is terrain,
-baked collision and lighting nobody can make yet.
+baked collision and lighting, which Longshot has no tool to make.
+
+**`bakeable: true`** has the map's baked light looked up for the placement, as for the game's own scenery (`Land_`
+pieces): their light maps are kept by placement id in the map's `Bake/Scene` files. It is for a mod that ships a map's bake
+itself: its own `romfs/Bake` and `romfs/Tex`, with light for its placements' ids. Neither the game nor Longshot makes a
+bake: its author makes it outside the game, with a tool of their own. Without one a `Land_` piece is drawn with no baked
+light, near black indoors. Each of the game's `Bake/Scene` files names one set of textures, and in our run ones added to
+its list were not loaded: on a map of the game's, put your light maps in the textures the file already names. It works in
+both layers (`"dynamic"` and `"static"`), and light under the id of a placement without the flag is not used.
+
+The bake needs the ids first: run the mod once and log what each `place()` returns. An id stays the same as long as the
+mod's id, the placement's `id`, its map, its age and its layer do.
+
+A placement for both ages (the default) is two placements, one in each age's map file, and each has **its own placement
+id** (made of the map's file): `place()` returns the child's. A bake entry is keyed by one of them, so a mod that bakes
+for both ages declares two placements, `age: "child"` and `age: "adult"`, each with an `id` of its own, and gives each
+the id its own `place()` returns. (One declared for `"both"` can be baked for both too, but `place()` gives you only the
+child's id; the adult's is in `content.read.placements` of the adult's map.)
+
+If you set `bakeable`, add `"content.place.bakeable"` to `requires` in your mod manifest: a Longshot without it refuses
+the field, and none of your mod's content would be added.
 
 ## Changing the game's placements
 

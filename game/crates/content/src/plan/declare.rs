@@ -968,7 +968,7 @@ pub(super) fn place_file(map: &str, adult: bool, layer: Option<&str>) -> String 
 
 fn place_ok(c: &Content, d: &Json) -> R<String> {
     const KNOWN: &[&str] =
-        &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "createRange"];
+        &["id", "map", "actor", "position", "rotation", "scale", "params", "age", "layer", "createRange", "bakeable"];
     only(d, KNOWN, "a placement")?;
     let Some(map) = str_field(d, "map").filter(|m| game_name_ok(m)) else {
         bail!("a placement's \"map\" is a map's name (SomeField)");
@@ -1007,6 +1007,9 @@ fn place_ok(c: &Content, d: &Json) -> R<String> {
     };
     if d.get("createRange").is_some_and(|n| !n.as_f64().is_some_and(|n| (0.0..=RANGE_MAX).contains(&n))) {
         bail!("a placement's \"createRange\" is how much farther away it is made, 0 to {RANGE_MAX}");
+    }
+    if d.get("bakeable").is_some_and(|b| b.as_bool().is_none()) {
+        bail!("a placement's \"bakeable\" is true (the map's baked light has it, by its placement id) or false");
     }
     let file = place_file(map, age == Some("adult"), layer);
     Ok(format!("0x{:016x}", place_hash(&c.mod_id, &file, str_field(d, "id").unwrap_or_default())))
@@ -2140,6 +2143,17 @@ mod tests {
         let own = format!("Obj_{}_X", c.word());
         let def = format!(r#"{{"id": "P", "map": "Field", "actor": "{own}", "position": [0, 0, 0]}}"#);
         assert!(c.declare("place", def.as_bytes()).is_ok(), "its own word");
+    }
+
+    #[test]
+    fn a_placements_bakeable_is_true_or_false() {
+        let mut c = Content::new("a/b", "");
+        let e = c
+            .declare("place", br#"{"id": "Q", "map": "M", "actor": "Obj_A", "position": [0, 0, 0], "bakeable": 1}"#)
+            .unwrap_err();
+        assert!(e.to_string().contains("\"bakeable\" is true"), "{e}");
+        let ok = br#"{"id": "Q", "map": "M", "actor": "Obj_A", "position": [0, 0, 0], "bakeable": false}"#;
+        assert!(c.declare("place", ok).is_ok());
     }
 
     #[test]
