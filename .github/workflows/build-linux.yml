@@ -1,0 +1,98 @@
+name: Build Linux
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-linux-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-linux:
+    name: Release builder and Linux renderer
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    env:
+      CARGO_INCREMENTAL: "0"
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Install Linux build packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential g++ clang lld llvm libclang-rt-18-dev \
+            spirv-tools ccache libdav1d-dev libvulkan-dev cmake ninja-build \
+            pkg-config zip git ca-certificates curl xz-utils zstd unzip \
+            file make procps jq openssl
+
+      - name: Set up mise
+        uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+
+      - name: Verify pinned toolchain
+        run: |
+          mise --version
+          rustc --version
+          cargo --version
+          clang++ --version
+
+      - name: Build generated shaders
+        run: |
+          scripts/ci_shaders.sh
+
+      - name: Build debug and release longshot-builder
+        run: |
+          cargo build --locked -p longshot-builder
+          cargo build --locked --release -p longshot-builder
+          target/release/longshot-builder check target/release/longshot-builder --target linux
+
+      - name: Install Linux renderer tools
+        run: |
+          target/debug/longshot-builder dev tools install "$PWD" \
+            --system linux-x64 \
+            --cache "$RUNNER_TEMP/tools-cache" \
+            --only llvm sysroot headers
+
+      - name: Build Linux renderer
+        run: |
+          target/debug/longshot-builder dev compile \
+            --only renderer \
+            --work "$RUNNER_TEMP/vk-work" \
+            --root "$PWD" \
+            --store "$RUNNER_TEMP/vk-store" \
+            --jobs "$(nproc)"
+
+      - name: Stage Linux artifacts
+        run: |
+          mkdir -p longshot-linux-artifacts
+          cp target/release/longshot-builder longshot-linux-artifacts/longshot-builder
+          renderer="$(find "$RUNNER_TEMP/vk-work" -type f -name longshot_vk.so -print -quit)"
+          test -n "$renderer"
+          cp "$renderer" longshot-linux-artifacts/longshot_vk.so
+          chmod +x longshot-linux-artifacts/longshot-builder
+          sha256sum longshot-linux-artifacts/longshot-builder \
+            longshot-linux-artifacts/longshot_vk.so
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: longshot-linux-${{ github.sha }}
+          path: longshot-linux-artifacts
+          if-no-files-found: error
+          retention-days: 14

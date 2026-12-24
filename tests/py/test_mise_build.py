@@ -58,6 +58,12 @@ class MiseBuildTest(unittest.TestCase):
         with (ROOT / "mise.toml").open("rb") as f:
             config = tomllib.load(f)
         self.assertEqual(config["tools"]["pypi:pre-commit"], "4.0.1")
+        uv = tuple(map(int, config["tools"]["uv"].split(".")))
+        self.assertGreaterEqual(uv, (0, 12, 10))
+        lock = (ROOT / "mise.lock").read_text(encoding="utf-8")
+        self.assertIn("[[tools.uv]]", lock)
+        for platform in ("linux-arm64", "linux-x64", "macos-arm64", "windows-x64"):
+            self.assertIn("[tools.uv.\"platforms.%s\"]" % platform, lock)
         self.assertNotIn("aqua:pre-commit/pre-commit", config["tools"])
         self.assertNotIn("aqua:pre-commit/pre-commit", (ROOT / "mise.lock").read_text(encoding="utf-8"))
 
