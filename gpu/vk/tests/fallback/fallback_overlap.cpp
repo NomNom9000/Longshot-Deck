@@ -5,10 +5,10 @@
 #include "std_all.h"
 #include "source_text.h"
 
-TEST_CASE("Steam Deck compute fallback batches 16 draws") {
+TEST_CASE("the compute fallback batches 8 draws, on Steam Deck too") {
     const std::string draw = read_repo_file("gpu/vk/vk_draw.cpp");
     CHECK(src_has(draw,
-                  "!dev.mesh_shader && dev.mesh_fallback ? (dev.policy.deck_ultra ? 16 : 8) : 0"));
+                  "!dev.mesh_shader && dev.mesh_fallback ? 8 : 0"));
 }
 
 TEST_CASE("the batches' slices, their room and the draws that take one") {
