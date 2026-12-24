@@ -1180,7 +1180,7 @@ impl Core {
 
     /// The item of List `h` at `p`, a heading too.
     fn list_item_at(&self, h: &Hit, p: [f32; 2]) -> Option<u32> {
-        let y = (p[1] - h.rect[1]) / h.scale + self.scroll_now((h.serial, h.id));
+        let y = (p[1] - h.inside[1]) / h.scale + self.scroll_now((h.serial, h.id));
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         (h.props.item_size > 0.0 && y >= 0.0)
             .then(|| (y / h.props.item_size).floor() as u32)
@@ -1911,8 +1911,8 @@ impl Core {
                 && let Some(si) = r.layout.index.get(id).copied()
                 && let Some(child) = r.layout.nodes.iter().filter(|c| c.parent == si).nth(sel as usize)
             {
-                let me = r.layout.nodes[si].rect;
-                let top = child.rect[1] - me[1];
+                let me = &r.layout.nodes[si];
+                let top = child.rect[1] - me.rect[1] - me.border[2];
                 let to = (off + nav::reveal_delta(top, child.rect[3], off, view[1])).clamp(0.0, most);
                 moves.push((sk, to));
                 self.revealed.insert(sk, sel);
@@ -5458,9 +5458,9 @@ impl Core {
         }
         let h = self.hit(k)?;
         let (view, content) = self.scroll_extent(k)?;
-        let s = self.scale_of(k);
-        let thumb = paint::scrollbar_thumb(h.visible, view[1], content[1], self.scroll_now(k), s)?;
-        Some((thumb, paint::scrollbar_track(h.visible, s)))
+        // (as it is painted: whole, though what is round it cuts it. scroll_at takes only what shows)
+        let thumb = paint::scrollbar_thumb(h.inside, view[1], content[1], self.scroll_now(k), h.scale)?;
+        Some((thumb, paint::scrollbar_track(h.inside, h.scale)))
     }
 
     /// Find a wheel or track target at the pointer. A partially covered pause
@@ -5528,7 +5528,7 @@ impl Core {
     /// The box Scroll or List `k` shows its content in, target px, wherever the Scrolls round it have it: whole, though
     /// they cut what shows of it now.
     fn scroll_box(&self, k: Key) -> Option<[f32; 4]> {
-        self.hit(k).map(|h| if h.scrollers.is_empty() { h.visible } else { h.rect })
+        self.hit(k).map(|h| if h.scrollers.is_empty() { h.visible } else { h.inside })
     }
 
     /// What is `tall` high from `top` on (target px) scrolled into view in each of `scrollers`, innermost
@@ -7087,7 +7087,7 @@ impl Core {
             let mid = (h.rect[1] + h.rect[3]) * 0.5;
             let mut inner = h.scrollers.iter().take_while(|sk| **sk != sc);
             inner.all(|sk| {
-                let r = boxes.iter().find(|x| (x.serial, x.id) == *sk).map(|x| x.rect);
+                let r = boxes.iter().find(|x| (x.serial, x.id) == *sk).map(|x| x.inside);
                 r.is_none_or(|r| mid >= r[1] && mid <= r[3])
             })
         };
@@ -7320,7 +7320,7 @@ impl Core {
                     self.select_list_row(k, n, p.selected_index);
                     self.post_if(k, want::CHANGE, Ev::Change, Payload::Number(f64::from(n)));
                     // (the item reached scrolled into view, whether it is rendered yet or not)
-                    let view = (h.rect[3] - h.rect[1]) / h.scale;
+                    let view = (h.inside[3] - h.inside[1]) / h.scale;
                     #[allow(clippy::cast_precision_loss)]
                     let mut top = n as f32 * p.item_size;
                     let mut high = p.item_size;
@@ -7337,7 +7337,7 @@ impl Core {
                         self.ease_scroll(k, to);
                     }
                     // (and in the Scrolls round the List, which may have some of it out of their view)
-                    self.reveal_in(&h.scrollers, h.rect[1] + (top - to) * h.scale, high * h.scale, 0.0);
+                    self.reveal_in(&h.scrollers, h.inside[1] + (top - to) * h.scale, high * h.scale, 0.0);
                     self.dirty_root_of(k);
                     return true;
                 }

@@ -37,6 +37,8 @@ pub struct Hit {
     pub rect: [f32; 4],
     /// Target pixels per virtual pixel, including this node's and its ancestors' transforms.
     pub scale: f32,
+    /// Its box inside its border, target px: where a Scroll or a List shows its content.
+    pub inside: [f32; 4],
     /// What of it shows (its Scrolls' views): empty when none.
     pub visible: [f32; 4],
     /// Its props.
@@ -71,9 +73,9 @@ impl Hit {
     /// This one, a slot filler's, as its slot shows it: cut to the slot's `view`, in `scrollers`.
     #[must_use]
     pub fn placed(&self, view: [f32; 4], scrollers: Scrollers) -> Self {
-        let Self { serial, id, kind, rect, scale, visible, ref props, scrollers: _, span, rtl, thumb } = *self;
+        let Self { serial, id, kind, rect, scale, inside, visible, ref props, scrollers: _, span, rtl, thumb } = *self;
         let (visible, props) = (crate::draw::intersect(visible, view), Arc::clone(props));
-        Self { serial, id, kind, rect, scale, visible, props, scrollers, span, rtl, thumb }
+        Self { serial, id, kind, rect, scale, inside, visible, props, scrollers, span, rtl, thumb }
     }
 
     /// Use the painted boundaries for both hover and clicks.
@@ -147,7 +149,8 @@ pub struct Painted {
     pub ranges: Vec<(u32, u32, u32)>,
     /// Each node with `onLayout`: its id and size, virtual px.
     pub sizes: Vec<(u32, [f32; 2])>,
-    /// Each Scroll's and List's view and content heights, virtual px (to hold its offset to its ends).
+    /// Each Scroll's and List's view (its box inside its border) and content sizes, virtual px (to hold its offset to
+    /// its ends).
     pub extents: Vec<(u32, [f32; 2], [f32; 2])>,
     /// Each Slot: its id, its box and what of it shows (pixels), and the Scrolls it is in.
     pub slots: Vec<SlotPlace>,
@@ -495,6 +498,7 @@ impl P<'_, '_> {
             kind: Kind::Choice,
             rect: hit,
             scale: s,
+            inside: hit,
             visible: hit,
             props: Arc::clone(props),
             scrollers: Arc::default(),
@@ -705,6 +709,7 @@ impl P<'_, '_> {
         self.out.list.transform_since_in(marks, &t, clip);
         for h in self.out.hits.iter_mut().skip(hits) {
             h.rect = t.rect(h.rect);
+            h.inside = t.rect(h.inside);
             h.scale *= t.scale;
             if let Some([left, right]) = h.span {
                 let moved = t.rect([left, 0.0, right, 0.0]);
@@ -735,7 +740,7 @@ impl P<'_, '_> {
     #[allow(clippy::too_many_lines)]
     fn body(&mut self, i: usize, shift: [f32; 2], alpha: f32, clip: u32, scrollers: &Scrollers, look: Option<Look>) {
         let Some(n) = self.lay.nodes.get(i).cloned() else { return };
-        let Laid { id, kind, rect: v, computed: c, inh, props, border, padding, builtin, hidden, .. } = n;
+        let Laid { id, kind, rect: v, content, computed: c, inh, props, border, padding, builtin, hidden, .. } = n;
         let value = |p: usize, own: [f32; 4]| look.map_or(own, |l| l.0[p]);
         if c.layout.display == taffy::style::Display::None {
             return;
@@ -880,6 +885,7 @@ impl P<'_, '_> {
                 kind,
                 rect: r,
                 scale: s,
+                inside,
                 visible,
                 props: Arc::clone(&props),
                 scrollers: Arc::clone(scrollers),
@@ -1346,16 +1352,10 @@ impl P<'_, '_> {
             if let Some(h) = self.out.hits.iter_mut().rev().find(|h| h.id == id) {
                 h.visible = crate::draw::intersect(h.visible, inside);
             }
-            let content = if kind == Kind::List {
-                #[allow(clippy::cast_precision_loss)]
-                let all = props.count as f32 * props.item_size;
-                [v[2], all]
-            } else {
-                self.lay.nodes.get(i).map_or([v[2], v[3]], |l| l.content)
-            };
-            self.out.extents.push((id, [v[2], v[3]], content));
+            let view = [v[2] - border[0] - border[1], v[3] - border[2] - border[3]].map(|x| x.max(0.0));
+            self.out.extents.push((id, view, content));
             if kind == Kind::List {
-                let (f, l) = list_range(&props, off[1], v[3], 4);
+                let (f, l) = list_range(&props, off[1], view[1], 4);
                 self.out.ranges.push((id, f, l));
             }
         }

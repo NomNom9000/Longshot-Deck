@@ -521,6 +521,260 @@ fn a_list_scrolls_to_the_row_its_mod_moves_selected_to() {
     assert!(off <= 14.0 * 40.0, "and not scrolled past it: {off}");
 }
 
+/// A window with a Scroll or a List (node 2) 100 high in `style`, of `rows` rows 30 high (nodes 10 on, Pressables) and
+/// `props` more, at rest.
+fn bordered(kind: &str, style: &Value, rows: u32, props: &Value) -> Ui {
+    let mut outer = json!({"size": {"width": 200, "height": 100}, "flexShrink": 0, "flexDirection": "column"});
+    outer.as_object_mut().unwrap().extend(style.as_object().unwrap().clone());
+    let mut own = if kind == "List" { json!({"count": rows, "itemSize": 30}) } else { json!({}) };
+    own.as_object_mut().unwrap().extend(props.as_object().unwrap().clone());
+    own["style"] = json!(1);
+    let mut b = vec![
+        json!(["style", 1, outer]),
+        json!(["style", 2, {"size": {"height": 30}, "flexShrink": 0}]),
+        json!(["create", 1, "Window", null]),
+        json!(["create", 2, kind, own]),
+        json!(["insert", 1, 2, 0]),
+    ];
+    for id in 10..10 + rows {
+        b.push(json!(["create", id, if kind == "List" { "Box" } else { "Pressable" }, {"style": 2}]));
+        b.push(json!(["insert", 2, id, 0]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    let mut u = Ui::new();
+    u.commit(Value::Array(b));
+    at_rest(&mut u);
+    u
+}
+
+fn at_rest(u: &mut Ui) {
+    for _ in 0..4 {
+        u.tick(&Input { dt: 1.0, ..Input::default() });
+    }
+}
+
+/// How far row `n`'s top and bottom are inside [`bordered`]'s borders (`top` and `bottom` wide), as scrolled now.
+fn room_round(u: &Ui, n: u32, top: f32, bottom: f32) -> [f32; 2] {
+    let (all, row) = (u.core.layout_of(1, 2).unwrap(), u.core.layout_of(1, 10 + n).unwrap());
+    let at = row[1] - u.core.scroll_of((1, 2)).0;
+    [at - (all[1] + top), all[1] + all[3] - bottom - (at + row[3])]
+}
+
+/// A Scroll and a List with a border scroll until the end of what they hold is at the border's inner edge, and what
+/// fits inside the border does not scroll.
+#[test]
+fn a_bordered_scroll_and_list_scroll_to_their_very_end() {
+    for (border, top, bottom) in [
+        (json!(0), 0.0, 0.0),
+        (json!(1), 1.0, 1.0),
+        (json!(8), 8.0, 8.0),
+        (json!({"top": 6}), 6.0, 0.0),
+        (json!({"bottom": 6}), 0.0, 6.0),
+        (json!({"left": 6, "right": 6}), 0.0, 0.0),
+    ] {
+        for kind in ["Scroll", "List"] {
+            let case = format!("{kind}, {border}");
+            let u = bordered(kind, &json!({"border": border}), 5, &json!({"follow": "end"}));
+            assert_eq!(u.core.scroll_most((1, 2)), 5.0 * 30.0 - (100.0 - top - bottom), "{case}");
+            assert_eq!(room_round(&u, 4, top, bottom)[1], 0.0, "{case}: the last row's foot is at the border");
+            // (three rows take 90: they fit until the border leaves them less)
+            let most = (90.0 - (100.0 - top - bottom)).max(0.0);
+            assert_eq!(
+                bordered(kind, &json!({"border": border}), 3, &json!({})).core.scroll_most((1, 2)),
+                most,
+                "{case}"
+            );
+        }
+        // (its padding scrolls with what it holds: all of it shows past the last row)
+        let style = json!({"border": border, "padding": 12});
+        let u = bordered("Scroll", &style, 5, &json!({"follow": "end"}));
+        assert_eq!(room_round(&u, 4, top, bottom)[1], 12.0, "{border}: the padding under the last row");
+        assert_eq!(bordered("Scroll", &style, 2, &json!({})).core.scroll_most((1, 2)), 0.0, "{border}: two rows fit");
+    }
+}
+
+/// What exactly fits inside a border of a fraction of a pixel does not scroll by what rounding the layout adds, wherever
+/// the box is.
+#[test]
+fn what_fits_inside_a_border_of_a_fraction_does_not_scroll() {
+    for kind in ["Scroll", "List"] {
+        for border in [0.4f32, 0.5, 1.3, 1.5, 2.6] {
+            for over in [0.0f32, 0.2, 0.3, 0.5, 0.7] {
+                let high = 90.0 + 2.0 * border;
+                let style = json!({"border": border, "margin": {"top": over}, "size": {"width": 200, "height": high}});
+                let most = bordered(kind, &style, 3, &json!({})).core.scroll_most((1, 2));
+                assert_eq!(most, 0.0, "{kind}, a border of {border}, {over} down");
+            }
+        }
+    }
+}
+
+/// A List with no height of its own is as tall as its rows and its border: all of each row shows.
+#[test]
+fn a_bordered_list_with_no_height_is_as_tall_as_its_rows_and_its_border() {
+    for sizing in ["borderBox", "contentBox"] {
+        for (count, high) in [(3, 90.0), (100, 480.0)] {
+            let mut u = Ui::new();
+            u.commit(json!([["style", 1, {"border": {"top": 2, "bottom": 5}, "boxSizing": sizing, "flexShrink": 0}],
+                ["create", 1, "Window", null], ["create", 2, "List", {"count": count, "itemSize": 30, "style": 1}],
+                ["insert", 1, 2, 0], ["mount", 1, "window", {"focus": true}]]));
+            u.tick(&Input::default());
+            assert_eq!(u.core.layout_of(1, 2).map(|r| r[3]), Some(high + 7.0), "{sizing}, {count}");
+            #[allow(clippy::cast_precision_loss)]
+            let most = count as f32 * 30.0 - high;
+            assert_eq!(u.core.scroll_most((1, 2)), most, "{sizing}, {count}");
+        }
+    }
+    // (a border in percent is of its parent's width: 10 of 200)
+    for sizing in ["borderBox", "contentBox"] {
+        let mut u = Ui::new();
+        u.commit(json!([["style", 1, {"border": {"top": "5%", "bottom": "5%"}, "boxSizing": sizing, "flexShrink": 0}],
+            ["style", 2, {"size": {"width": 200}, "flexDirection": "column"}], ["create", 1, "Window", null],
+            ["create", 3, "Box", {"style": 2}], ["insert", 1, 3, 0],
+            ["create", 2, "List", {"count": 3, "itemSize": 30, "style": 1}], ["insert", 3, 2, 0],
+            ["mount", 1, "window", {"focus": true}]]));
+        for count in [3, 4] {
+            u.commit(json!([["set", 2, {"count": count}]]));
+            u.tick(&Input::default());
+            #[allow(clippy::cast_precision_loss)]
+            let high = count as f32 * 30.0 + 20.0;
+            assert_eq!(u.core.layout_of(1, 2).map(|r| r[3]), Some(high), "{sizing}, {count} in percent");
+            assert_eq!(u.core.layout_of(1, 3).map(|r| r[3]), Some(high), "{sizing}, {count}: the box round it");
+            assert_eq!(u.core.scroll_most((1, 2)), 0.0, "{sizing}, {count} in percent");
+        }
+    }
+}
+
+/// A List that is another List's row keeps the row's height whatever its border, and scrolls to its own last row.
+#[test]
+fn a_bordered_list_in_a_lists_row_keeps_the_rows_height() {
+    for (border, edges) in [(json!({"top": "5%", "bottom": "5%"}), 20.0), (json!({"top": 10, "bottom": 10}), 20.0)] {
+        let mut u = Ui::new();
+        u.commit(json!([["style", 1, {"border": border}], ["style", 2, {"size": {"width": 200, "height": 160}}],
+            ["create", 1, "Window", null], ["create", 2, "List", {"count": 2, "itemSize": 60, "style": 2}],
+            ["insert", 1, 2, 0], ["create", 3, "List", {"count": 3, "itemSize": 30, "style": 1}], ["insert", 2, 3, 0],
+            ["create", 4, "Box", {}], ["insert", 2, 4, 0], ["mount", 1, "window", {"focus": true}]]));
+        u.tick(&Input::default());
+        let at = |id| u.core.layout_of(1, id).unwrap();
+        assert_eq!(at(3)[3], 60.0, "{border}: as tall as the row");
+        assert_eq!(at(3)[1] + at(3)[3], at(4)[1], "{border}: the next row under it");
+        assert_eq!(u.core.scroll_most((1, 3)), 90.0 - (60.0 - edges), "{border}: to its last row");
+    }
+}
+
+/// A bordered List's scroll bar, partly out of the view of the Scroll round it, is taken where it is painted: a click on
+/// what shows of its thumb is no click on a row.
+#[test]
+fn a_scrollbar_cut_by_the_view_round_it_is_taken_where_it_is_painted() {
+    let mut u = Ui::new();
+    u.commit(json!([
+        ["style", 1, {"size": {"width": 300, "height": 200}, "flexShrink": 0, "flexDirection": "column"}],
+        ["style", 2, {"size": {"width": 200, "height": 100}, "border": 8, "flexShrink": 0}],
+        ["style", 3, {"size": {"height": 400}, "flexShrink": 0}],
+        ["create", 1, "Window", null], ["create", 3, "Scroll", {"style": 1}], ["insert", 1, 3, 0],
+        ["create", 2, "List", {"count": 3, "itemSize": 30, "style": 2, "onChange": true}], ["insert", 3, 2, 0],
+        ["create", 4, "Box", {"style": 3}], ["insert", 3, 4, 0], ["mount", 1, "window", {"focus": true}]
+    ]));
+    let at = |p: [f32; 2]| Input { pointer: p, flags: flag::POINTER_IN, ..Input::default() };
+    u.tick(&at([0.0; 2]));
+    // (the outer view 30 down: the list's box is cut by 30, its thumb, from 16 down in it, by 14)
+    u.core.ease_scroll((1, 3), 30.0);
+    for _ in 0..4 {
+        u.tick(&Input { dt: 1.0, ..at([0.0; 2]) });
+    }
+    u.core.take_events();
+    let h = u.core.hit((1, 2)).unwrap();
+    assert!((h.visible[1] - h.rect[1] - 30.0).abs() < 0.01, "cut by the view round it: {h:?}");
+    let p = [h.rect[2] - 14.0, h.rect[1] + 33.0];
+    u.tick(&Input { pressed: button::LEFT, buttons: button::LEFT, ..at(p) });
+    let e = u.core.take_events();
+    assert!(!e.iter().any(|e| e.kind == Ev::Change), "no row chosen: {e:?}");
+    assert!(matches!(u.core.widgets.drag, Some(Drag::Scroll((1, 2), ..))), "its thumb held");
+}
+
+/// A Scroll's `selected` child, a row a List's `selected` or the D-pad goes to, and a control in a bordered Scroll that
+/// is itself in another Scroll are brought in to the border's inner edge, not under the border.
+#[test]
+fn a_row_brought_into_a_bordered_view_shows_whole() {
+    let style = json!({"border": {"top": 8, "bottom": 10}});
+    let inside = |u: &Ui, n: u32, at: usize, case: &str| {
+        let room = room_round(u, n, 8.0, 10.0);
+        assert!(room[at].abs() < 0.01, "{case}: {room:?} round row {n}");
+    };
+    for kind in ["Scroll", "List"] {
+        let mut u = bordered(kind, &style, 6, &json!({"selected": 0}));
+        // (down to it: its foot at the view's; back up: its top at the view's)
+        for (row, at) in [(4, 1), (1, 0)] {
+            u.commit(json!([["set", 2, {"selected": row}]]));
+            at_rest(&mut u);
+            inside(&u, row, at, kind);
+        }
+    }
+    let mut u = bordered("List", &style, 6, &json!({"onChange": true}));
+    for (key, row, at) in [(navb::DOWN, 5, 1), (navb::UP, 0, 0)] {
+        for _ in 0..6 {
+            u.tick(&Input { nav: key, ..Input::default() });
+        }
+        at_rest(&mut u);
+        inside(&u, row, at, "by the D-pad");
+    }
+}
+
+/// The same for a control in a bordered Scroll in another Scroll: its row shows whole at both ends.
+#[test]
+fn the_focus_in_a_bordered_scroll_in_another_shows_whole() {
+    let mut b = vec![
+        json!(["style", 1, {"size": {"width": 300, "height": 400}, "flexShrink": 0, "flexDirection": "column"}]),
+        json!(["style", 2, {"size": {"width": 200, "height": 100}, "flexShrink": 0, "flexDirection": "column",
+            "border": 40}]),
+        json!(["style", 3, {"size": {"height": 18}, "flexShrink": 0}]),
+        json!(["create", 1, "Window", null]),
+        json!(["create", 3, "Scroll", {"style": 1}]),
+        json!(["insert", 1, 3, 0]),
+        json!(["create", 2, "Scroll", {"style": 2}]),
+        json!(["insert", 3, 2, 0]),
+    ];
+    for id in 10..16 {
+        b.push(json!(["create", id, "Pressable", {"style": 3, "onPress": true}]));
+        b.push(json!(["insert", 2, id, 0]));
+    }
+    b.push(json!(["mount", 1, "window", {"focus": true}]));
+    let mut u = Ui::new();
+    u.commit(Value::Array(b));
+    at_rest(&mut u);
+    for (key, row) in [(navb::DOWN, 15), (navb::UP, 10)] {
+        for _ in 0..6 {
+            u.tick(&Input { nav: key, ..Input::default() });
+            at_rest(&mut u);
+            let h = u.core.hit(u.core.focus.expect("a focus")).expect("on screen");
+            let shown = h.visible[3] - h.visible[1];
+            assert!((shown - 18.0).abs() < 0.01, "{shown} of node {} shows", h.id);
+        }
+        assert_eq!(u.core.focus, Some((1, row)));
+    }
+}
+
+/// The row under the pointer in a List with a border is the one painted there, up to each row's last pixel.
+#[test]
+fn the_row_under_the_pointer_in_a_bordered_list_is_the_one_shown_there() {
+    // (from the box's top: the rows start 8 down)
+    for (y, row) in [(9.0, 0.0), (37.0, 0.0), (39.0, 1.0), (67.0, 1.0), (69.0, 2.0)] {
+        let mut u = bordered("List", &json!({"border": 8}), 6, &json!({"onChange": true}));
+        let r = u.core.hit((1, 2)).unwrap().rect;
+        u.core.take_events();
+        let p = [r[0] + 60.0, r[1] + y];
+        u.tick(&Input {
+            pointer: p,
+            pressed: button::LEFT,
+            buttons: button::LEFT,
+            flags: flag::POINTER_IN,
+            ..Input::default()
+        });
+        let e = u.core.take_events();
+        assert!(e.iter().any(|e| e.kind == Ev::Change && e.payload == Payload::Number(row)), "{y} down: {e:?}");
+    }
+}
+
 #[test]
 fn a_list_that_grows_changes_and_is_emptied_lays_out_again() {
     // (link-hud's rupee log: a row, then a new one before it, then all gone. Its rows are out of flow, which taffy keeps
@@ -8382,10 +8636,9 @@ fn the_pages_keys_show_all_of_a_mods_list_that_the_menus_view_cuts() {
                     assert!((*whole_at.get_or_insert(menu) - menu).abs() < 0.5, "{case}: the menu's page stays");
                 }
                 let to = m.focus().expect("a focus");
-                // (a Scroll with a border ends its scroll by the border short of its content's end)
                 let hidden = m.hidden(to);
                 assert!(
-                    text.is_some() || hidden < if body { 2.5 } else { 0.5 },
+                    text.is_some() || hidden < 0.5,
                     "{case}: {to:?} is on screen but for {hidden}, {was:?} to {now:?}"
                 );
                 was = now;

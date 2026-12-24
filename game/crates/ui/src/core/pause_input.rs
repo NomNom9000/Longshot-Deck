@@ -312,7 +312,7 @@ impl Core {
             return true;
         }
         #[allow(clippy::cast_precision_loss)]
-        let top = h.rect[1] + (row as f32 * h.props.item_size - self.scroll_now(k)) * h.scale;
+        let top = h.inside[1] + (row as f32 * h.props.item_size - self.scroll_now(k)) * h.scale;
         let rect = intersect(h.visible, [h.rect[0], top, h.rect[2], top + h.props.item_size * h.scale]);
         self.scroll_exposed(hits, k, rect)
     }

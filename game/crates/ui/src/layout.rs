@@ -54,7 +54,7 @@ pub struct Laid {
     pub parent: usize,
     /// Its box: x, y, width, height, virtual px from the root's top-left, not scrolled.
     pub rect: [f32; 4],
-    /// Its content's size (a Scroll's, a List's: what scrolls).
+    /// Its content's size (a Scroll's, a List's: what scrolls), at least its box inside its border.
     pub content: [f32; 2],
     /// Its border's widths as laid out: left, right, top, bottom, virtual px.
     pub border: [f32; 4],
@@ -259,6 +259,8 @@ struct Item {
     props: Arc<NodeProps>,
     builtin: bool,
     hidden: bool,
+    /// A List as tall as its rows whose border, in percent, is still to be added to its height.
+    border_to_add: bool,
 }
 
 impl Build<'_, '_, '_, '_> {
@@ -443,9 +445,13 @@ impl Build<'_, '_, '_, '_> {
             }
             Kind::Tabs if self.cx.bar_tabs != Some(id) => s.padding.top = top_plus(&s, TAB_STRIP),
             Kind::List if s.size.height.is_auto() => {
-                #[allow(clippy::cast_precision_loss)]
-                let all = p.count as f32 * p.item_size;
-                s.size.height = Dimension::length(all.min(480.0));
+                // (its border round its rows, not over the last of them; a percentage's px are known once laid out)
+                let border = if s.box_sizing == taffy::style::BoxSizing::BorderBox {
+                    px_of(s.border.top) + px_of(s.border.bottom)
+                } else {
+                    0.0
+                };
+                s.size.height = Dimension::length(rows_high(p) + border);
             }
             _ => {}
         }
@@ -479,6 +485,14 @@ impl Build<'_, '_, '_, '_> {
                 s.size.height = Dimension::length(h);
             }
         }
+        // (an auto-height List's border in percent is known only once laid out: not where its height is given it, as an
+        //  outer List's row or a sized root)
+        let given_height = matches!(placed, Placed::Item(..)) || (parent == usize::MAX && self.cx.root_size.is_some());
+        let border_to_add = n.kind == Kind::List
+            && computed.layout.size.height.is_auto()
+            && !given_height
+            && s.box_sizing == taffy::style::BoxSizing::BorderBox
+            && (in_percent(s.border.top) || in_percent(s.border.bottom));
         // (a Slider's fill part: its value's share of its parent wide)
         if p.part == Some(crate::ops::Part::Fill)
             && let Some((share, _)) = &self.slider
@@ -515,6 +529,7 @@ impl Build<'_, '_, '_, '_> {
             props: Arc::clone(&n.props),
             builtin: self.builtin,
             hidden: placed == Placed::Hidden,
+            border_to_add,
         });
         // (what is not shown costs nothing: no node under it is resolved, shaped or laid out)
         let hidden = placed == Placed::Hidden || computed.layout.display == Display::None;
@@ -593,11 +608,25 @@ pub fn title_bar(p: &NodeProps) -> f32 {
 }
 
 fn top_plus(s: &Style, v: f32) -> LengthPercentage {
-    let top = match s.padding.top.expand() {
+    LengthPercentage::length(px_of(s.padding.top) + v)
+}
+
+/// A List's height inside its border when its style gives none: its rows', 480 at most.
+#[allow(clippy::cast_precision_loss)]
+fn rows_high(p: &NodeProps) -> f32 {
+    (p.count as f32 * p.item_size).min(480.0)
+}
+
+/// A length's virtual px (a percentage's: 0).
+fn px_of(l: LengthPercentage) -> f32 {
+    match l.expand() {
         taffy::style::ExpandedLengthPercentage::Length(px) => px,
         _ => 0.0,
-    };
-    LengthPercentage::length(top + v)
+    }
+}
+
+fn in_percent(l: LengthPercentage) -> bool {
+    matches!(l.expand(), taffy::style::ExpandedLengthPercentage::Percent(_))
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -646,7 +675,7 @@ pub fn layout_root(
         keep
     });
     let texts = &mut *cx.texts;
-    let measure = |input: LayoutInput, _: NodeId, ctx: Option<&mut Measure>, style: &Style| -> LayoutOutput {
+    let mut measure = |input: LayoutInput, _: NodeId, ctx: Option<&mut Measure>, style: &Style| -> LayoutOutput {
         let m = ctx.copied();
         taffy::compute_leaf_layout(
             input,
@@ -672,7 +701,19 @@ pub fn layout_root(
             },
         )
     };
-    if tree.compute_layout_with_measure(top, space, measure).is_err() {
+    if tree.compute_layout_with_measure(top, space, &mut measure).is_err() {
+        return RootLayout::default();
+    }
+    // (a List with no height of its own and a border in percent, of its parent's width: given its border's px too)
+    let mut again = false;
+    for it in order.iter().filter(|it| it.border_to_add) {
+        let Ok(s) = tree.style(it.nid) else { continue };
+        let edges = tree.unrounded_layout(it.nid).border;
+        let mut s = s.clone();
+        s.size.height = Dimension::length(rows_high(&it.props) + edges.top + edges.bottom);
+        again |= tree.set_style(it.nid, s).is_ok();
+    }
+    if again && tree.compute_layout_with_measure(top, space, &mut measure).is_err() {
         return RootLayout::default();
     }
     let mut out = RootLayout { nodes: Vec::with_capacity(order.len()), index: HashMap::new(), size: [0.0; 2] };
@@ -693,14 +734,30 @@ pub fn layout_root(
         } else {
             out.nodes.get(it.parent).map_or((0.0, 0.0), |p| (p.rect[0], p.rect[1]))
         };
-        let overflow = l.scrollable_overflow_rect.rect();
+        // (from inside its border, as taffy measures it: what fits there as laid out does not scroll by the pixel that
+        //  rounding a fraction of one can add)
+        let content = {
+            let u = tree.unrounded_layout(it.nid);
+            let (all, exact) = (l.scrollable_overflow_rect.rect(), u.scrollable_overflow_rect.rect());
+            #[allow(clippy::cast_precision_loss)]
+            let rows = (it.kind == Kind::List).then(|| it.props.count as f32 * it.props.item_size);
+            let least = |all: f32, exact: f32, room: f32, exact_room: f32| {
+                if exact <= exact_room + 0.01 { room } else { all.max(room) }
+            };
+            let across = |l: &taffy::Layout| l.size.width - l.border.left - l.border.right;
+            let down = |l: &taffy::Layout| l.size.height - l.border.top - l.border.bottom;
+            [
+                least(all.right, exact.right, across(&l), across(u)),
+                least(rows.unwrap_or(all.bottom), rows.unwrap_or(exact.bottom), down(&l), down(u)),
+            ]
+        };
         out.index.insert(it.id, out.nodes.len());
         out.nodes.push(Laid {
             id: it.id,
             kind: it.kind,
             parent: it.parent,
             rect: [px + l.location.x, py + l.location.y, l.size.width, l.size.height],
-            content: [overflow.right.max(l.size.width), overflow.bottom.max(l.size.height)],
+            content,
             border: [l.border.left, l.border.right, l.border.top, l.border.bottom],
             padding: [l.padding.left, l.padding.right, l.padding.top, l.padding.bottom],
             computed: it.computed,

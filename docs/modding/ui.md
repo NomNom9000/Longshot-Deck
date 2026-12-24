@@ -653,6 +653,8 @@ Every row is `itemSize` virtual px along the list, so the game knows where each 
 rows show (with some to spare) as the list scrolls, and the `List` renders those alone. Ten thousand rows cost the
 twenty that show, in the mod's script and in the game. Each row is a component of its own (it may use hooks). Up and
 Down walk the list row by row, past its view too, which scrolls the row reached into it.
+With no height in its style, a list is as tall as its rows, 480 virtual px of them at most, with its `border` round
+them.
 
 A click on a row selects it (`onChange`) as its button goes down; let go over the list, it presses the selected row
 (`onPress`), wherever on the list the button went down, its blank below the last row too. Confirm (Enter, A) presses
