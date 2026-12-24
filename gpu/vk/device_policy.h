@@ -118,8 +118,10 @@ constexpr uint64_t kMB = 1ull << 20, kGB = 1ull << 30;
 /// NVIDIA's driver; AMD's Windows driver on Radeon 860M/840M (0x1114) from 0x8001a0 (Adrenalin 26.10.1); Intel's Windows
 /// driver on Meteor Lake and Arrow Lake (0x7Dxx) from 101.9175, Battlemage (0xE2xx) from
 /// 101.9154, Panther Lake (0xB0xx) from 101.9150 and Lunar Lake (0x64xx: 0x6420, 0x64A0, 0x64B0) from 101.8991 (with the loop
-/// Arc 140Vs lost the device, at 499dbfd0 among other programs: Longshot issues 844, 878, 1027 and 1225). Intel's Windows driverVersion is
-/// 101 << 14 | build on every family; Mesa's Intel driver numbers its versions otherwise and is never listed
+/// Arc 140Vs lost the device, at 499dbfd0 among other programs: Longshot issues 844, 878, 1027 and 1225), and the Arc A-series,
+/// Alchemist (0x56xx), from 101.9175 (run on two A770s, 0x56A0, which the loop had lost at 499dbfd0; an A580, an A380 and an A370M
+/// lost the device with the loop too, and the other cards of the family share the architecture: Longshot issue 2479).
+/// Intel's Windows driverVersion is 101 << 14 | build on every family; Mesa's Intel driver numbers its versions otherwise and is never listed
 inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t version, bool windows) {
     if (driver == VK_DRIVER_ID_NVIDIA_PROPRIETARY) return true;
     if (driver == VK_DRIVER_ID_AMD_PROPRIETARY) return windows && device == 0x1114u && version >= 0x8001a0u;
@@ -127,7 +129,8 @@ inline bool native_fadd_listed(VkDriverId driver, uint32_t device, uint32_t vers
     return ((device & 0xFF00u) == 0x7D00u && version >= (101u << 14 | 9175u)) ||
            ((device & 0xFF00u) == 0xE200u && version >= (101u << 14 | 9154u)) ||
            ((device & 0xFF00u) == 0xB000u && version >= (101u << 14 | 9150u)) ||
-           ((device & 0xFF00u) == 0x6400u && version >= (101u << 14 | 8991u));
+           ((device & 0xFF00u) == 0x6400u && version >= (101u << 14 | 8991u)) ||
+           ((device & 0xFF00u) == 0x5600u && version >= (101u << 14 | 9175u));
 }
 
 /// Default depth-bias margin for EQUAL colour passes after a Z-prepass (vk_draw.cpp dynamic_state).
@@ -691,8 +694,8 @@ struct DevicePolicy {
     bool split_ub_flush = true;
     // The GPU's own float add on storage buffers, where the card has it and a run has shown it right
     // (policy_rule::native_fadd_listed, the one list: NVIDIA's driver; AMD's Windows driver on 0x1114 from 0x8001a0;
-    // Intel's Windows driver from 101.9175 on Meteor Lake and Arrow Lake, 101.9154 on Battlemage, 101.9150 on Panther Lake,
-    // and 101.8991 on Lunar Lake);
+    // Intel's Windows driver from 101.9175 on Meteor Lake, Arrow Lake and Alchemist, 101.9154 on Battlemage, 101.9150 on
+    // Panther Lake, and 101.8991 on Lunar Lake);
     // elsewhere the compare-exchange loop.
     // RX_VK_NATIVE_FADD, read at the site. Site (create_device, which asks the list itself), step 5
     bool native_float_add = false;

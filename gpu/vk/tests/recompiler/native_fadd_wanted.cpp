@@ -1,7 +1,8 @@
 // Whether a float add to a storage buffer is the GPU's own OpAtomicFAddEXT (native_fadd_wanted, vk_main.cpp, over
 // device_policy.h's list): unset, NVIDIA's driver, Intel's Windows driver on Meteor Lake and Arrow Lake (0x7Dxx) from
-// 101.9175, Battlemage (0xE2xx) from 101.9154, Panther Lake (0xB0xx, issue 618's milky haze) from 101.9150 and Lunar Lake
-// (0x64xx) from 101.8991, AMD's Windows driver on 0x1114 from 0x8001a0; set, RX_VK_NATIVE_FADD by #2042's rule on any driver.
+// 101.9175, Battlemage (0xE2xx) from 101.9154, Panther Lake (0xB0xx, issue 618's milky haze) from 101.9150, Lunar Lake
+// (0x64xx) from 101.8991 and the Arc A-series (0x56xx, issues 2479 and 4008's device loss) from 101.9175, AMD's Windows
+// driver on 0x1114 from 0x8001a0; set, RX_VK_NATIVE_FADD by #2042's rule on any driver.
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -19,13 +20,18 @@ TEST_CASE("the native float add is wanted on the drivers and GPUs it was run on,
                          WIN = VK_DRIVER_ID_INTEL_PROPRIETARY_WINDOWS, MESA = VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA, NVK = VK_DRIVER_ID_MESA_NVK;
     constexpr uint32_t MEASURED = 101u << 14 | 9175, BMG_MEASURED = 101u << 14 | 9154, PTL = 0xB080, PTL_MEASURED = 101u << 14 | 9150,
                        LNL_MEASURED = 101u << 14 | 8991;
-    constexpr uint32_t MTL = 0x7D55, ARL = 0x7D51, LNL = 0x64A0, IRIS_XE = 0x9A49, ARC_A770 = 0x56A0, BMG = 0xE20B, BMG_B570 = 0xE20C;
+    constexpr uint32_t MTL = 0x7D55, ARL = 0x7D51, LNL = 0x64A0, IRIS_XE = 0x9A49, ARC_A770 = 0x56A0, ARC_A580 = 0x56A2, ARC_A380 = 0x56A5, ARC_A370M = 0x5693,
+                       BMG = 0xE20B, BMG_B570 = 0xE20C;
     struct Case { const char* env; VkDriverId driver; uint32_t device, version; bool want; };
     std::vector<Case> cases = {
         {nullptr, NV, 0x2684, 0, true},
         {nullptr, WIN, MTL, MEASURED, true}, {nullptr, WIN, ARL, MEASURED + 100, true},
         {nullptr, WIN, MTL, 101u << 14 | 9174, false}, {nullptr, WIN, MTL, 101u << 14 | 6000, false},
-        {nullptr, WIN, IRIS_XE, MEASURED, false}, {nullptr, WIN, ARC_A770, MEASURED, false},
+        {nullptr, WIN, IRIS_XE, MEASURED, false},
+        {nullptr, WIN, ARC_A770, MEASURED, true}, {nullptr, WIN, ARC_A770, MEASURED + 86, true},
+        {nullptr, WIN, ARC_A580, MEASURED, true}, {nullptr, WIN, ARC_A380, MEASURED, true}, {nullptr, WIN, ARC_A370M, MEASURED, true},
+        {nullptr, WIN, ARC_A770, MEASURED - 1, false}, {nullptr, MESA, ARC_A770, MEASURED, false},
+        {"0", WIN, ARC_A770, MEASURED, false},
         {nullptr, WIN, BMG, BMG_MEASURED, true}, {nullptr, WIN, BMG_B570, MEASURED, true},
         {nullptr, WIN, BMG, 101u << 14 | 9153, false}, {nullptr, WIN, ARC_A770, BMG_MEASURED, false},
         {nullptr, MESA, BMG, BMG_MEASURED, false}, {"0", WIN, BMG, BMG_MEASURED, false},
