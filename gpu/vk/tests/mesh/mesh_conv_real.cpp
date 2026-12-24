@@ -174,6 +174,10 @@ void stage_barrier(VkCommandBuffer, uint64_t ss, uint64_t sa, uint64_t ds, uint6
     stage_barriers.push_back({ss, sa, ds, da, label ? label : ""});
 }
 void note_pass_start_clean(VkCommandBuffer) {}
+struct FallbackSolo { bool narrow = false; };   // (RX_VK_FALLBACK_SOLO_NARROW: off here)
+FallbackSolo fallback_solo_reset(VkCommandBuffer, const Program&, const DrawArgs&, const FallbackBuffers&, bool) { return {}; }
+void fallback_solo_header(VkCommandBuffer, const FallbackSolo&) {}
+void fallback_solo_end(VkCommandBuffer, const FallbackSolo&) {}
 bool writes_memory(const Program&) { return false; }
 void vkCmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo*) {}
 struct Fill { VkBuffer buffer; uint64_t offset, size; uint32_t data; };
