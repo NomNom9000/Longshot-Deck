@@ -331,23 +331,24 @@ the list were on.
   and new packs, which change archives the sync reads do not read. `Banc/`'s folders and `RSDB/`'s tables are the game's
   and those the layers above add, found by `served::banc_folders` and `served::table_files` over the reader's
   `Served::folder`, as the game's reader finds them over the served layers (a new table a mod adds is read by both). A
-  file is there where the merge serves one: a whole copy, or the game's own file (an asset patch alone makes none, and
-  one that does not apply leaves the game's); a path whose asset patch serves nothing is noted itself, so a repaired
-  patch reads otherwise.
+  file is there where the merge serves one: a whole copy, the game's own file (an asset patch alone makes none, and
+  one that does not apply leaves the game's), or a new file a typed patch makes from another (its `from`), made of that
+  file as the view serves it and listed in its folder (but an event flow, which no sync read reads); a path whose asset
+  patch serves nothing is noted itself, so a repaired patch reads otherwise.
 - **The read set.** Every file the view serves, and the `Banc/` and `RSDB/` listings, is noted with the hash of its
   inputs (`StageView::identity`): the game's build (`Rom::game_build`, the main module's build id: a game update that
   keeps a file's size still reads otherwise), each layer copy's and asset patch's mod, path, size and last write (its
-  bytes when the last write is not known), the game file's size, and each patch of it with its mod, path and text; a
-  folder by the build and its listing (each entry's name and kind). A file looked for and not there (a map's file in each `Banc/` folder until it is found) is
-  noted by its folder's listing, once a folder, so a module reading many maps notes some hundred folders, not each map
+  bytes when the last write is not known), the game file's size, and each patch of it with its mod, path and text (a file
+  made from another: that file's inputs too); a folder by the build and its listing (each entry's name and kind). A file
+  looked for and not there (a map's file in each `Banc/` folder until it is found) is noted by its folder's listing, once a folder, so a module reading many maps notes some hundred folders, not each map
   in each. The plan's key holds the `content.read` grant beside those its declarations need.
   After the module ran, the stage keeps them in its plan (`content::plan::Content::reads`, `"reads": [{ target, view
   }]`, the hash as 16 hex digits; at most `content::plan::READS`, past which no plan is kept). Before a kept plan with
   reads is taken, each is hashed again over the layers above now (`StageView::changed`): one that differs runs the
-  module again, and the log names it. That reads no game file: sizes, listings and the small patch files' texts. The
-  patch folders are read once a staging pass (`view::PassPatches`, the start's stage or hot reload's), each indexed by
-  its patches' targets as it is read (`content::patch::target_of`, the target alone): a module's view reads only the
-  folders new to the pass (the outputs of a module staged in it, then shared with every module below it), and a patch
+  module again, and the log names it. That reads no game file (but those a new file in a noted listing is made from):
+  sizes, listings and the small patch files' texts. The patch folders are read once a staging pass (`view::PassPatches`, the start's stage or hot reload's), each indexed by
+  its patches' targets as it is read (`content::patch::head_of`, the target and `from` alone): a module's view
+  reads only the folders new to the pass (the outputs of a module staged in it, then shared with every module below it), and a patch
   is parsed only when a file it changes is made, once a pass; a kept plan's check parses none.
 - **Hot reload.** `Loader::hot_layers` runs the stage again from the first changed mod down, in the list's order: each
   changed mod's and every content module's below it, so each reads the outputs of those above it as staged anew. A

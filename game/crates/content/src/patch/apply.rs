@@ -122,6 +122,7 @@ pub fn apply(doc: &mut Document, uses: &[PatchUse<'_>]) -> Applied {
             file: p.file.clone(),
             create: p.create,
             replace: p.replace,
+            from: p.from.clone(),
         }));
     }
     out

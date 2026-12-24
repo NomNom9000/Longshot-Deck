@@ -807,6 +807,7 @@ fn apply_one(doc: &mut Document, p: &Patch, op: &PatchOp) -> Result<(), String> 
     // (the patch's fields with this op alone: never a copy of its other ops, which are up to 10k)
     let mut single = Patch {
         target: p.target.clone(),
+        from: None,
         ops: vec![op.clone()],
         kind: p.kind,
         column: p.column.clone(),

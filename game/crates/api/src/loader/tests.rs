@@ -3914,6 +3914,71 @@ fn a_table_a_mod_above_adds_is_read_by_both_readers() {
     assert!(above.read(&job).unwrap().is_some(), "the mod above's new table is read");
 }
 
+/// A file a mod above makes from another (a patch's `from`) is read, found and listed by the view as the merge serves
+/// it, in either order of the mods that patch the two; and what it is made from is in what was read (#4528 review 8819).
+#[test]
+fn a_file_a_mod_above_makes_from_another_is_read_and_listed() {
+    use crate::services::host::{ReadJob, StageReader as _};
+    use crate::services::served::Served as _;
+    const NEW: &str = "RSDB/ActorInfo.Product.990.rstbl.byml.zs";
+    const COPY: &str = "RSDB/New/Copy.rstbl.byml.zs";
+    let new = |target: &str, from: &str, size: i64| {
+        let target = format!("\"target\": \"{target}\", \"from\": \"{from}\"");
+        size_patch("Enemy_Octorok", size).replace(&format!("\"target\": \"{ACTOR_INFO}\""), &target)
+    };
+    for (makes, patches) in [("a", "b"), ("b", "a")] {
+        let disk = Arc::new(MemDisk::new());
+        for m in ["a", "b"] {
+            files_mod(&disk, m);
+        }
+        disk.put(format!("/p/mods/{makes}/patches/new.json"), new(NEW, ACTOR_INFO, 7));
+        disk.put(format!("/p/mods/{makes}/patches/copy.json"), new(COPY, NEW, 8));
+        // (none of its ops applies; one made from itself: neither is a file)
+        disk.put(
+            format!("/p/mods/{makes}/patches/no.json"),
+            new("RSDB/No.byml.zs", ACTOR_INFO, 1).replace("Octorok", "No"),
+        );
+        disk.put(format!("/p/mods/{makes}/patches/loop.json"), new("RSDB/L1.byml.zs", "RSDB/L2.byml.zs", 1));
+        disk.put(format!("/p/mods/{makes}/patches/loop2.json"), new("RSDB/L2.byml.zs", "RSDB/L1.byml.zs", 1));
+        let source = format!("/p/mods/{patches}/patches/source.json");
+        disk.put(&source, size_patch("Item_Boots_Iron", 6));
+        disk.put("/p/profile.json", "{\"mods\":[{\"id\":\"local/a\",\"on\":true},{\"id\":\"local/b\",\"on\":true}]}");
+        let rom = boots_game(&disk);
+        let mut l = Loader::new(config(&disk, &[]));
+        l.scan();
+        let layers = content::layers::Layers::new();
+        l.publish_layers(&layers, Some(&rom), None);
+        let sources = l.layer_sources();
+        let view = || super::view::StageView::new(rom.stage(), Arc::clone(&disk) as Arc<dyn Disk>, &sources);
+        let first = view();
+        for (path, octorok) in [(NEW, 7), (COPY, 8)] {
+            assert!(first.exists(path), "{path} is there");
+            let seen = first.file(path).unwrap_or_else(|| panic!("{path} is read"));
+            assert_eq!(
+                *seen,
+                served(&layers, &disk, path).expect("the merge makes it"),
+                "{path}: as the merge serves it"
+            );
+            assert_eq!((size_in(&seen, "Enemy_Octorok"), size_in(&seen, "Item_Boots_Iron")), (Some(octorok), Some(6)));
+        }
+        let mut added: Vec<(String, bool)> = first.folder("RSDB").unwrap();
+        added.retain(|(n, _)| !rom.game.contains_key(&format!("RSDB/{n}")));
+        added.sort();
+        let mut merged: Vec<_> = layers.dir_extras("RSDB", None).into_iter().map(|e| (e.name, e.is_dir)).collect();
+        merged.sort();
+        assert_eq!(added, [("ActorInfo.Product.990.rstbl.byml.zs".to_owned(), false), ("New".to_owned(), true)]);
+        assert_eq!(added, merged, "the folder's listing agrees with the merge's");
+        assert!(!first.exists("RSDB/No.byml.zs") && !first.exists("RSDB/L1.byml.zs"));
+        // (the newest table is the one read by name)
+        let boots = ReadJob::Row { table: "ActorInfo".to_owned(), key: "Item_Boots_Iron".to_owned() };
+        assert!(first.read(&boots).unwrap().is_some());
+        let reads = first.take_reads();
+        assert_eq!(view().changed(&reads), None);
+        disk.put(&source, size_patch("Item_Boots_Iron", 5));
+        assert!(view().changed(&reads).is_some(), "a patch of what it is made from: read otherwise");
+    }
+}
+
 /// A kept plan is not taken on another game build, though every file it read keeps its size: a game update reads
 /// otherwise with no game file read.
 #[test]

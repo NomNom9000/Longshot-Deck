@@ -190,6 +190,7 @@ mod tests {
     fn patch(file: &str, create: bool, ops: Vec<PatchOp>) -> Patch {
         Patch {
             target: "Mals/USen.Product.1.sarc.zs".to_owned(),
+            from: None,
             ops,
             kind: PatchKind::Texts,
             column: None,

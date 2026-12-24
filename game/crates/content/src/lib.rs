@@ -45,6 +45,8 @@ pub mod byml;
 /// CRC-32 (the `mod-archive` crate's, which its zip reader checks entries with).
 pub use mod_archive::crc;
 pub mod evfl;
+#[cfg(feature = "runtime")]
+pub mod evrows;
 pub mod fnv;
 pub mod ips;
 pub mod json;

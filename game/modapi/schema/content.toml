@@ -455,8 +455,11 @@ export type ContentAlias = {
    *  in `.zs`, no part ending in `.new`, not ending in `.lspatch`; ending in `.zs` when `from` does (and not when it does not). */
   readonly to: string;
 };
-/** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch. */
-export type ContentPatch = { readonly target: string; readonly description?: string } & (
+/** A typed patch: the JSON of a file of a mod's `patches/` folder (docs/modding/files.md), one kind of ops a patch.
+ *  `from`: the file the target is made from, as the mods' patches leave it, when neither the game nor a mod has the
+ *  target (a new file, the game's left as it is): an event flow of the mod's own, made from one of the game's (not with
+ *  `texts`). */
+export type ContentPatch = { readonly target: string; readonly from?: string; readonly description?: string } & (
   | { readonly ops: readonly ContentPatchKeyOp[] }
   | { readonly rows: readonly ContentPatchRowOp[]; readonly column?: string }
   | { readonly placements: readonly ContentPatchPlacementOp[] }
@@ -541,7 +544,10 @@ export type ContentPatchFlowOp =
   /** An action of an actor, its params, then `next` (none: its branch ends there). An actor the flow lacks is added to
    *  it: `create: false` leaves it out while it is not in the scene, where the game would make it. `instance` names one
    *  actor by its own name in the scene (Link's own horse: the actor's name and `_Owned`). For either, require
-   *  `content.patch.flowActor` in the manifest. */
+   *  `content.patch.flowActor` in the manifest. A `GameDataName` param and the `ChoiceExcludeGameData1` to `5` params
+   *  (the flags that hide the next question's answers) name a game flag, or a content flag by its id (`":Said"`). An
+   *  event is named by its name in the flow, an op's `id`, or `"@<entry point>"` (`"@Talk"`: where that entry point
+   *  starts). */
   | { readonly op: "action"; readonly id: string; readonly actor: string; readonly instance?: string;
       readonly create?: boolean; readonly action: string;
       readonly params?: { readonly [name: string]: boolean | number | string }; readonly next?: string }
@@ -550,7 +556,27 @@ export type ContentPatchFlowOp =
   | { readonly op: "branch"; readonly id: string; readonly before: string; readonly flag: string; readonly then: string }
   /** New values for params `event` has (an action's, a switch's query's, a subflow's), each by its name and of the
    *  param's own type; its other params kept. */
-  | { readonly op: "params"; readonly event: string; readonly set: { readonly [name: string]: boolean | number | string } };
+  | { readonly op: "params"; readonly event: string; readonly set: { readonly [name: string]: boolean | number | string } }
+  /** A query's answer choosing the next event: the query of an actor the flow has, its params, and the event each
+   *  answer goes to (`cases`, answer 0 first, 2 to 8): the game's two-way question is a switch on `GameSystemActor`'s
+   *  `EventQueryTalkChoice2` after an `EventTalk` with `ChoiceNumber` 2. `instance` and `create` as an action's. */
+  | { readonly op: "switch"; readonly id: string; readonly actor: string; readonly instance?: string;
+      readonly create?: boolean; readonly query: string;
+      readonly params?: { readonly [name: string]: boolean | number | string }; readonly cases: readonly string[] }
+  /** A call of an entry point (`entry`) of a flow (`flowchart`: its own or another's, `"Dm_SY_GetInEvent"`), then
+   *  `next` (none: its branch ends there). `params` are what the entry point reads, also an actor it binds
+   *  (`{ actor: "Npc_EventStarter" }`). Longshot adds the flows a talk calls to its event row (its `SubFlowList`). */
+  | { readonly op: "subflow"; readonly id: string; readonly flowchart: string; readonly entry: string;
+      readonly params?: { readonly [name: string]: boolean | number | string | { readonly actor: string; readonly sub?: string } };
+      readonly next?: string }
+  /** The entry point `entry` starts at `to` (an event of the flow, or an op's id) from now on: no event is made. */
+  | { readonly op: "entry"; readonly id: string; readonly entry: string; readonly to: string }
+  /** The actor `actor` the flow's events may name (`"ChallengeSystemActor"`), with the `actions` and `queries` (at most
+   *  16 of each) the ops after it call: added to the flow's own actor of that name, else a new actor. No event is made.
+   *  `instance` and `create` as an action's. */
+  | { readonly op: "actor"; readonly id: string; readonly actor: string; readonly instance?: string;
+      readonly create?: boolean; readonly actions?: readonly string[];
+      readonly queries?: readonly string[] };
 """
 
 [[function]]

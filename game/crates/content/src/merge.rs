@@ -526,6 +526,18 @@ struct Read {
     uses_new: bool,
 }
 
+/// The patches of one target, among the patches read ([`Step::groups`]).
+struct Group {
+    /// Its first patch and the one after its last.
+    at: usize,
+    end: usize,
+    /// Applied in the second pass: one of its patches uses a new actor ([`Read::uses_new`]), or it is made from a file
+    /// whose own patches are.
+    late: bool,
+    /// Not made: the files it is made from, one from another, name it again or are too many.
+    no: bool,
+}
+
 /// The step's state while it runs.
 struct Step<'a, 'l, 'b> {
     b: &'b mut Builder<'l>,
@@ -911,12 +923,14 @@ impl Step<'_, '_, '_> {
         self.files_dir.join(format!("{key:016x}.{}", leaf(rel)))
     }
 
-    /// A file of the cache, there already, served at `rel` in the place of what the layers had there.
+    /// A file of the cache, there already, served at `rel` in the place of what the layers had there. One at a path
+    /// neither the game nor a mod has a file at is a new file, which its folder's listing names.
     fn serve_made(&mut self, rel: &str, path: &Path) {
         let k = layers::key(rel);
         self.unpacked.get_mut().retain(|(key, _)| *key != k);
         self.b.path(&k, rel);
         self.b.made(&k, Some(path));
+        self.b.is_new(&k, self.rom.game_size(rel).is_none());
         self.out.served += 1;
         self.out.used.insert(path.to_owned());
     }
@@ -1998,55 +2012,120 @@ impl Step<'_, '_, '_> {
         reads
     }
 
-    /// The typed patches of `reads` applied: each target's together, onto the file the layers serve, or onto the member
-    /// in every pack that carries it. With `using_new`, the targets a patch uses a new actor in ([`Read::uses_new`]);
-    /// without, the others.
-    fn patches(&mut self, reads: &[Read], parts: &Parts, using_new: bool) {
-        let mut groups: Vec<(usize, usize)> = Vec::new();
+    /// The typed patches of `reads` by target, in the order they are applied: a target made from another file (`from`)
+    /// after that file's own patches, whatever the two names' order, in the same pass or a later one, so it is made of
+    /// the file as every mod patched it. Worked out once, before both passes: what the first makes changes nothing here.
+    fn groups(&self, reads: &[Read]) -> Vec<Group> {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut by_target: BTreeMap<String, usize> = BTreeMap::new();
         let mut at = 0;
         while at < reads.len() {
             let key = layers::key(&reads[at].patch.target);
             let end =
                 reads[at..].iter().position(|r| layers::key(&r.patch.target) != key).map_or(reads.len(), |n| at + n);
-            groups.push((at, end));
+            by_target.insert(key, groups.len());
+            groups.push(Group { at, end, late: reads[at..end].iter().any(|r| r.uses_new), no: false });
             at = end;
         }
+        // (a new file: what it is made from, and that file's own patches when it has some)
+        let made_of: Vec<Option<Option<usize>>> = groups
+            .iter()
+            .map(|g| {
+                let from = reads[g.at..g.end].iter().find_map(|r| r.patch.from.as_deref())?;
+                (!self.is_file(&reads[g.at].patch.target)).then(|| by_target.get(&layers::key(from)).copied())
+            })
+            .collect();
+        // (how many patched files it is made from, one from another)
+        let mut depths = vec![0; groups.len()];
+        for g in 0..groups.len() {
+            let (mut up, mut new) = (g, 0);
+            while let Some(source) = made_of[up] {
+                new += 1;
+                if new > crate::patch::FROM_MAX {
+                    groups[g].no = true;
+                    break;
+                }
+                let Some(source) = source else { break };
+                up = source;
+                depths[g] += 1;
+                groups[g].late |= reads[groups[up].at..groups[up].end].iter().any(|r| r.uses_new);
+            }
+        }
+        let mut order: Vec<usize> = (0..groups.len()).collect();
         // (the links patches' sound lists before the sound links: an op applies to the links where the lists hold its
         // half, Step::lists)
-        groups.sort_by_cached_key(|&(at, end)| {
+        order.sort_by_cached_key(|&g| {
+            let Group { at, end, .. } = groups[g];
             let links = reads[at..end].iter().any(|r| r.patch.kind == PatchKind::Links);
-            !(links && !layers::key(&reads[at].patch.target).starts_with("slink2/"))
+            (depths[g], !(links && !layers::key(&reads[at].patch.target).starts_with("slink2/")))
         });
-        for (at, end) in groups {
-            let group: Vec<&Read> = reads[at..end].iter().collect();
-            if group.iter().any(|r| r.uses_new) != using_new {
-                continue;
-            }
+        let mut groups: Vec<Option<Group>> = groups.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|g| groups[g].take()).collect()
+    }
+
+    /// The typed patches of `reads` applied: each target's together, onto the file the layers serve, or onto the member
+    /// in every pack that carries it. With `late`, the targets of the second pass ([`Group::late`]); without, the others.
+    fn patches(&mut self, reads: &[Read], groups: &[Group], parts: &Parts, late: bool) {
+        for g in groups.iter().filter(|g| g.late == late) {
+            let group: Vec<&Read> = reads[g.at..g.end].iter().collect();
             let target = group[0].patch.target.clone();
+            // (a target neither the game nor a mod has, made from the file a patch names: the first of them)
+            let from = group.iter().find_map(|r| r.patch.from.clone());
             if self.is_file(&target) {
-                self.patch_file(&target, &group, parts);
+                self.patch_file(&target, &target, &group, parts);
+            } else if g.no {
+                for r in &group {
+                    self.count(parts.patches[r.file].layer).patch_failed += 1;
+                }
+                self.say(&format!(
+                    "{target} is not made: the files it is made from (\"from\") name each other, or are more than {}",
+                    crate::patch::FROM_MAX
+                ));
+            } else if let Some(from) = from.filter(|f| self.is_file(f)) {
+                self.patch_file(&target, &from, &group, parts);
             } else {
                 self.patch_member(&target, &group, parts);
             }
         }
     }
 
-    fn patch_file(&mut self, target: &str, group: &[&Read], parts: &Parts) {
-        let Some((base, top)) = self.served(target) else {
+    /// The patches of `target` onto the file served at `source` (the target itself, or the file a new target is made
+    /// from), the result served at `target`.
+    fn patch_file(&mut self, target: &str, source: &str, group: &[&Read], parts: &Parts) {
+        let Some((base, top)) = self.served(source) else {
             for r in group {
                 let p = &parts.patches[r.file];
                 self.count(p.layer).patch_failed += 1;
             }
-            let line = format!("{target} cannot be read: its patches are not applied");
+            let line = format!("{source} cannot be read: the patches of {target} are not applied");
             self.say(&line);
             return;
         };
+        // (made from another file: no mod serves the target whole, whatever serves its source)
+        let top = if source == target { top } else { None };
         let kept = self.keep_above(target, group, top, parts, &mut BTreeSet::new());
         if kept.is_empty() {
             return;
         }
-        let Some(made) = self.apply(target, &base, &kept, parts) else { return };
+        let Some(mut made) = self.apply(target, &base, &kept, parts) else { return };
+        // (a flow made from another file is named after its own file: the game finds a flowchart by the name its
+        // event's row gives, `Work/Event/EventFlow/<name>.evfc`)
+        if source != target && crate::evfl::is_flow(&made) {
+            let name = target.rsplit('/').next().unwrap_or(target);
+            let name = name.split('.').next().unwrap_or(name);
+            match crate::evfl::renamed(&made, name) {
+                Some(m) => made = m,
+                None => {
+                    let line = format!("{target}: its flowchart cannot be named {name}: the game may not find it");
+                    self.say(&line);
+                }
+            }
+        }
         let mut key = mix_str(mix(SEED, b"longshot merged file 1"), target);
+        if source != target {
+            // (a flow made from another file is named after its target: "named 1")
+            key = mix_str(mix_str(key, source), "named 1");
+        }
         key = mix(key, &mix(SEED, &base).to_le_bytes());
         for r in &kept {
             key = mix(key, &r.text);
@@ -2061,6 +2140,100 @@ impl Step<'_, '_, '_> {
         key = mix(key, &made);
         if self.serve(target, key, &made) {
             self.record_lists(target, &base, &made, &kept);
+        }
+    }
+
+    /// The events' rows given the flows they can reach now that the mods' flows and rows are served, those they do not
+    /// list ([`crate::evrows`]): without them the event does not start. Nothing is read when no mod serves a flow or a
+    /// row. A call of a flow there is none of is told.
+    fn event_rows(&mut self) {
+        let tables: Vec<(String, String)> = (self.rom.game_list("RSDB").unwrap_or_default().into_iter())
+            .filter_map(|(name, _)| {
+                let version = name.strip_prefix(EVENT_INFO)?;
+                Some((format!("RSDB/{name}"), format!("RSDB/{EVENT_SETTING}{version}")))
+            })
+            .collect();
+        // (each flow's files, by its name in lower case: the game's, and the mods')
+        let served = |e: &layers::Entry| !e.is_dir() && (e.top().is_some() || e.made().is_some());
+        let mut files: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut changed: BTreeSet<String> = BTreeSet::new();
+        for (key, e) in self.b.table().iter().filter(|(_, e)| served(e)) {
+            if let Some(flow) = flow_of(key) {
+                changed.insert(flow.to_owned());
+                files.entry(flow.to_owned()).or_default().insert(key.to_owned(), e.rel().to_owned());
+            }
+        }
+        let is_served = |rel: &str| self.b.find(&layers::key(rel)).is_some_and(served);
+        let tables: Vec<(String, String, bool)> = tables
+            .into_iter()
+            .map(|(info, settings)| {
+                let of_a_mod = is_served(&info) || is_served(&settings);
+                (info, settings, of_a_mod)
+            })
+            .filter(|t| t.2 || !changed.is_empty())
+            .collect();
+        if tables.is_empty() {
+            return;
+        }
+        for (name, is_dir) in self.rom.game_list(FLOWS).unwrap_or_default() {
+            let rel = format!("{FLOWS}/{name}");
+            let key = layers::key(&rel);
+            if let Some(flow) = flow_of(&key).filter(|_| !is_dir) {
+                files.entry(flow.to_owned()).or_default().insert(key.clone(), rel);
+            }
+        }
+        let mut known: BTreeMap<String, Option<Rc<crate::evfl::Calls>>> = BTreeMap::new();
+        let mut told: BTreeSet<(String, String)> = BTreeSet::new();
+        for (info_rel, settings_rel, of_a_mod) in tables {
+            let read = |rel: &str| Document::read(&self.served(rel)?.0).ok();
+            let (Some((base, _)), Some(settings)) = (self.served(&info_rel), read(&settings_rel)) else { continue };
+            let Ok(mut info) = Document::read(&base) else { continue };
+            let game = |rel: &str| Document::read(&self.rom.game(rel)?).ok();
+            let was = of_a_mod.then(|| Some((game(&info_rel)?, game(&settings_rel)?))).flatten();
+            let was = was.as_ref().map(|(info, settings)| crate::evrows::Tables { info, settings });
+            let mut calls = |name: &str| {
+                let key = name.to_ascii_lowercase();
+                if let Some(c) = known.get(&key) {
+                    return c.clone();
+                }
+                // (a flow of several versions: what any of them calls. One with no flowchart calls nothing)
+                let all = files.get(&key).map(|rels| {
+                    let mut all = crate::evfl::Calls::new();
+                    for rel in rels.values() {
+                        let flow = self.served(rel).and_then(|(b, _)| crate::evfl::calls(&b)).unwrap_or_default();
+                        for (entry, calls) in flow {
+                            all.entry(entry).or_default().extend(calls);
+                        }
+                    }
+                    Rc::new(all)
+                });
+                known.insert(key, all.clone());
+                all
+            };
+            let done = crate::evrows::complete(&mut info, &settings, was.as_ref(), &changed, &mut calls);
+            told.extend(done.unknown);
+            if done.added.is_empty() {
+                continue;
+            }
+            let Ok(made) = info.write() else { continue };
+            let key = mix_str(mix(SEED, b"longshot event rows 1"), &info_rel);
+            if !self.serve(&info_rel, mix(key, &made), &made) {
+                continue;
+            }
+            let some = |names: &[String]| {
+                let more = names.len().saturating_sub(ROW_NAMES);
+                let first = names[..names.len() - more].join(", ");
+                if more > 0 { format!("{first} and {more} more") } else { first }
+            };
+            let rows: Vec<String> = done.added.iter().map(|(row, flows)| format!("{row} ({})", some(flows))).collect();
+            self.say(&format!(
+                "the flows their events call added to {} events' SubFlowList: {}",
+                rows.len(),
+                some(&rows)
+            ));
+        }
+        for (flow, name) in told {
+            self.say(&format!("the event flow {flow} calls {name}, which is no event flow of the game's or a mod's"));
         }
     }
 
@@ -2653,6 +2826,29 @@ fn whole_pack(key: &str, e: &layers::Entry) -> bool {
     !e.is_dir() && e.top().is_some() && key.starts_with("pack/") && key.ends_with(".pack.zs")
 }
 
+/// The game's event flows and its tables of the events ([`crate::evrows`]).
+const FLOWS: &str = "Event/EventFlow";
+const FLOW_END: &str = ".bfevfl.zs";
+const EVENT_INFO: &str = "GameAnalyzedEventInfo.Product.";
+const EVENT_SETTING: &str = "EventSetting.Product.";
+/// The most rows of [`Step::event_rows`] and flows of one that its log line names.
+const ROW_NAMES: usize = 4;
+
+/// The flow a path (`key`) is a file of, in lower case: `<name>.bfevfl.zs`, or `<name>.<version>.bfevfl.zs`.
+fn flow_of(key: &str) -> Option<&str> {
+    let name = key.strip_prefix("event/eventflow/")?.strip_suffix(FLOW_END)?;
+    (!name.contains('/')).then(|| name.split('.').next().unwrap_or(name))
+}
+
+/// Whether a path (`key`) is an event flow, or a table of the events, a layer serves: what [`Step::event_rows`] looks at.
+fn whole_event_file(key: &str, e: &layers::Entry) -> bool {
+    let table = || {
+        let name = key.strip_prefix("rsdb/").unwrap_or("");
+        [EVENT_INFO, EVENT_SETTING].iter().any(|t| name.starts_with(&t.to_ascii_lowercase()))
+    };
+    !e.is_dir() && e.top().is_some() && (flow_of(key).is_some() || table())
+}
+
 /// The patches applied with nothing said (a pack after the first that carries a member).
 fn apply_quiet(base: &[u8], reads: &[&Read], parts: &Parts) -> Option<Vec<u8>> {
     let uses: Vec<PatchUse<'_>> = reads
@@ -2943,7 +3139,9 @@ pub fn merge(
     cache_dir: &Path,
     names: &dyn Fn(usize) -> String,
 ) -> Merged {
-    if parts.is_empty() && !b.table().iter().any(|(k, e)| several_copies(e) || whole_pack(k, e)) {
+    if parts.is_empty()
+        && !b.table().iter().any(|(k, e)| several_copies(e) || whole_pack(k, e) || whole_event_file(k, e))
+    {
         return Merged::default();
     }
     let t0 = host_sys::time::now_ns();
@@ -2984,11 +3182,13 @@ pub fn merge(
     let new: BTreeSet<String> =
         parts.packs.iter().filter_map(|p| Some(crate::pack::names(&rom.host(&p.spec, false)?)?.0)).collect();
     let mut reads = step.read_patches(parts, &new);
-    step.patches(&reads, parts, false);
+    let groups = step.groups(&reads);
+    step.patches(&reads, &groups, parts, false);
     step.new_packs(parts);
     step.withhold(&mut reads);
-    step.patches(&reads, parts, true);
+    step.patches(&reads, &groups, parts, true);
     step.write_packs();
+    step.event_rows();
     let mut out = step.out;
     out.not_added = step.unmade;
     host_sys::log::info(&format!(
@@ -3387,6 +3587,164 @@ mod tests {
         let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
         assert_eq!(out.counts[&1].patch_taken, 1, "one patch file, taken in both packs");
         assert!(copies.iter().all(|(rel, ..)| b.find(&layers::key(rel)).unwrap().made().is_none()), "mod2's served");
+    }
+
+    #[test]
+    fn a_new_file_made_from_a_game_file_its_patch_names() {
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        const NEW: &str = "Param/Brave.bgyml";
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/a.json",
+            &format!(
+                r#"{{"target": "{NEW}", "from": "{OCTOROK}", "ops": [{{"op": "set", "path": "Life", "value": 12}}]}}"#
+            ),
+        );
+        // (a from the game lacks: nothing made)
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/b.json",
+            r#"{"target": "Param/None.bgyml", "from": "Param/Missing.bgyml", "ops": [{"op": "set", "path": "Life", "value": 1}]}"#,
+        );
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        let made = rom.host(b.find(&layers::key(NEW)).unwrap().made().unwrap(), false).unwrap();
+        assert_eq!(field(&made, "Life"), Node::Int(12), "the new file is the game's, changed");
+        assert_eq!(field(&made, "Speed"), Node::Float(1.0), "and keeps what the game's has");
+        let game = rom.game(OCTOROK).unwrap();
+        assert_eq!(field(&game, "Life"), Node::Int(4), "the game's file is left as it is");
+        assert!(b.find(&layers::key("Param/None.bgyml")).is_none());
+        assert_eq!(out.counts[&1].patch_failed, 1, "the patch whose from the game lacks");
+    }
+
+    #[test]
+    fn a_new_file_is_made_of_its_source_as_every_mod_patched_it() {
+        // (#4528 review 8819: the source's patch uses a new actor, so it applies in the second pass, and so must the
+        // files made from the source, by either mod, a name before the source's or after it, and one made from those)
+        const SOURCE: &str = "Param/Spawn.byml";
+        for (of_source, of_new) in [(1, 2), (2, 1)] {
+            let mut rom = actor_game();
+            rom.game.insert(SOURCE.into(), byml(&[("Items", Node::Array(vec![])), ("Life", Node::Int(4))]));
+            rom.put("/g/stage/packs/n.txt", b"longshot content pack 1\nname Obj_N\nfrom Obj_A\n");
+            let pack = NewPack { layer: 1, spec: "/g/stage/packs/n.txt".into(), dir: "/g/stage".into() };
+            let mut parts = Parts { packs: vec![pack], ..Parts::default() };
+            patch(
+                &rom,
+                &mut parts,
+                of_source,
+                "patches/source.json",
+                &format!(
+                    r#"{{"target": "{SOURCE}", "ops": [{{"op": "add", "path": "Items/-", "value": {{"ActorShort": "Obj_N"}}}}]}}"#
+                ),
+            );
+            let made = ["Param/Again.byml", "Param/Before.byml", "Param/Zafter.byml"];
+            for (n, from) in [made[2], SOURCE, SOURCE].into_iter().enumerate() {
+                patch(
+                    &rom,
+                    &mut parts,
+                    of_new,
+                    &format!("patches/new-{n}.json"),
+                    &format!(
+                        r#"{{"target": "{}", "from": "{from}", "ops": [{{"op": "set", "path": "Life", "value": {n}}}]}}"#,
+                        made[n]
+                    ),
+                );
+            }
+            let served = run(&rom, &parts, &[], &made);
+            for (n, file) in served.iter().enumerate() {
+                let file = file.as_ref().unwrap_or_else(|| panic!("{} is made", made[n]));
+                assert_eq!(field(file, "Life"), Node::Int(n as i32));
+                assert_eq!(field(file, "Items").as_array().unwrap().len(), 1, "{}: its source as patched", made[n]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_file_stays_when_another_mods_patch_of_it_fails() {
+        const NEW: &str = "Param/Brave.bgyml";
+        for (first, second) in [(1, 2), (2, 1)] {
+            let rom = rebalance_game();
+            let mut parts = Parts::default();
+            let op = |path: &str| format!(r#""ops": [{{"op": "set", "path": "{path}", "value": 12}}]"#);
+            let made = format!(r#"{{"target": "{NEW}", "from": "{OCTOROK}", {}}}"#, op("Life"));
+            patch(&rom, &mut parts, first, "patches/a.json", &made);
+            patch(&rom, &mut parts, second, "patches/b.json", &format!(r#"{{"target": "{NEW}", {}}}"#, op("No/Such")));
+            let layers = Layers::new();
+            let mut b = layers.builder();
+            let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+            let made = rom.host(b.find(&layers::key(NEW)).unwrap().made().unwrap(), false).unwrap();
+            assert_eq!(field(&made, "Life"), Node::Int(12));
+            assert_eq!(out.counts[&second].patch_failed, 1, "the other mod's op is told");
+        }
+    }
+
+    #[test]
+    fn files_made_from_each_other_or_down_too_long_a_chain_are_not_made() {
+        let rom = rebalance_game();
+        let mut parts = Parts::default();
+        let mut add = |target: &str, from: &str| {
+            let text = format!(
+                r#"{{"target": "{target}", "from": "{from}", "ops": [{{"op": "set", "path": "Life", "value": 9}}]}}"#
+            );
+            patch(&rom, &mut parts, 1, &format!("patches/{}.json", target.replace('/', "-")), &text);
+        };
+        add("Param/A.bgyml", "Param/B.bgyml");
+        add("Param/B.bgyml", "Param/A.bgyml");
+        let link = |n: usize| if n == 0 { OCTOROK.to_owned() } else { format!("Param/Link{n}.bgyml") };
+        for n in 1..=crate::patch::FROM_MAX + 1 {
+            add(&link(n), &link(n - 1));
+        }
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        let out = merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        for no in ["Param/A.bgyml".to_owned(), "Param/B.bgyml".to_owned(), link(crate::patch::FROM_MAX + 1)] {
+            assert!(b.find(&layers::key(&no)).is_none(), "{no}");
+        }
+        assert!(b.find(&layers::key(&link(crate::patch::FROM_MAX))).is_some_and(|e| e.made().is_some()));
+        assert_eq!(out.counts[&1].patch_failed, 3);
+    }
+
+    #[test]
+    fn a_new_file_and_its_folder_are_listed() {
+        let mut rom = rebalance_game();
+        rom.game.insert("RSDB/Table.Product.1.byml".into(), byml(&[("Life", Node::Int(4))]));
+        let mut parts = Parts::default();
+        for (n, (target, from)) in [
+            ("RSDB/Table.Product.2.byml", "RSDB/Table.Product.1.byml"),
+            ("Made/Deep/Brave.bgyml", OCTOROK),
+            (OCTOROK, ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let from = if from.is_empty() { String::new() } else { format!(r#""from": "{from}", "#) };
+            let ops = r#""ops": [{"op": "set", "path": "Life", "value": 12}]"#;
+            patch(
+                &rom,
+                &mut parts,
+                1,
+                &format!("patches/{n}.json"),
+                &format!(r#"{{"target": "{target}", {from}{ops}}}"#),
+            );
+        }
+        let layers = Layers::new();
+        let mut b = layers.builder();
+        merge(&mut b, &parts, &rom, Path::new("/g/modcache"), &name);
+        b.publish();
+        let listed = |dir: &str| -> Vec<(String, bool)> {
+            layers.dir_extras(dir, None).into_iter().map(|e| (e.name, e.is_dir)).collect()
+        };
+        assert_eq!(listed("RSDB"), [("Table.Product.2.byml".to_owned(), false)]);
+        assert_eq!(listed("made/deep"), [("Brave.bgyml".to_owned(), false)]);
+        assert_eq!(listed("Made/"), [("Deep".to_owned(), true)], "a folder only new files are in");
+        assert!(listed("").contains(&("Made".to_owned(), true)));
+        assert!(listed("Param").is_empty(), "a game file patched is the game's folder's");
     }
 
     #[test]
@@ -4761,6 +5119,125 @@ mod tests {
         assert!(has("mod1.Tune") && has("mod1.TuneIfSung"), "the first mod's events, named after it");
         assert!(has("mod2.Check"), "the second mod's, on what the first made");
         assert!(has(&format!("{}.Sung", crate::plan::word("mod1"))), "\":Sung\": the patching mod's own flag");
+    }
+
+    #[test]
+    fn a_talk_patched_to_call_a_flow_lists_what_that_flow_calls_too() {
+        // (the talk calls the mod's own flow, made from the game's, which calls another of the game's. The mod lists the
+        // flow it calls alone: the game would not start the talk, Second's own call missing)
+        const INFO: &str = "RSDB/GameAnalyzedEventInfo.Product.111.rstbl.byml.zs";
+        const SETTINGS: &str = "RSDB/EventSetting.Product.111.rstbl.byml.zs";
+        let row = |id: &str, more: &[(&str, Node)]| {
+            let mut d = Dict::new();
+            d.insert("__RowId", Node::string(id));
+            for (k, v) in more {
+                d.insert(*k, v.clone());
+            }
+            Node::Dict(d)
+        };
+        let table = |rows: Vec<Node>| {
+            Document { big_endian: false, version: 7, root: Some(Node::Array(rows)) }.write().unwrap()
+        };
+        let starts = |id: &str, flow: &str| {
+            let file = Node::string(&format!("Work/Event/EventFlow/{flow}.evfc"));
+            row(id, &[("FlowchartFileName", file), ("EntryPointName", Node::string("Talk"))])
+        };
+        let flow = |name: &str| crate::evfl::renamed(&crate::evfl::tests::made_up_flow(), name).unwrap();
+        let mut rom = MemRom::default();
+        for name in ["MadeUp", "Third", "Quiet"] {
+            rom.game.insert(format!("Event/EventFlow/{name}.bfevfl.zs"), flow(name));
+        }
+        rom.game.insert(SETTINGS.into(), table(vec![starts("MadeUp_T", "MadeUp"), starts("Quiet_T", "Quiet")]));
+        rom.game.insert(INFO.into(), table(vec![row("MadeUp_T", &[]), row("Quiet_T", &[])]));
+        let mut parts = Parts::default();
+        let mut add = |file: &str, text: &str| patch(&rom, &mut parts, 1, file, text);
+        add(
+            "patches/talk.json",
+            r#"{"target": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "subflow", "id": "Call2", "flowchart": "Second", "entry": "Talk"},
+                {"op": "entry", "id": "Begin", "entry": "Talk", "to": "Call2"}]}"#,
+        );
+        add(
+            "patches/second.json",
+            r#"{"target": "Event/EventFlow/Second.bfevfl.zs", "from": "Event/EventFlow/MadeUp.bfevfl.zs", "flow": [
+                {"op": "subflow", "id": "Call3", "flowchart": "Third", "entry": "Talk"},
+                {"op": "entry", "id": "Begin", "entry": "Talk", "to": "Call3"}]}"#,
+        );
+        let listed = |served: &Option<Vec<u8>>, at: usize| -> Vec<String> {
+            let doc = Document::read(served.as_ref().expect("the table is made")).unwrap();
+            let row = doc.root.as_ref().unwrap().child(at).unwrap();
+            let list = row.get("SubFlowList").and_then(Node::as_array);
+            list.into_iter().flatten().map(|n| n.text().unwrap().to_owned()).collect()
+        };
+        // (the mod lists nothing)
+        let served = run(&rom, &parts, &[], &[INFO]);
+        assert_eq!(listed(&served[0], 0), ["Second", "Third"]);
+        assert!(listed(&served[0], 1).is_empty(), "a talk no patch reaches is left as it is");
+        // (it lists the flow it calls)
+        patch(
+            &rom,
+            &mut parts,
+            1,
+            "patches/rows.json",
+            &format!(
+                r#"{{"target": "{INFO}", "rows": [
+                    {{"op": "add", "key": "MadeUp_T", "path": "SubFlowList/-", "value": "Second"}}]}}"#
+            ),
+        );
+        let served = run(&rom, &parts, &[], &[INFO]);
+        assert_eq!(listed(&served[0], 0), ["Second", "Third"], "the mod's own name once");
+    }
+
+    #[test]
+    fn a_mod_that_only_ships_a_whole_table_of_the_events_has_its_rows_completed() {
+        const INFO: &str = "RSDB/GameAnalyzedEventInfo.Product.111.rstbl.byml.zs";
+        const SETTINGS: &str = "RSDB/EventSetting.Product.111.rstbl.byml.zs";
+        let row = |id: &str, more: &[(&str, Node)]| {
+            let mut d = Dict::new();
+            d.insert("__RowId", Node::string(id));
+            for (k, v) in more {
+                d.insert(*k, v.clone());
+            }
+            Node::Dict(d)
+        };
+        let table = |rows: Vec<Node>| {
+            Document { big_endian: false, version: 7, root: Some(Node::Array(rows)) }.write().unwrap()
+        };
+        let starts = |id: &str, flow: &str| {
+            let file = Node::string(&format!("Work/Event/EventFlow/{flow}.evfc"));
+            row(id, &[("FlowchartFileName", file), ("EntryPointName", Node::string("Talk"))])
+        };
+        let calls = |name: &str, called: &str| {
+            let p = Patch::parse(
+                format!(
+                    r#"{{"target": "x", "flow": [{{"op": "subflow", "id": "Call", "flowchart": "{called}", "entry": "Talk"}},
+                        {{"op": "entry", "id": "Begin", "entry": "Talk", "to": "Call"}}]}}"#
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+            let flow = crate::evfl::renamed(&crate::evfl::tests::made_up_flow(), name).unwrap();
+            crate::evfl::apply(&flow, &[PatchUse { patch: &p, layer: 1 }], &|_| "mod1".to_owned()).flow.unwrap()
+        };
+        // (the game's flow MadeUp calls Second; the mod starts a talk of its own there, by a row in one of the tables,
+        // the other the game's with the row there already)
+        for shipped in [INFO, SETTINGS] {
+            let mut rom = MemRom::default();
+            rom.game.insert("Event/EventFlow/MadeUp.bfevfl.zs".into(), calls("MadeUp", "Second"));
+            let second = crate::evfl::renamed(&crate::evfl::tests::made_up_flow(), "Second").unwrap();
+            rom.game.insert("Event/EventFlow/Second.bfevfl.zs".into(), second);
+            let with = (table(vec![row("New_T", &[])]), table(vec![starts("New_T", "MadeUp")]));
+            let of_game = |rel: &str, with: &[u8]| if rel == shipped { table(vec![]) } else { with.to_vec() };
+            rom.game.insert(INFO.into(), of_game(INFO, &with.0));
+            rom.game.insert(SETTINGS.into(), of_game(SETTINGS, &with.1));
+            let host = format!("/mods/1/romfs/{shipped}");
+            rom.put(&host, if shipped == INFO { &with.0 } else { &with.1 });
+            let served = run(&rom, &Parts::default(), &[(shipped, 1, host.as_str())], &[INFO]);
+            let doc = Document::read(served[0].as_ref().unwrap_or_else(|| panic!("{shipped}: completed"))).unwrap();
+            let list = doc.root.as_ref().unwrap().child(0).unwrap().get("SubFlowList").unwrap().as_array().unwrap();
+            let names: Vec<_> = list.iter().filter_map(Node::text).collect();
+            assert_eq!(names, ["Second"], "{shipped}");
+        }
     }
 
     #[test]

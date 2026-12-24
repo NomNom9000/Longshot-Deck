@@ -127,6 +127,8 @@ pub struct Entry {
     is_dir: bool,
     copies: Vec<LayerCopy>,
     made: Option<PathBuf>,
+    /// The made file is a new one: neither the game nor a mod has a file at its path ([`Builder::is_new`]).
+    new: bool,
     /// The copies a made file took the place of ([`Builder::take_copy`]: the file an asset patch applied onto, an
     /// alias's), served again when the made file is dropped ([`Builder::drop_gone`]) and they are still there.
     under: Vec<LayerCopy>,
@@ -141,6 +143,7 @@ impl Clone for Entry {
             is_dir: self.is_dir,
             copies: self.copies.clone(),
             made: self.made.clone(),
+            new: self.new,
             under: self.under.clone(),
             logged: AtomicBool::new(self.logged.load(Ordering::Relaxed)),
         }
@@ -154,6 +157,7 @@ impl Entry {
             is_dir: false,
             copies: Vec::new(),
             made: None,
+            new: false,
             under: Vec::new(),
             logged: AtomicBool::new(false),
         }
@@ -451,6 +455,14 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether the file made for `key` is a new one: `new`, the game has no file at its path (one no mod ships either is
+    /// listed in its folder, [`Layers::dir_extras`]).
+    pub fn is_new(&mut self, key: &str, new: bool) {
+        if let Some(e) = self.table.paths.get_mut(key) {
+            e.new = new;
+        }
+    }
+
     /// `key` served from `host` whatever the layers have: as it is (`whole`), or with the button prompts' entries
     /// merged into it (the size table). At most [`SERVED_MAX`] paths; one more is ignored, as the C did.
     pub fn serve(&mut self, key: &str, host: &Path, whole: bool) {
@@ -603,6 +615,7 @@ impl Builder<'_> {
         if let Some(was) = was {
             p.copies = was.copies;
             p.made = was.made;
+            p.new = was.new;
             p.under = was.under;
             p.is_dir = was.is_dir;
             p.rel = was.rel;
@@ -989,8 +1002,9 @@ impl Layers {
     }
 
     /// Listing a RomFS folder: each entry directly in it that the layers have and the game's own folder (`base_dir`, a
-    /// host folder; `None` when there is none) does not, by the name its mod spells it. A game file a made file is
-    /// served for is not one: the game's folder lists it. In key order.
+    /// host folder; `None` when there is none) does not, by the name its mod spells it: a mod's file or folder, a file
+    /// made at a path of its own, and the folder such a file is in. A game file a made file is served for is not one:
+    /// the game's folder lists it. In key order.
     #[must_use]
     pub fn dir_extras(&self, rel: &str, base_dir: Option<&Path>) -> Vec<DirExtra> {
         let t = self.live();
@@ -998,9 +1012,15 @@ impl Layers {
         while prefix.ends_with('/') {
             prefix.pop();
         }
-        let mut out = Vec::new();
+        let depth = if prefix.is_empty() { 0 } else { prefix.split('/').count() };
+        let mut out: Vec<DirExtra> = Vec::new();
+        // (the folders of new files, which no mod's folder is: each once, by key)
+        let mut folders: BTreeMap<&str, String> = BTreeMap::new();
         for (k, p) in t.iter() {
-            let Some(top) = p.top() else { continue };
+            let made = p.made().filter(|_| p.new && p.top().is_none());
+            if p.top().is_none() && made.is_none() {
+                continue;
+            }
             let name = if prefix.is_empty() {
                 k
             } else {
@@ -1009,16 +1029,31 @@ impl Layers {
                     None => continue,
                 }
             };
-            if name.is_empty() || name.contains('/') {
+            if name.is_empty() {
+                continue;
+            }
+            if let Some((folder, _)) = name.split_once('/') {
+                if made.is_some()
+                    && let Some(real) = p.rel.split(['/', '\\']).filter(|s| !s.is_empty()).nth(depth)
+                {
+                    folders.entry(folder).or_insert_with(|| real.to_owned());
+                }
                 continue;
             }
             // (the name as the mod spells it: the path's last part, never a made file's name in modcache/)
             let real = p.rel.rsplit('/').next().unwrap_or(&p.rel).to_owned();
-            if base_dir.is_some_and(|d| d.join(&real).exists()) {
-                continue;
-            }
-            out.push(DirExtra { name: real, is_dir: p.is_dir, size: top.size });
+            let size = match made {
+                Some(file) => std::fs::metadata(file).map_or(0, |m| m.len()),
+                None => p.top().map_or(0, |t| t.size),
+            };
+            out.push(DirExtra { name: real, is_dir: p.is_dir, size });
         }
+        for real in folders.into_values() {
+            if !out.iter().any(|e| e.name.eq_ignore_ascii_case(&real)) {
+                out.push(DirExtra { name: real, is_dir: true, size: 0 });
+            }
+        }
+        out.retain(|e| !base_dir.is_some_and(|d| d.join(&e.name).exists()));
         out
     }
 
@@ -1313,6 +1348,27 @@ mod tests {
         assert_eq!(names, [("Deep".to_owned(), true), ("New.zs".to_owned(), false)]);
         let root: Vec<_> = layers.dir_extras("", None).into_iter().map(|e| e.name).collect();
         assert_eq!(root, ["Top.zs"]);
+    }
+
+    #[test]
+    fn lists_new_made_files_and_the_folders_only_they_are_in() {
+        // (no mod's folder holds them, so none of the folders on the way is an entry of its own)
+        let layers = Box::new(Layers::new());
+        let mut b = layers.builder();
+        add(&mut b, "UI/Deep/x.zs", "/m0/romfs/UI/Deep/x.zs", 0);
+        b.add("ui/deep", Path::new("/m0/romfs/UI/Deep"), "UI/Deep", 0, 0, true, 0);
+        for (rel, made) in [("UI/Deep/y.zs", true), ("UI/Fresh/z.zs", true), ("UI/Gone.zs", false)] {
+            b.path(&key(rel), rel);
+            b.made(&key(rel), made.then_some(Path::new("/cache/n")));
+            b.is_new(&key(rel), true);
+        }
+        b.publish();
+        let listed = |dir: &str| -> Vec<(String, bool)> {
+            layers.dir_extras(dir, None).into_iter().map(|e| (e.name, e.is_dir)).collect()
+        };
+        assert_eq!(listed("UI/"), [("Deep".to_owned(), true), ("Fresh".to_owned(), true)], "Gone was not made");
+        assert_eq!(listed("ui/deep"), [("x.zs".to_owned(), false), ("y.zs".to_owned(), false)]);
+        assert_eq!(listed(""), [("UI".to_owned(), true)], "a caller drops the folders the game has");
     }
 
     #[test]

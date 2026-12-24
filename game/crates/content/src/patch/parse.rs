@@ -25,7 +25,7 @@ fn cut(s: &str, max: usize) -> &str {
 }
 
 /// The types `"type"` may name.
-const TYPES: [(&str, u8); 9] = [
+pub(super) const TYPES: [(&str, u8); 9] = [
     ("bool", kind::BOOL),
     ("int", kind::INT),
     ("uint", kind::UINT),
@@ -650,71 +650,105 @@ fn flow_params(v: &Value, what: &str, least: usize, whole32: bool) -> Result<(),
     Ok(())
 }
 
+/// The flow ops, each with the keys it takes: another op's is refused, so none is written and silently unused.
+const FLOW_OPS: [(&str, &str, &[&str]); 7] = [
+    ("action", "an", &["op", "id", "actor", "instance", "create", "action", "params", "next"]),
+    ("branch", "a", &["op", "id", "before", "flag", "then"]),
+    ("params", "a", &["op", "event", "set"]),
+    ("switch", "a", &["op", "id", "actor", "instance", "create", "query", "params", "cases"]),
+    ("subflow", "a", &["op", "id", "flowchart", "entry", "params", "next"]),
+    ("entry", "an", &["op", "id", "entry", "to"]),
+    ("actor", "an", &["op", "id", "actor", "instance", "create", "actions", "queries"]),
+];
+
 /// A flow op ([`crate::evfl`]): its keys, and each one's type and text, checked; its id is its path (a params op's:
 /// the event it changes). What the flow has (its events, actors, actions, an event's params) is checked as it is
 /// applied.
 fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
-    keys_only(
-        o,
-        &[
-            "op", "id", "actor", "instance", "create", "action", "params", "next", "before", "flag", "then", "event",
-            "set",
-        ],
-        "op, id, actor, instance, create, action, params, next, before, flag, then, event, set",
-    )?;
-    let action = match o.get("op").and_then(Value::as_str) {
-        Some("action") => true,
-        Some("branch") => false,
-        Some("params") => return read_params_op(o),
-        _ => {
-            return Err(
-                "a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event) or \
-                        \"params\" (an event's params changed)"
-                    .to_owned(),
-            );
-        }
+    const KEYS: [&str; 20] = [
+        "op",
+        "id",
+        "actor",
+        "instance",
+        "create",
+        "action",
+        "params",
+        "next",
+        "before",
+        "flag",
+        "then",
+        "event",
+        "set",
+        "entry",
+        "to",
+        "actions",
+        "queries",
+        "query",
+        "cases",
+        "flowchart",
+    ];
+    keys_only(o, &KEYS, &KEYS.join(", "))?;
+    let name = o.get("op").and_then(Value::as_str).unwrap_or("");
+    let Some(&(op, a, own)) = FLOW_OPS.iter().find(|(op, ..)| *op == name) else {
+        return Err("a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event), \
+                    \"params\" (an event's params changed), \"switch\" (a query's answer choosing the next event), \
+                    \"subflow\" (a call of another flow's entry point), \"entry\" (where an entry point starts) or \
+                    \"actor\" (an actor the flow's events can name)"
+            .to_owned());
     };
-    let id = match o.get("id").and_then(Value::as_str) {
-        Some(id) if crate::plan::id_ok(id) => id,
-        _ => {
-            return Err(
-                "a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
-                    .to_owned(),
-            );
-        }
-    };
-    let (others, kind): (&[&str], &str) = if action {
-        (&["before", "flag", "then", "event", "set"], "n action")
-    } else {
-        (&["actor", "instance", "create", "action", "params", "next", "event", "set"], " branch")
-    };
-    if let Some(other) = others.iter().find(|k| o.get(k).is_some()) {
-        return Err(format!("a{kind} op has no \"{other}\""));
+    if let Some(other) = KEYS.iter().find(|k| !own.contains(k) && o.get(k).is_some()) {
+        return Err(format!("{a} {op} op has no \"{other}\""));
     }
-    if action {
-        if !flow_name(o, "actor") || !flow_name(o, "action") {
-            return Err("an action op names its \"actor\" and its \"action\", as the flow names them (text)".to_owned());
-        }
-        if o.get("next").is_some() && !flow_name(o, "next") {
-            return Err("an action op's \"next\" is an event's name or an id (text)".to_owned());
-        }
-        if o.get("instance").is_some() && !flow_name(o, "instance") {
-            return Err("an action op's \"instance\" is the actor's own name in the scene (text)".to_owned());
-        }
-        if !matches!(o.get("create"), None | Some(Value::Bool(_))) {
-            return Err(
-                "an action op's \"create\" is true or false: whether the game makes the actor when it is not there"
-                    .to_owned(),
-            );
-        }
-        if let Some(params) = o.get("params") {
-            flow_params(params, "an action op's params", 0, true)?;
-        }
-    } else if !flow_name(o, "before") || !flow_name(o, "then") || !flow_name(o, "flag") {
+    let id = o.get("id").and_then(Value::as_str).unwrap_or("");
+    if op != "params" && !crate::plan::id_ok(id) {
         return Err(
-            "a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)"
+            "a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
                 .to_owned(),
         );
+    }
+    if o.get("instance").is_some() && !flow_name(o, "instance") {
+        return Err(format!("{a} {op} op's \"instance\" is the actor's own name in the scene (text)"));
+    }
+    if !matches!(o.get("create"), None | Some(Value::Bool(_))) {
+        return Err(format!(
+            "{a} {op} op's \"create\" is true or false: whether the game makes the actor when it is not there"
+        ));
+    }
+    if o.get("next").is_some() && !flow_name(o, "next") {
+        return Err(format!("{a} {op} op's \"next\" is an event's name or an id (text)"));
+    }
+    match op {
+        "params" => return read_params_op(o),
+        "action" => {
+            if !flow_name(o, "actor") || !flow_name(o, "action") {
+                return Err(
+                    "an action op names its \"actor\" and its \"action\", as the flow names them (text)".to_owned()
+                );
+            }
+            if let Some(params) = o.get("params") {
+                flow_params(params, "an action op's params", 0, true)?;
+            }
+        }
+        "branch" => {
+            if !flow_name(o, "before") || !flow_name(o, "then") || !flow_name(o, "flag") {
+                return Err(
+                    "a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool \
+                            flag's name)"
+                        .to_owned(),
+                );
+            }
+        }
+        "switch" => check_switch_op(o)?,
+        "subflow" => check_subflow_op(o)?,
+        "entry" => {
+            if !flow_name(o, "entry") || !flow_name(o, "to") {
+                return Err(
+                    "an entry op names its \"entry\" (an entry point of the flow) and \"to\" (an event's name or an id)"
+                        .to_owned(),
+                );
+            }
+        }
+        _ => check_actor_op(o)?,
     }
     let mut op = new_op(OpKind::Add);
     set_value(&mut op, o);
@@ -725,12 +759,6 @@ fn read_flow_op(o: &Value) -> Result<PatchOp, Why> {
 /// A params op: an event of the flow (an action, a switch, a subflow) by its name, and the values `set` gives some of
 /// its params. It adds no event, so it has no id; its path is the event's name.
 fn read_params_op(o: &Value) -> Result<PatchOp, Why> {
-    if let Some(other) = ["id", "actor", "instance", "create", "action", "params", "next", "before", "flag", "then"]
-        .iter()
-        .find(|k| o.get(k).is_some())
-    {
-        return Err(format!("a params op has no \"{other}\""));
-    }
     let Some(event) = name_at(o, "event") else {
         return Err("a params op names its \"event\", as the flow names it (text)".to_owned());
     };
@@ -863,6 +891,89 @@ fn own_sounds(o: &Value) -> Result<Option<super::OwnSounds>, Why> {
         }
     };
     Ok(Some(super::OwnSounds { own, voices, keep: names("keep")?, drop: names("drop")?, skip: names("skip")?, map }))
+}
+
+/// A subflow op's `params`: as an action's ([`flow_params`]), and an actor it passes, `{ "actor": name, "sub"?: name }`.
+fn check_subflow_params(params: &Value) -> Result<(), Why> {
+    let m = match params {
+        Value::Obj(m) if m.len() <= 32 => m,
+        _ => return Err("a subflow op's \"params\" is an object of at most 32 values".to_owned()),
+    };
+    for (k, v) in m {
+        let fits = match v {
+            Value::Bool(_) | Value::Str(_) => true,
+            Value::Num(n) => n.int.is_none() || (-2_147_483_648.0..=2_147_483_647.0).contains(&n.value),
+            Value::Obj(a) => {
+                a.iter().all(|(k, _)| k == "actor" || k == "sub")
+                    && a.iter().all(|(_, v)| v.as_str().is_some_and(|s| s.is_empty() || name_ok(s, KEY_MAX)))
+                    && a.iter().any(|(k, v)| k == "actor" && v.as_str().is_some_and(|s| !s.is_empty()))
+            }
+            _ => false,
+        };
+        if !name_ok(k, KEY_MAX) || !fits {
+            return Err(format!(
+                "a subflow op's params are named, each a bool, a number (a whole one fits 32 bits) or text (or an actor \
+                 it passes, {{ \"actor\": name, \"sub\"?: name }}): \"{}\" is not",
+                cut(k, 60)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// A switch op: a query of an actor the flow has (`GameSystemActor`'s `EventQueryTalkChoice2`), its params, and the
+/// event each answer goes to (`cases`, answer 0 first: 2 to 8 events' names or ids).
+fn check_switch_op(o: &Value) -> Result<(), Why> {
+    if !flow_name(o, "actor") || !flow_name(o, "query") {
+        return Err("a switch op names its \"actor\" and its \"query\", as the flow names them (text)".to_owned());
+    }
+    match o.get("cases") {
+        Some(Value::Arr(a))
+            if (2..=8).contains(&a.len()) && a.iter().all(|v| v.as_str().is_some_and(|s| name_ok(s, KEY_MAX))) => {}
+        _ => {
+            return Err(
+                "a switch op's \"cases\" are the events its answers go to, answer 0 first: 2 to 8 events' names or ids"
+                    .to_owned(),
+            );
+        }
+    }
+    o.get("params").map_or(Ok(()), |p| flow_params(p, "a switch op's params", 0, true))
+}
+
+/// A subflow op: a call of an entry point of a flow (`flowchart`, the flow's own name or another's: `Dm_SY_GetInEvent`;
+/// `entry`, its entry point), its params (what the called entry point reads, an actor it binds as
+/// `{ "actor": "Npc_EventStarter" }`), then `next` (none: the branch ends there).
+fn check_subflow_op(o: &Value) -> Result<(), Why> {
+    if !flow_name(o, "flowchart") || !flow_name(o, "entry") {
+        return Err(
+            "a subflow op names the \"flowchart\" it calls (a flow's name) and its \"entry\" (an entry point of it)"
+                .to_owned(),
+        );
+    }
+    o.get("params").map_or(Ok(()), check_subflow_params)
+}
+
+/// An actor op: the actor the flow names (`ChallengeSystemActor`), and the actions and queries its events may call, added
+/// to it (the flow's own actor) or with it (a new one). At most 16 of each.
+fn check_actor_op(o: &Value) -> Result<(), Why> {
+    let why = "an actor op names its \"actor\" and lists the \"actions\" and \"queries\" its events call (names, \
+               at most 16 of each, one at least)";
+    if !flow_name(o, "actor") {
+        return Err(why.to_owned());
+    }
+    let mut n = 0;
+    for key in ["actions", "queries"] {
+        match o.get(key) {
+            None => {}
+            Some(Value::Arr(a))
+                if a.len() <= 16 && a.iter().all(|v| v.as_str().is_some_and(|s| name_ok(s, KEY_MAX))) =>
+            {
+                n += a.len();
+            }
+            Some(_) => return Err(why.to_owned()),
+        }
+    }
+    if n == 0 { Err(why.to_owned()) } else { Ok(()) }
 }
 
 /// A texts op.
@@ -1052,7 +1163,7 @@ fn json_error(e: &JsonError) -> PatchError {
 }
 
 /// A patch file's text without the UTF-8 byte order mark it may start with: what [`parse`] and
-/// [`super::target_of`] read, so a file one of them takes the other takes too.
+/// [`super::head_of`] read, so a file one of them takes the other takes too.
 pub(super) fn without_bom(text: &[u8]) -> &[u8] {
     text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(text)
 }
@@ -1066,8 +1177,9 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     let line = 1 + text.iter().filter(|&&c| c == b'\n').count();
     let file = |why: String| PatchError::File { line, why };
     let Value::Obj(m) = &root else { return Err(file("the file is not one JSON object".to_owned())) };
-    const KNOWN: [&str; 13] = [
+    const KNOWN: [&str; 14] = [
         "target",
+        "from",
         "ops",
         "rows",
         "placements",
@@ -1084,8 +1196,8 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     for (k, _) in m {
         if !allowed(k, &KNOWN) {
             return Err(file(format!(
-                "the key \"{}\" is not target, ops, rows, placements, texts, flags, rails, flow, links, column, file, \
-                 create or replace",
+                "the key \"{}\" is not target, from, ops, rows, placements, texts, flags, rails, flow, links, column, \
+                 file, create or replace",
                 cut(k, 60)
             )));
         }
@@ -1148,6 +1260,17 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
             cut(target, 80)
         )));
     }
+    let from = match root.get("from") {
+        None => None,
+        Some(Value::Str(f)) if target_ok(f) && kind != PatchKind::Texts && f != target => Some(f.clone()),
+        Some(_) => {
+            return Err(file(
+                "\"from\" is the file (a RomFS path, not the target's) the target is made from when neither the game nor \
+                 a mod has it (not with texts: \"create\" makes a message file)"
+                    .to_owned(),
+            ));
+        }
+    };
     let ops = match ops {
         Some(Value::Arr(v)) if !v.is_empty() => v,
         _ => return Err(file(format!("no \"{}\" (an array of one op or more)", kind.key()))),
@@ -1180,6 +1303,7 @@ pub(super) fn parse(text: &[u8]) -> Result<Patch, PatchError> {
     };
     Ok(Patch {
         target: target.clone(),
+        from,
         ops: out,
         kind,
         column,
@@ -1290,8 +1414,8 @@ mod tests {
         assert_eq!(err("[1]"), "line 1: the file is not one JSON object");
         assert_eq!(
             err("{\"target\": \"a\",\n \"x\": 1}"),
-            "line 2: the key \"x\" is not target, ops, rows, placements, texts, flags, rails, flow, links, column, file, \
-             create or replace"
+            "line 2: the key \"x\" is not target, from, ops, rows, placements, texts, flags, rails, flow, links, column, \
+             file, create or replace"
         );
         assert_eq!(
             err(r#"{"target": "a", "ops": [], "rows": []}"#),

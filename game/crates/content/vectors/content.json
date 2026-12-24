@@ -4731,7 +4731,7 @@
         "id": "A",
         "actor": "Link",
         "action": "Wait",
-        "to": "B"
+        "into": "B"
        }
       ]
      }
@@ -4802,7 +4802,7 @@
      "result": ""
     },
     {
-     "error": "a patch: op 1: a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event) or \"params\" (an event's params changed)"
+     "error": "a patch: op 1: a flow op is \"action\" (a new action event), \"branch\" (a flag checked before an event), \"params\" (an event's params changed), \"switch\" (a query's answer choosing the next event), \"subflow\" (a call of another flow's entry point), \"entry\" (where an entry point starts) or \"actor\" (an actor the flow's events can name)"
     },
     {
      "error": "a patch: op 1: a flow op's \"id\" is the mod's own name for its event: a letter, then letters and digits, at most 24"
@@ -4823,7 +4823,7 @@
      "error": "a patch: op 1: a branch op names \"before\" and \"then\" (events' names or ids) and its \"flag\" (a bool flag's name)"
     },
     {
-     "error": "a patch: op 1: an op has the key \"to\", which is not one of op, id, actor, instance, create, action, params, next, before, flag, then, event, set"
+     "error": "a patch: op 1: an op has the key \"into\", which is not one of op, id, actor, instance, create, action, params, next, before, flag, then, event, set, entry, to, actions, queries, query, cases, flowchart"
     },
     {
      "error": "a patch: op 1: a params op has no \"id\""

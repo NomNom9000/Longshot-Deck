@@ -53,8 +53,9 @@
 //!   its 64-bit key. See [`FlagKind`] and the C header's long comment, kept in docs/modding/files.md.
 //!
 //! - `"flow"`: new events in an event flow (`Event/EventFlow/<name>.bfevfl.zs`), by the flow's own event names:
-//!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`) and `branch` (`"id"`, `"before"`, `"flag"`,
-//!   `"then"`). Applied by [`crate::evfl`], not here; flow patches never conflict.
+//!   `action` (`"id"`, `"actor"`, `"action"`, `"params"`, `"next"`), `branch` (`"id"`, `"before"`, `"flag"`,
+//!   `"then"`), `switch`, `subflow` (`"id"`, `"flowchart"`, `"entry"`, `"params"`, `"next"`), `entry` and `actor`.
+//!   Applied by [`crate::evfl`], not here; flow patches never conflict.
 //!
 //! - `"links"`: sound sets of the sound links (`SLink2/slink2.Product.<n>.bslnk.zs`), by name: `fallback` (`"user"`, the
 //!   set changed; `"use"`, the set whose sounds it plays, its own where that set has none; `"own"`, `"voices"`,
@@ -408,6 +409,9 @@ impl PatchOp {
 pub struct Patch {
     /// The file it changes.
     pub target: String,
+    /// `"from"`: the file the target is made from when neither the game nor a mod has the target (a new file: a flow of
+    /// the mod's own made from one of the game's), the ops then applied to it.
+    pub from: Option<String>,
     /// Its ops, in order.
     pub ops: Vec<PatchOp>,
     /// Its kind.
@@ -478,33 +482,40 @@ fn path_over(a: &str, b: &str) -> bool {
     b.strip_prefix(a).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
-/// A patch file's `"target"` alone, read without the rest of [`Patch::parse`]'s work (its ops are skipped as JSON, not
-/// read nor checked): which file it changes, for an index of patches by target that parses only those a read needs.
-/// `None` when the text is no JSON object with a string `"target"`; a file with one may still be no patch.
+/// How many new files may be made one from another (`from`) at most: one past them, or made from itself, is not made.
+pub const FROM_MAX: usize = 16;
+
+/// A patch file's `"target"` and `"from"` alone, read without the rest of [`Patch::parse`]'s work (its ops are skipped
+/// as JSON, not read nor checked): which file it changes, and whether it may make it, for an index of patches by target
+/// that parses only those a read needs. `None` when the text is no JSON object with a string `"target"`; a file with one
+/// may still be no patch.
 #[must_use]
-pub fn target_of(text: &[u8]) -> Option<String> {
+pub fn head_of(text: &[u8]) -> Option<(String, Option<String>)> {
     use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
-    struct Target;
-    impl<'de> Visitor<'de> for Target {
-        type Value = Option<String>;
+    struct Head;
+    impl<'de> Visitor<'de> for Head {
+        type Value = (Option<String>, Option<String>);
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a patch file's object")
         }
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<String>, A::Error> {
-            let mut target = None;
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+            let (mut target, mut from) = (None, None);
             while let Some(k) = map.next_key::<String>()? {
                 if k == "target" && target.is_none() {
                     target = Some(map.next_value::<String>()?);
+                } else if k == "from" && from.is_none() {
+                    from = Some(map.next_value::<String>()?);
                 } else {
                     map.next_value::<IgnoredAny>()?;
                 }
             }
-            Ok(target)
+            Ok((target, from))
         }
     }
     // (after the byte order mark a file may start with, as the patch itself is read: parse::without_bom)
     let mut d = serde_json::Deserializer::from_slice(parse::without_bom(text));
-    d.deserialize_map(Target).ok().flatten()
+    let (target, from) = d.deserialize_map(Head).ok()?;
+    Some((target?, from))
 }
 
 /// A patch file read and let go: `Ok` when it is one.
@@ -933,9 +944,11 @@ mod tests {
     fn a_patch_files_target_is_read_alone() {
         let text = br#"{"description": "x", "ops": [{"op": "set", "path": "A", "value": [1, {"target": "no"}]}],
             "target": "A\/b.bgyml"}"#;
+        let target_of = |text: &[u8]| head_of(text).map(|(target, _)| target);
         assert_eq!(target_of(text).as_deref(), Some("A/b.bgyml"));
         assert_eq!(target_of(br#"{"target": "a", "ops": "not ops"}"#).as_deref(), Some("a"), "the rest is not checked");
         assert_eq!(target_of(br#"{"target": 1, "ops": []}"#), None);
+        assert_eq!(head_of(br#"{"from": "b", "target": "a"}"#), Some(("a".to_owned(), Some("b".to_owned()))));
         assert_eq!(target_of(br#"{"ops": []}"#), None);
         assert_eq!(target_of(b"[1]"), None);
         assert_eq!(target_of(br#"{"target": "a", "ops": [}"#), None, "no JSON");
