@@ -2,6 +2,7 @@
 // what the renderer does now (fill_renderer_status). Plain facts and reason codes: the words are the game's.
 #include "settings/internal.h"
 #include "settings/settings_apply.h"
+#include "framegen_route.h"   // (fg_max_made_frames: active maker's per-frame cap)
 #include "vk_rt.h"   // (rt::scene_supported: whether the Ray tracing rows are offered)
 #include "rt_offered.h"
 #include "vk_reflex.h"   // (reflex_fg_holds_on: the NVIDIA Reflex row's hint)
@@ -106,8 +107,9 @@ int fill_capabilities(LsCapabilities* out) {
     out->low_spec = env_on("RX_VK_LOW_SPEC") ? 1 : 0;
     out->auto_preset_off = env_int("RX_VK_AUTO_PRESET", 1) ? 0 : 1;
     // (#2434: what the rows knew alone: the lists, the reasons, Frame generation's ends)
-    out->dlss_fg_most = (uint8_t)std::clamp(framegen_most(), 0, 255);
-    out->framegen_by_fixed = dlss_fg_forced() ? 1 : fsr4_fg_forced() ? 2 : 0;
+    out->fg_maker_most = (uint8_t)std::clamp(framegen_most(), 0, 255);
+    const auto forced = framegen_route::fg_forced_maker(dlss_fg_forced(), fsr4_fg_forced());
+    out->framegen_by_fixed = forced == framegen_route::Maker::Dlss ? 1 : forced == framegen_route::Maker::Fsr4 ? 2 : 0;
     caps_reshade(out);
     out->n_menu_langs = 0, out->n_game_langs = 0;   // (the languages by their own names: the Menu language's after Auto)
     for (int i = 0; i < i18n::lang_count() && out->n_menu_langs < LS_CAPS_LANGS; i++)

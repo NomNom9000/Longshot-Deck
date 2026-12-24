@@ -19,6 +19,7 @@
 #include <vulkan/vulkan.h>
 #include "vk_present_rect.h"
 #include "framegen_auto.h"   // (the Auto Visual FPS target and overload guard, which framegen_record reads)
+#include "framegen_route.h"  // (maker-routing boundary for HUD-less and heavy-maker checks)
 using namespace mkwvk;
 int64_t gpu_time_ns() { return 0; }   // (vk_replay.cpp's: no timed recordings here)
 int framegen_target_row() { return 0; }   // (the Visual FPS target: the game's frame_generation_target, Auto)

@@ -7,6 +7,7 @@
 #include "std_all.h"
 #include "longshot_env.h"
 #include "gpu/vk/framegen_auto.h"
+#include "gpu/vk/framegen_route.h"
 #include "gpu/vk/framegen_rows.h"
 #define EXPECT(x) do { if (!(x)) { std::fprintf(stdout, "FAIL %d: %s\n", __LINE__, #x); return 1; } } while (0)
 namespace mkwvk {

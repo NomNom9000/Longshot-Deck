@@ -287,7 +287,7 @@ thread_local! {
 fn caps_hashes_of(c: &LsCapabilities) -> (u64, i64) {
     use std::hash::{Hash, Hasher};
     let mut lists = std::collections::hash_map::DefaultHasher::new();
-    (c.n_sizes, c.n_monitors, c.n_gpus, c.n_menu_langs, c.n_game_langs, c.refresh_mhz, c.dlss_fg_most, c.has)
+    (c.n_sizes, c.n_monitors, c.n_gpus, c.n_menu_langs, c.n_game_langs, c.refresh_mhz, c.fg_maker_most, c.has)
         .hash(&mut lists);
     (c.n_reshade_files, c.n_outputs, c.n_mics, c.n_aspects, c.n_nfc_tags).hash(&mut lists);
     for size in &c.sizes {
@@ -690,7 +690,7 @@ fn top_of(r: &MenuRow) -> Option<i64> {
 /// [`top_of`] from capabilities read already (the declarations' read: one capabilities read for all its rows).
 fn top_in(r: &MenuRow, caps: Option<&LsCapabilities>) -> Option<i64> {
     let name = r.native.choice_top.as_deref()?;
-    let (most, refresh_mhz) = caps.map_or((0, 0), |c| (i64::from(c.dlss_fg_most), c.refresh_mhz));
+    let (most, refresh_mhz) = caps.map_or((0, 0), |c| (i64::from(c.fg_maker_most), c.refresh_mhz));
     crate::settings::decl::choice_top(name, most, refresh_mhz)
 }
 
@@ -3015,7 +3015,7 @@ mod tests {
             ("microphones", |c: &mut LsCapabilities| c.n_mics = 1),
             ("aspects", |c: &mut LsCapabilities| c.n_aspects = 1),
             ("NFC tags", |c: &mut LsCapabilities| c.n_nfc_tags = 1),
-            ("the frame generation ceiling", |c: &mut LsCapabilities| c.dlss_fg_most = 1),
+            ("the frame generation ceiling", |c: &mut LsCapabilities| c.fg_maker_most = 1),
         ] {
             let mut c = LsCapabilities::default();
             set_count(&mut c);
@@ -3081,12 +3081,12 @@ mod tests {
         let mut r = choice("frame_generation_multiplier", &[], None, 2);
         r.kind = SettingKind::Slider { lo: 2, hi: 8, step: 1 };
         r.default = SettingValue::Int(2);
-        r.native.choice_top = Some("dlssFgMost".into());
+        r.native.choice_top = Some("fgMakerMost".into());
         let mut gens = Vec::new();
         for (most, want) in [(1u8, 2), (5, 6), (0, 8)] {
-            let caps = LsCapabilities { dlss_fg_most: most, ..LsCapabilities::default() };
+            let caps = LsCapabilities { fg_maker_most: most, ..LsCapabilities::default() };
             fake_set(Some(caps.clone()), None);
-            assert_eq!(service_decl_json(&r, Some(&caps))["hi"], json!(want), "{want}x at dlss_fg_most {most}");
+            assert_eq!(service_decl_json(&r, Some(&caps))["hi"], json!(want), "{want}x at fg_maker_most {most}");
             gens.push(generation_of(&[]));
         }
         assert_ne!(gens[0], gens[1], "a higher ceiling: the declarations read again, the slider stops at 6x");

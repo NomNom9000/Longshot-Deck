@@ -6,6 +6,8 @@
 #include "mod_toml.h"
 #include "src_rules.h"
 #include "std_all.h"
+#include "gpu/vk/framegen_route.h"
+namespace framegen_route = mkwvk::framegen_route;
 enum VkPresentModeKHR { VK_PRESENT_MODE_IMMEDIATE_KHR = 0, VK_PRESENT_MODE_MAILBOX_KHR = 1, VK_PRESENT_MODE_FIFO_KHR = 2 };
 enum DlssWhy { DLSS_OK, DLSS_NEEDS_RTX };
 struct Options { int framegen = 0, vsync = 0; } opts;

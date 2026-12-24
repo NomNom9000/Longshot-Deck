@@ -26,6 +26,7 @@
 #endif
 #include "framegen_auto.h"   // (longshot: Auto Visual FPS target, overload guard, single-frame hitch suppression)
 #include "framegen_idle.h"   // (longshot: when its images are let go, framegen_idle)
+#include "framegen_route.h"   // (longshot: maker-routing boundary: caps, scene inputs, HUD-less gates)
 #include "framegen_rows.h"   // (longshot: Auto's multiplier by DLSS FG, auto_dlss_multiplier / auto_settle)
 #include "vk_antilag.h"   // (AMD Anti-Lag 2: which game frame a set shows, antilag_frame / antilag_present_frame)
 #include "vk_dlss.h"   // (NVIDIA DLSS Frame Generation through NGX: dlss_fg_frames)
@@ -1300,9 +1301,7 @@ bool framegen_auto_dlss_keeps() {
     return auto_dlss_settled.load(std::memory_order_relaxed) == 1 && auto_dlss_back.load(std::memory_order_relaxed);
 }
 int framegen_most() {
-    if (fsr4_fg_forced() && !dlss_fg_forced()) return fsr4_fg_most();
-    const int d = dlss_fg_most();
-    return d > 0 ? d : fsr4_fg_most();
+    return framegen_route::fg_max_made_frames(dlss_fg_most(), fsr4_fg_most(), dlss_fg_forced(), fsr4_fg_forced());
 }
 int framegen_now() {
     if (dlssg_active()) return 0;   // (NVIDIA Streamline makes the frames and shows them, vk_dlssg.cpp: none are this file's)
@@ -1317,21 +1316,26 @@ int framegen_now() {
 }
 
 FgMaker framegen_maker() {
+    static_assert((int)FgMaker::None == (int)framegen_route::Maker::None &&
+                  (int)FgMaker::BuiltIn == (int)framegen_route::Maker::BuiltIn &&
+                  (int)FgMaker::Dlss == (int)framegen_route::Maker::Dlss &&
+                  (int)FgMaker::Fsr3 == (int)framegen_route::Maker::Fsr3 &&
+                  (int)FgMaker::DlssPaused == (int)framegen_route::Maker::DlssPaused &&
+                  (int)FgMaker::Fsr4 == (int)framegen_route::Maker::Fsr4);
     if (dlssg_active()) {   // (NVIDIA Streamline's DLSS-G, vk_dlssg.cpp: its own word on whether it makes them now)
-        const int making = dlssg_making();
-        return making == 1 ? FgMaker::Dlss : making == 2 ? FgMaker::DlssPaused : FgMaker::None;
+        return static_cast<FgMaker>(framegen_route::active_fg_maker(true, dlssg_making(), false, {}));
     }
     // (none recorded for half a second: Frame generation off, or the window's presents without it)
-    if (now_ns() - maker_at.load(std::memory_order_relaxed) > 500000000) return FgMaker::None;
-    const int b = maker_count[(int)FgMaker::BuiltIn].load(std::memory_order_relaxed);
-    const int d = maker_count[(int)FgMaker::Dlss].load(std::memory_order_relaxed);
-    const int f = maker_count[(int)FgMaker::Fsr3].load(std::memory_order_relaxed);
-    const int f4 = maker_count[(int)FgMaker::Fsr4].load(std::memory_order_relaxed);
-    const int p = maker_count[(int)FgMaker::DlssPaused].load(std::memory_order_relaxed);
-    if (!b && !d && !f && !f4 && !p) return FgMaker::None;
-    if (p > b && p > d && p > f && p > f4) return FgMaker::DlssPaused;
-    if (f4 >= d && f4 >= f && f4 >= b && f4 > 0) return FgMaker::Fsr4;
-    return d >= b && d >= f ? FgMaker::Dlss : f >= b ? FgMaker::Fsr3 : FgMaker::BuiltIn;
+    const bool recent = now_ns() - maker_at.load(std::memory_order_relaxed) <= 500000000;
+    if (!recent) return FgMaker::None;
+    const framegen_route::ObservedCounts counts{
+        maker_count[(int)FgMaker::BuiltIn].load(std::memory_order_relaxed),
+        maker_count[(int)FgMaker::Dlss].load(std::memory_order_relaxed),
+        maker_count[(int)FgMaker::Fsr3].load(std::memory_order_relaxed),
+        maker_count[(int)FgMaker::DlssPaused].load(std::memory_order_relaxed),
+        maker_count[(int)FgMaker::Fsr4].load(std::memory_order_relaxed),
+    };
+    return static_cast<FgMaker>(framegen_route::active_fg_maker(false, 0, true, counts));
 }
 
 // The Insert menu's Frame generation is off at 0. While it was ignored, every present still copied the frame and
@@ -1645,12 +1649,20 @@ namespace {
 /// a temporal Upscaler (dlss_fg_most: 0 otherwise, and before NGX's answer), at a multiplier of 2 or more, a Fixed one or
 /// Auto's by DLSS FG (framegen_now: 1 at the renderer's own Auto, 0 while
 /// NVIDIA Streamline makes them, which this file's sets do not)
-bool dlss_fg_takes_hud() { return dlss_fg_hudless_wanted() && dlss_fg_most() > 0 && framegen_now() >= 2; }
+bool dlss_fg_takes_hud() {
+    if (!dlss_fg_hudless_wanted()) return false;
+    const int dlss_most = dlss_fg_most();
+    return dlss_most > 0 && framegen_route::dlss_ngx_needs_hudless(true, dlss_most, framegen_now());
+}
 /// (longshot, #1075) Whether NVIDIA DLSS Frame Generation through NVIDIA Streamline makes the frames now, so it is given the
 /// picture from before the HUD too (vk_dlssg.h dlssg_hudless): its switch on (dlssg_hudless_wanted) and DLSS-G making them
 /// (dlssg_making 1: not paused, not off), the Insert menu closed (DLSS-G is off under it). Its sets are not this file's (framegen_on is false meanwhile): the HUD-less
 /// picture is made at the present, in the form the swapchain image has the picture (framegen_hudless_for_dlssg)
-bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 && !ui_modal(); }
+bool dlssg_takes_hud() {
+    if (!dlssg_hudless_wanted()) return false;
+    const int making = dlssg_making();
+    return making == 1 && framegen_route::dlssg_needs_hudless(true, making, ui_modal());
+}
 } // namespace
 
 /// (longshot, #1075; declared where it is used, vk_draw.cpp upscale_picture) Whether the HUD copies are made
@@ -1658,7 +1670,10 @@ bool dlssg_takes_hud() { return dlssg_hudless_wanted() && dlssg_making() == 1 &&
 /// FSR 3.1 FG, and DLSS FG's fallback), for AMD FSR 4 Frame Generation (fsr4_fg_wanted), and for NVIDIA DLSS Frame Generation's
 /// HUD-less picture while it makes the frames, through NGX (dlss_fg_takes_hud, vk_dlss.h DlssFgHud) or through Streamline
 /// (dlssg_takes_hud, vk_dlssg.h dlssg_hudless)
-bool framegen_hud_wanted() { return fsr3fi::frames_wanted() || dlss_fg_takes_hud() || dlssg_takes_hud() || fsr4_fg_wanted(); }
+bool framegen_hud_wanted() {
+    return framegen_route::fg_needs_hudless([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted, dlss_fg_takes_hud,
+                                            dlssg_takes_hud);
+}
 
 // (longshot) The HUD for AMD FSR 3.1's frame interpolation. The game draws its HUD (hearts, minimap, button
 // prompts) into the same picture as the scene, after its gameplay upscale, and has no HUD-less colour. Guessing the HUD
@@ -2369,7 +2384,7 @@ bool framegen_record(VkCommandBuffer cmd, VkImageView src, uint32_t sw, uint32_t
         const int eff_cap = std::min({fg.mult, kMaxMult, framegen_auto::target_cap(mhz, target_choice)});
         const int cap_made = std::max(0, eff_cap - 1);
         const bool guard_on = auto_guard_enabled();
-        const bool heavy_maker = fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted();
+        const bool heavy_maker = framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted);
         if (!fg_auto.was_auto) {
             fg_auto.was_auto = true;
             fg_auto.auto_guard.reset(cap_made, target_choice, heavy_maker);

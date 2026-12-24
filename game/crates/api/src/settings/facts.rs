@@ -472,12 +472,12 @@ impl Names for Ctx<'_> {
                 // bit of status.fgUnavailable)
                 let dlss = (self.setting)("frame_generation_by").unwrap_or(0) == 0
                     || self.status.is_some_and(|s| s.fg_unavailable & 0x80 != 0);
-                // (the slider's top: its choiceTop, the most frames DLSS FG makes here, as settings_host.rs top_in; no
-                // line while DLSS FG reports none, with no capabilities yet or dlss_fg_most 0 (a non-temporal
-                // upscaler): the slider's own 8x then is not the mod's)
+                // (the slider's top: its choiceTop, the most frames the active maker makes here, as
+                // settings_host.rs top_in; no line while the maker reports none, with no capabilities yet or
+                // fg_maker_most 0 (a non-temporal upscaler): the slider's own 8x then is not the mod's)
                 let top = self
                     .caps
-                    .and_then(|c| super::decl::choice_top("dlssFgMost", i64::from(c.dlss_fg_most), c.refresh_mhz))
+                    .and_then(|c| super::decl::choice_top("fgMakerMost", i64::from(c.fg_maker_most), c.refresh_mhz))
                     .map(|t| t.min(8));
                 Some(match top.and_then(|top| mfg_unlocker_line(bits, dlss, top)) {
                     Some(line) => join_hints(line, hint),

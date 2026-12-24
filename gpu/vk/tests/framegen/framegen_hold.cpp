@@ -4,6 +4,8 @@
 // process a case (start, row takes a restart, a slot left, DLSS FG's most, Streamline's steps, then each step).
 #include "self_run.h"
 #include "std_all.h"
+#include "gpu/vk/framegen_route.h"
+namespace framegen_route = mkwvk::framegen_route;
 struct { int framegen; } opts;
 struct { bool offscreen = false; } dev;
 struct { bool failed = false; } fg;

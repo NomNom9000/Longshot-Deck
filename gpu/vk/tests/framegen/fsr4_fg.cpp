@@ -6,7 +6,9 @@
 //     frame (reset or continuous) or on !blend;
 // (c) production framegen_now() / framegen_most() / ON_SETTINGS(framegen) capping: 4x -> FSR 4 (2x) -> 4x.
 #include "check.h"
+#include "gpu/vk/framegen_route.h"
 #include "gpu/vk/thread_stack.h"
+namespace framegen_route = mkwvk::framegen_route;
 #include "std_all.h"
 #include <algorithm>
 #include <atomic>
@@ -529,7 +531,7 @@ TEST_CASE("fsr4_fg_run feeds PQ HUD-less source in Native HDR and falls back if 
     hud.ready = true, hud.pq_made = true, hud.layered = false;
     bool took = false;
     CHECK(fsr4_fg_run(nullptr, f, 0, out_frame, 1920, 1080, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, true, true, 1, &took));
-    CHECK((took && g_frames_calls == 1 && g_seen_present == hudless_img && g_seen_hudless == VK_NULL_HANDLE &&
+    CHECK((took && fsr4_given && g_frames_calls == 1 && g_seen_present == hudless_img && g_seen_hudless == VK_NULL_HANDLE &&
            g_last_pass_kind == 1));
     CHECK(fsr4_given);
 

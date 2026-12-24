@@ -12,6 +12,7 @@
 #include <vulkan/vulkan.h>
 #include "dlss_checks.h"
 #include "framegen_auto.h"
+#include "framegen_route.h"
 #include "upscaler_rows.h"
 #include "vk_present_rect.h"
 #define EXPECT(x) do { if (!(x)) { \

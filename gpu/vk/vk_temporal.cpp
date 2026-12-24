@@ -89,6 +89,7 @@
 #include "vk_fsr3.h"   // (fsr3_wanted: AMD FSR 3.1 upscales with inputs of its own; fsr3_engine: on this chain)
 #include "vk_fsr3_inputs.h"   // (longshot: take_motion, this chain's motion for FSR 3.1's frame interpolation)
 #include "vk_fsr3fi.h"        // (frames_wanted: that interpolation is asked for)
+#include "framegen_route.h"   // (fg_needs_scene_inputs: single framegen scene-inputs gate)
 #include "vk_framegen.h"      // (framegen_on: keep the scene camera for 3D-vs-2D frame generation gating)
 #include "vk_fsr4.h"
 #include "vk_rt.h"      // (longshot, #1449: the motion capture's transform feedback, xfb_capture_begin)
@@ -3543,7 +3544,7 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
     dlss_fg_inputs(cmd, f, cam.projection, cam.current, cam.jitter, motion);
     // (longshot) and AMD FSR 3.1's frame interpolation: this motion, the skinned draws' own in it, over the camera's alone that
     // its own inputs made at this dispatch (vk_fsr3_inputs.h take_motion). Nothing unless it is asked for
-    const bool fsr_wanted = fsr3fi::frames_wanted() || fsr4_fg_wanted();
+    const bool fsr_wanted = framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted);
     const bool fsr_took = motion && fsr_wanted && fsr3_inputs::take_motion(cmd, f.motion.image, rw, rh);
     if (placed) place_told(name_of(mode, native), pre, now, ready == 2, moved, motion, actors, fsr_wanted, fsr_took);
     // (longshot) and NVIDIA DLSS Frame Generation through Streamline (vk_dlssg.cpp): the same inputs. Nothing without it
@@ -3583,7 +3584,10 @@ bool draw_engine(VkCommandBuffer cmd, State& s, int mode, const Camera& cam, uin
 }
 }  // namespace
 
-bool temporal_fg_inputs() { return temporal_mode() == ur::GAME && (fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted()); }
+bool temporal_fg_inputs() {
+    return temporal_mode() == ur::GAME &&
+           framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted);
+}
 
 void temporal_world_depth(VkCommandBuffer cmd, bool known, const Texture* in, const Texture* out, uint32_t out_level) {
     if (!world_depth_wanted() || !in || !out) return;

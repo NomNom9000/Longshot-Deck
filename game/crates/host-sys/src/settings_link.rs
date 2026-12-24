@@ -9,7 +9,7 @@
 use crate::settings_abi::LsSettings;
 
 /// `LS_CAPS_LAYOUT`: moves on with any change of [`LsCapabilities`] or [`LsRendererStatus`].
-pub const CAPS_LAYOUT: u32 = 29;
+pub const CAPS_LAYOUT: u32 = 30;
 /// `LS_CAPS_SIZES`: the output sizes, at most.
 pub const CAPS_SIZES: usize = 64;
 /// `LS_CAPS_NAMES`: the monitors and the GPUs, at most.
@@ -154,8 +154,9 @@ pub struct LsCapabilities {
     pub sizes: [LsSize; CAPS_SIZES],
     pub monitors: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
     pub gpus: [[u8; CAPS_NAME_BYTES]; CAPS_NAMES],
-    /// Most made frames per frame for DLSS FG or FSR 4 FG (`1` = 2x), `0` none.
-    pub dlss_fg_most: u8,
+    /// Selected Fixed frame generation maker's per-frame ceiling (DLSS FG or FSR 4 FG, `1` = 2x;
+    /// `0` no maker cap; may differ from the maker producing frames during Auto or fallback).
+    pub fg_maker_most: u8,
     /// `1`: `RX_VK_DLSS_FG=1` forced DLSS FG; `2`: `RX_VK_FSR4_FG=1` forced FSR 4 FG.
     pub framegen_by_fixed: u8,
     pub n_reshade_files: u16,
@@ -208,7 +209,7 @@ impl Default for LsCapabilities {
             sizes: [LsSize::default(); CAPS_SIZES],
             monitors: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
             gpus: [[0; CAPS_NAME_BYTES]; CAPS_NAMES],
-            dlss_fg_most: 0,
+            fg_maker_most: 0,
             framegen_by_fixed: 0,
             n_reshade_files: 0,
             n_outputs: 0,
@@ -1289,7 +1290,7 @@ mod tests {
                 "sizes",
                 "monitors",
                 "gpus",
-                "dlss_fg_most",
+                "fg_maker_most",
                 "framegen_by_fixed",
                 "n_reshade_files",
                 "n_outputs",

@@ -1,6 +1,6 @@
 // DLSS FG's multiplier stops at its runtime's most + 1 (vk_framegen.cpp framegen_capped): an RTX 50's 6x, an RTX 40's
 // 2x; and everything that sizes or paces frame generation reads the multiplier as it runs (framegen_now), the rows' top
-// is DLSS FG's (#2434 f: system/graphics' Frame generation and its multiplier, choiceTop dlssFgMost).
+// is DLSS FG's (#2434 f: system/graphics' Frame generation and its multiplier, choiceTop fgMakerMost).
 #include "check.h"
 #include <algorithm>
 #include "cut/fg_capped.inc"

@@ -8,7 +8,7 @@
 #pragma once
 #include <stdint.h>
 
-#define LS_CAPS_LAYOUT 29u   /* moves on with any change below: a mirror of another is refused */
+#define LS_CAPS_LAYOUT 30u   /* moves on with any change below: a mirror of another is refused */
 
 /* (each a bit of LsCapabilities.has, in api::settings::decl::CAPABILITIES' order) */
 enum {
@@ -99,7 +99,7 @@ typedef struct LsCapabilities {
     char monitors[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];   /* names as the system gives them: data, never a sentence */
     char gpus[LS_CAPS_NAMES][LS_CAPS_NAME_BYTES];
     /* what the renderer's rows knew alone, as data the game formats */
-    uint8_t dlss_fg_most;     /* the most frames DLSS FG or FSR 4 FG (1 = 2x) makes a frame here, 0 none */
+    uint8_t fg_maker_most;    /* the most frames the selected Fixed frame generation maker (DLSS FG or FSR 4 FG, 1 = 2x; may differ from the maker producing frames during Auto or fallback) makes a frame here, 0 no maker cap */
     uint8_t framegen_by_fixed;   /* 1: RX_VK_DLSS_FG=1 chose DLSS FG; 2: RX_VK_FSR4_FG=1 chose FSR 4 FG */
     uint16_t n_reshade_files; /* the ReShade user presets' files (reshade/presets), in the User preset file's order */
     uint16_t n_outputs;       /* the audio output devices, in the Output device's order after Default */

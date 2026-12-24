@@ -5,6 +5,7 @@
 // On the Debug tab, for testing and not a player's choice: Frame pacing, when each made frame is shown (vk_framegen.cpp).
 #include "settings/module.h"
 
+#include "framegen_route.h"
 #include "framegen_rows.h"
 
 #include <atomic>
@@ -40,8 +41,10 @@ int antilag_row() { return live_antilag.load(std::memory_order_relaxed); }
 bool framegen_by_dlss_offered() { return dlss_fg_unavailable() == FG_SKIP_NONE; }
 /// Whether the Frame generation by row offers AMD FSR 4 FG (3)
 bool framegen_by_fsr4_offered() { return fsr4_fg_unavailable() == FSR4_FG_SKIP_NONE; }
-/// Frame generation by with nothing to choose: RX_VK_DLSS_FG=1 or RX_VK_FSR4_FG=1 chooses for the run
-bool framegen_by_fixed() { return dlss_fg_forced() || fsr4_fg_forced(); }
+/// Frame generation by with nothing to choose: a launch switch chose a maker for the run (framegen_route::fg_forced_maker)
+bool framegen_by_fixed() {
+    return framegen_route::fg_forced_maker(dlss_fg_forced(), fsr4_fg_forced()) != framegen_route::Maker::None;
+}
 
 /// Why frame_generation_multiplier cannot change here now (a reason code), nullptr when it can. A lock only: the cap on the
 /// multiplier that runs is framegen_capped (vk_framegen.cpp), taken in framegen_now where it runs, not here

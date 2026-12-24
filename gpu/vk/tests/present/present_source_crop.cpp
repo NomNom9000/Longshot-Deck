@@ -15,6 +15,7 @@
 #include "gpu/vk/vk_present_rect.h"
 #include "gpu/vk/mod_gfx.h"
 #include "gpu/vk/framegen_auto.h"
+#include "gpu/vk/framegen_route.h"
 using namespace mkwvk;
 using VmaAllocation = void*;
 constexpr int kMaxMult = 8;

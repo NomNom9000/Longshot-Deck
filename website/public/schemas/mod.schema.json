@@ -2016,7 +2016,7 @@
           "choiceTop": {
             "description": "(Longshot's own area mods only; choice or slider) the capability whose number its values stop at",
             "enum": [
-              "dlssFgMost",
+              "fgMakerMost",
               "displayHzTarget"
             ]
           },

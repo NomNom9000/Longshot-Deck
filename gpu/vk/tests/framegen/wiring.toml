@@ -47,7 +47,7 @@ has = [
   "framegen_auto::clamp_auto_made",
   "if (guard_on && (dec.max_made <= 0 || dec.max_made < cap_made))",
   "if (!on || opts.framegen != 1) fg_auto.was_auto = false;",
-  "fsr3fi::frames_wanted() != 0",
+  "framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted)",
   "const bool have_gpu_delta = !gap && fg_auto.last_gpu_ns > 0 && gpu_now >= fg_auto.last_gpu_ns;",
   "have_gpu_delta, pace_bad",
 ]

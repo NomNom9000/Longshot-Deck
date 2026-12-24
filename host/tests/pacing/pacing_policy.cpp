@@ -8,9 +8,11 @@
 #include <vector>
 #include "gpu/vk/compat/longshot_env.h"
 #include "gpu/vk/fps_stats.h"
+#include "gpu/vk/framegen_route.h"
 #include "gpu/vk/vk_api.h"
 
 namespace fps_stats = mkwvk::fps_stats;
+namespace framegen_route = mkwvk::framegen_route;
 struct { int fps_cap = 0, fps_cap_custom = 45, vsync = 0, framegen = 0; } opts;
 namespace headset { bool on() { return false; } }   // (vk_headset.h)
 int refresh_mhz = 0;

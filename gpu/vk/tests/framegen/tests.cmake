@@ -7,6 +7,7 @@ ls_test(framegen_scale SOURCES fg_scale.cpp CUTS fg_scale_filters fg_scale_shade
         TIMEOUT 300)
 ls_test(framegen_scale_glsl SOURCES fg_scale_spirv.cpp NEEDS glslang)
 ls_test(framegen_gate SOURCES framegen_gate.cpp CUTS fg_wanted WARN)
+ls_test(framegen_route SOURCES framegen_route.cpp WARN)
 ls_test(framegen_resources SOURCES framegen_resources.cpp CUTS fg_resources_structs fg_resources_functions NEEDS vulkan_headers
         FLAGS -O2 -Wno-missing-field-initializers WARN)
 ls_test(framegen_hold SOURCES framegen_hold.cpp NO_DOCTEST CUTS fg_hold_restart_value fg_hold fg_hold_start WARN)

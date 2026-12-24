@@ -7,9 +7,11 @@
 #include <cstddef>
 #include <limits>
 #include "gpu/vk/upscaler_rows.h"
+#include "gpu/vk/framegen_route.h"
 #include "gpu/vk/fsr4_models.h"
 namespace ur = mkwvk::upscaler_rows;
 namespace upscaler_rows = mkwvk::upscaler_rows;
+namespace framegen_route = mkwvk::framegen_route;
 bool fsr4_test_protect(void*, bool, uintptr_t*) { return false; }   // (fsr4_models.cpp's, for its SHA-256 alone)
 using VkFormat = int;
 constexpr int VK_FORMAT_B10G11R11_UFLOAT_PACK32 = 122, VK_FORMAT_R16G16B16A16_SFLOAT = 97;

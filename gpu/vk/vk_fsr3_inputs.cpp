@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "dlss_math.h"
+#include "framegen_route.h"
 #include "temporal_jitter.h"
 #include "upscaler_rows.h"
 #include "vk_draw.h"   // (descriptors_disturbed)
@@ -229,13 +230,15 @@ VkImageView depth_view(Texture* t) {
 
 } // namespace
 
-bool wanted() { return fsr3_wanted() || fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted(); }
+bool wanted() {
+    return fsr3_wanted() || framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted);
+}
 
 bool scene_format(VkFormat format) {
     if (format == VK_FORMAT_B10G11R11_UFLOAT_PACK32) return true;
     // (frame interpolation at any multiplier and at Auto: frames_wanted says whether Frame generation is on and asks for it)
     return format == VK_FORMAT_R16G16B16A16_SFLOAT && scene_rgba16f() &&
-           (fsr3fi::frames_wanted() != 0 || fsr4_fg_wanted());
+           framegen_route::fg_needs_scene_inputs([] { return fsr3fi::frames_wanted() != 0; }, fsr4_fg_wanted);
 }
 
 bool colour_pair(VkFormat input, VkFormat output) {

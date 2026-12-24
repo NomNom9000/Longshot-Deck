@@ -5,6 +5,8 @@
 #include "settings_stand_in.h"
 #define NEED(...) CHECK((__VA_ARGS__))
 #include "std_all.h"
+#include "gpu/vk/framegen_route.h"
+namespace framegen_route = mkwvk::framegen_route;
 #include <condition_variable>
 #include <initializer_list>
 #define VK_NO_PROTOTYPES

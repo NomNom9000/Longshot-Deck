@@ -116,7 +116,7 @@ fn mfg_unlocker_heads_the_multipliers_help() {
     let mut a = At::new();
     a.settings.insert("frame_generation_by", 0);
     // (DLSS FG makes 5 frames at most here, an RTX 50's runtime: the slider's top 6x)
-    let most = |n: u8| Some(LsCapabilities { dlss_fg_most: n, ..LsCapabilities::default() });
+    let most = |n: u8| Some(LsCapabilities { fg_maker_most: n, ..LsCapabilities::default() });
     a.caps = most(5);
     // (the hint's first paragraph: the line before the rest, "%s\n\n%s")
     let lead = |a: &At, v: i64| {
@@ -148,7 +148,7 @@ fn mfg_unlocker_heads_the_multipliers_help() {
     // slider's own 8x is not the mod's)
     for bits in [ROW_MFG_UNLOCKER_FROM_2X, ROW_MFG_UNLOCKER_FROM_3X] {
         a.s.row_bits = bits;
-        for (caps, why) in [(None, "no capabilities"), (most(0), "dlss_fg_most 0")] {
+        for (caps, why) in [(None, "no capabilities"), (most(0), "fg_maker_most 0")] {
             a.caps = caps;
             for v in 2..=8 {
                 assert!(!lead(&a, v).is_some_and(|l| is_line(&l)), "{why} (bits {bits:#x}): none at {v}x");
