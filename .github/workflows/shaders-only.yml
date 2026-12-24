@@ -1,0 +1,18 @@
+name: Build Shaders Only
+on:
+  workflow_dispatch:
+jobs:
+  shaders:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends spirv-tools build-essential
+      - uses: jdx/mise-action@v2
+        with:
+          install: true
+          cache: true
+      - run: scripts/ci_shaders.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: longshot-gen-shaders
+          path: gen/shaders
