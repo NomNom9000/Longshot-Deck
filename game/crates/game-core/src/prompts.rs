@@ -232,6 +232,19 @@ fn pad_code_button(c: u32) -> Option<usize> {
     (BIND_BASE..BIND_BASE + pads).contains(&c).then(|| ((c - BIND_BASE) / PADDLE as u32 % SW_N as u32) as usize)
 }
 
+/// The input whose icon a text's code shows on this face (the keyboard's: a key; a code [`pad_code`] gave: its pad input,
+/// a paddle's on every face), `None` for the Switch's own code or another face's.
+fn input_shown(c: u32, face: i32, slots: &[(u8, u8)]) -> Option<i32> {
+    if face == KEYBOARD {
+        return slots.get(c.checked_sub(SLOT_BASE)? as usize).map(|&(_, key)| i32::from(key));
+    }
+    if (PADDLE_BASE..PADDLE_BASE + SW_N as u32 * PADDLES).contains(&c) {
+        return Some(PADDLE + ((c - PADDLE_BASE) % PADDLES) as i32);
+    }
+    let at = c.checked_sub(BIND_BASE)?;
+    (at / PADDLE as u32 / SW_N as u32 == face as u32).then(|| (at % PADDLE as u32) as i32)
+}
+
 /// Whether the font has an icon for pad input `pad`: none bound has none, nor a paddle in a font built before theirs
 /// ([`PADDLES_BUILT`]).
 fn has_icon(pad: i32) -> bool {
@@ -270,16 +283,6 @@ fn button_of(c: u32, slots: &[(u8, u8)]) -> Option<usize> {
         return slots.get((c - SLOT_BASE) as usize).map(|&(b, _)| usize::from(b)).filter(|&b| b < SW_N);
     }
     pad_code_button(c)
-}
-
-/// The input whose icon a text's code shows on this face (the keyboard's: a key), `None` for the Switch's own code or
-/// another face's.
-fn input_shown(c: u32, face: i32, slots: &[(u8, u8)]) -> Option<i32> {
-    if face == KEYBOARD {
-        return slots.get(c.checked_sub(SLOT_BASE)? as usize).map(|&(_, key)| i32::from(key));
-    }
-    let at = c.checked_sub(BIND_BASE)? / PAD_ART_N as u32;
-    (at / SW_N as u32 == face as u32).then(|| ((c - BIND_BASE) % PAD_ART_N as u32) as i32)
 }
 
 /// The face buttons' icons on the pause menu's Basic Controls picture, which is prepared once, at the start, for the

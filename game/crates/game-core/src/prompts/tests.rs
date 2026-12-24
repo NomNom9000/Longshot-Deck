@@ -1445,6 +1445,22 @@ fn a_button_without_an_icon_shows_its_default_in_the_layout_the_others_are_on() 
     assert_eq!(shown([NO, 4, 2, 0], 0), 1, "the south button is Y's, the east one free");
 }
 
+/// An icon's code is read back as the input it was given for, as a hint kept out of play needs it.
+#[test]
+fn an_icons_code_says_its_input() {
+    for face in 0..KEYBOARD {
+        for b in 0..SW_N {
+            for pad in (0..PAD_ART_N).filter(|&p| has_icon(p)) {
+                let c = pad_code(b, pad, 0, face);
+                assert_eq!(input_shown(c, face, &[]), Some(pad), "face {face}, button {b}, input {pad}");
+                // (a paddle's icon is one for every face, the others' are each face's own)
+                let other = input_shown(c, (face + 1) % KEYBOARD, &[]);
+                assert_eq!(other, (pad >= PADDLE).then_some(pad), "face {face}'s on another, button {b}, input {pad}");
+            }
+        }
+    }
+}
+
 #[test]
 fn the_hint_row_shows_the_in_play_inputs() {
     use crate::actors::carries;
@@ -1459,6 +1475,7 @@ fn the_hint_row_shows_the_in_play_inputs() {
         fake::map(a, 0x1000);
     }
     locations::reset();
+    locations::set_fields(crate::layout::queries::BUILD);
     locations::set(Location::actors_vtable, vtable);
     fake::write_u64(link, vtable);
     fake::write_u64(link + layout::COMPONENTS.offset(), components);

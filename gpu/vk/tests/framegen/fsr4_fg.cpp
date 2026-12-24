@@ -531,6 +531,7 @@ TEST_CASE("fsr4_fg_run feeds PQ HUD-less source in Native HDR and falls back if 
     CHECK(fsr4_fg_run(nullptr, f, 0, out_frame, 1920, 1080, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, true, true, 1, &took));
     CHECK((took && g_frames_calls == 1 && g_seen_present == hudless_img && g_seen_hudless == VK_NULL_HANDLE &&
            g_last_pass_kind == 1));
+    CHECK(fsr4_given);
 
     // 2. Native HDR + hud.ready + !hud.pq_made (PQ HUD-less unavailable):
     //    Must refuse to interpolate HUD-baked frame so FSR 3.1 FI's HUD-marked alpha path takes over instead.
@@ -539,6 +540,7 @@ TEST_CASE("fsr4_fg_run feeds PQ HUD-less source in Native HDR and falls back if 
     took = true;
     CHECK_FALSE(fsr4_fg_run(nullptr, f, 0, out_frame, 1920, 1080, VK_FORMAT_A2B10G10R10_UNORM_PACK32, 1, true, true, 2, &took));
     CHECK((!took && g_frames_calls == 0 && g_last_pass_kind == 0));
+    CHECK_FALSE(fsr4_given);
 
     // 3. Native HDR + hud.ready + hud.pq_made + fg_hud_fsr4_pq pipeline unavailable:
     //    Passes both present_src (with HUD) and hudless_src (PQ HUD-less) so FFX extracts HUD without corrupting interpolation.
