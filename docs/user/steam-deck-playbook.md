@@ -115,6 +115,10 @@ resolution. The player can move the resolution row by hand, in which case the ga
 The Output resolution starts at the display's own size, 1280x800 on a Deck at its panel; the frame-rate cap is 60 by
 default.
 
+The Deck CPU profile also leaves all 4 physical cores available to guest and renderer work, batches compute-fallback
+mesh draws more aggressively, and runs the recorder at normal priority. It keeps the existing renderer fast paths for
+descriptors, pipelines, texture descriptors, and CPU write-back tracking.
+
 **Graphics → Global → GPU performance** is for the Steam Deck (LCD and OLED) only; other systems lock the row and
 their clocks stay with the driver. It applies after a restart. On SteamOS, leave your own manual clock in place
 to keep using it. With automatic clocks in SteamOS, choose one of the following.

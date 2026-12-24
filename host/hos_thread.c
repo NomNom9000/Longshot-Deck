@@ -13,6 +13,7 @@
 #include "hos_crash_record.h"
 #include "hos_report_prefixes.h"
 #include "mod_module.h"
+#include "deck_identity.h"
 #ifndef LONGSHOT_ENV_H   /* (env_on: the switches' one rule) */
 #include "../gpu/vk/compat/longshot_env.h"
 #endif
@@ -1475,6 +1476,16 @@ uint64_t hos_reserved_cpus(void) {
         } else {
             hos_log("vk: HOS_RESERVE_CORE_MASK override: %#llx", (unsigned long long)mask);
         }
+        return mask;
+    }
+
+    // The Steam Deck Zen 2 has 4 physical / 8 logical CPUs. Reserving one
+    // physical core for replay leaves only 3 cores for the game's work and
+    // can recreate the submission bottleneck on small multicore devices.
+    // An explicit HOS_RESERVE_CORE setting remains an opt-in override.
+    const char* reserve = getenv("HOS_RESERVE_CORE");
+    if (!reserve && deck_identity_read() != DECK_ID_UNKNOWN) {
+        hos_log("vk: Steam Deck: no replay core reserved (HOS_RESERVE_CORE=1 opts in)");
         return mask;
     }
 

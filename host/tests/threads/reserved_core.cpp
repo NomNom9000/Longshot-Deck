@@ -2,6 +2,7 @@
 // process's affinity (#522) on Windows' enhanced and legacy paths and Linux's, none on too few cores; the cores of the
 // largest L3; Linux cpulists. And the replay thread's placement (vk_replay.cpp): its log says where it really runs.
 #include "check.h"
+#include "source_text.h"
 #include <atomic>
 #include <cstdarg>
 #include <cstdio>
@@ -32,6 +33,7 @@ struct Machine {
     bool ex_fails = false;            // (GetLogicalProcessorInformationEx fails: the legacy path)
     const char* cpu_core = nullptr;   // (Linux: /sys/devices/cpu_core/cpus)
     const char* reserve = nullptr;    // (HOS_RESERVE_CORE)
+    bool steam_deck = false;          // (DMI identity for the Steam Deck no-reserve policy)
     uint64_t thread = 0;              // (the calling thread's affinity)
 } M;
 static DWORD last_error;
@@ -90,6 +92,15 @@ static char fake_file;
 #define fgets(s, n, f) (std::snprintf((s), (n), "%s", M.cpu_core), (s))
 #define fclose(f) ((void)(f))
 static void hos_log(const char*, ...) {}
+
+typedef enum DeckIdentity {
+    DECK_ID_UNKNOWN = 0,
+    DECK_ID_LCD = 1,
+    DECK_ID_OLED = 2
+} DeckIdentity;
+static inline DeckIdentity deck_identity_read(void) {
+    return M.steam_deck ? DECK_ID_LCD : DECK_ID_UNKNOWN;
+}
 
 #undef _WIN32
 #define _WIN32 1
@@ -167,6 +178,13 @@ static void reserved(uint64_t (*call)(uint64_t), uint64_t proc, uint64_t want) {
     const uint64_t got = call(proc);
     CHECK(got == want);
     CHECK((!proc || !(got & ~proc)));   // (wholly inside the process's mask)
+}
+
+TEST_CASE("Steam Deck leaves the replay core in the guest/core pool") {
+    const std::string host = read_repo_file("host/hos_thread.c");
+    CHECK(src_has(host, "deck_identity_read() != DECK_ID_UNKNOWN"));
+    CHECK(src_has(host, "no replay core reserved"));
+    CHECK(src_has(host, "HOS_RESERVE_CORE=1 opts in"));
 }
 
 TEST_CASE("the reserved core: the last of the fastest kind, inside the process's mask") {
