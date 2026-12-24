@@ -794,10 +794,13 @@ bool import_dma_buf_pieces(uint64_t lo, uint64_t hi, uint64_t piece, Pool& p) {
             VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
             vkCreateFence(dev.device, &fi, nullptr, &fence);
         }
-        {   // (on the queue, as the sparse textures' binds: nothing uses the new buffer yet, so no wait for earlier work)
+        {   // (nothing uses the new buffer yet, so no wait for earlier work. present_mu whichever queue binds: a wait for the
+            // whole device is made under it (device_wait_idle_locked), and no queue may be used meanwhile)
             std::lock_guard qk(dev.present_mu);
-            queue_flush_locked();
-            res = vkQueueBindSparse(dev.queue, 1, &si, fence);
+            std::unique_lock pq(dev.present_queue_mu, std::defer_lock);
+            if (dev.dma_buf_sparse_queue == dev.queue) queue_flush_locked();   // (what the replay holds for this queue goes first)
+            else if (dev.dma_buf_sparse_queue == dev.present_queue) pq.lock();
+            res = vkQueueBindSparse(dev.dma_buf_sparse_queue, 1, &si, fence);
         }
         if (res == VK_SUCCESS) {
             res = vkWaitForFences(dev.device, 1, &fence, VK_TRUE, UINT64_MAX);
@@ -851,10 +854,10 @@ bool import_dma_buf(uint64_t lo, uint64_t hi, Pool& p) {
         if (dmabuf_memfd >= 0)
             logf("vk: dma-bufs of at most %llu MB (udmabuf's limit %llu MB); larger pools %s", (unsigned long long)(piece >> 20),
                  (unsigned long long)(dmabuf_limit >> 20),
-                 dev.sparse_buffers ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
+                 dev.dma_buf_sparse_queue ? "are several, in a sparse buffer" : "are host-pointer imports (no sparse binding)");
     }
     if (dmabuf_memfd < 0 || (lo & 4095) || (hi & 4095)) return false;
-    if (hi - lo > piece && !dev.sparse_buffers) return false;
+    if (hi - lo > piece && !dev.dma_buf_sparse_queue) return false;
     radv_import_headroom(hi - lo);
     if (hi - lo > piece) {
         if (!import_dma_buf_pieces(lo, hi, piece, p)) return false;

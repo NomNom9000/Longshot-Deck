@@ -134,7 +134,7 @@ struct Device {
          buffer_marker = false, // (RX_VK_CHECKPOINTS=1 without the NV extension: VK_AMD_buffer_marker, AMD and Intel)
          device_fault = false,  // (VK_EXT_device_fault: what a lost device faulted on)
          sparse_images = false, // (sparse resident 2D images on the queue: the terrain's huge arrays)
-         sparse_buffers = false, // (sparse-bound buffers on the queue: a pool imported as several dma-bufs)
+         sparse_buffers = false, // (sparse-bound buffers on the queue: the sparse mirrors)
          view_2d_of_3d = false, // (VK_EXT_image_2d_view_of_3d: a 3D texture a 2D sample instruction reads)
          memory_priority = false, // (VK_EXT_memory_priority with its feature, asked for by RX_VK_MEMORY_PRIORITY: vk_vma.cpp)
          coop_matrix = false,   // (VK_KHR_cooperative_matrix with its feature)
@@ -216,6 +216,9 @@ struct Device {
     bool present_queue_supported = false;
     QueueMutex present_queue_mu{false};
     uint32_t present_family = 0;   // (present_queue's family, the swapchain's images shared with it)
+    // (longshot) binds a guest pool imported as several dma-bufs (dma_buf_queue.h): `queue` where it binds sparse memory, else a
+    // queue of another family, which may be present_queue. VK_NULL_HANDLE: no queue does. Used under present_mu, whichever it is
+    VkQueue dma_buf_sparse_queue = VK_NULL_HANDLE;
     // (longshot) the presenter thread's use of the swapchain (vk_replay.cpp presenter_loop): held over its present call, which it
     // makes on the presents' own queue under that queue's lock (present_mu or present_queue_mu), so taken after both, never before
     QueueMutex presenter_queue_mu{false};

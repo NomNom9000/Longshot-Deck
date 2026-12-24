@@ -48,6 +48,9 @@ ls_test(import_buffer_binding SOURCES import_buffer_binding.cpp NO_DOCTEST CUTS 
         INCLUDES "${REPO}/gpu/vk" NEEDS vulkan_headers unix FLAGS ${ibb_flags} WARN TIMEOUT 300)
 ls_test(import_buffer_binding_dma SOURCES import_buffer_binding.cpp NO_DOCTEST CUTS import_binding DEFINES TEST_DMA_FALLBACK=1
         INCLUDES "${REPO}/gpu/vk" NEEDS vulkan_headers unix FLAGS ${ibb_flags} WARN TIMEOUT 300)
+ls_test(import_sparse_queue SOURCES import_sparse_queue.cpp CUTS import_sparse_queue import_sparse_queue_ask
+        import_sparse_queue_fetch NEEDS vulkan_headers unix WARN
+        FLAGS -Wno-missing-field-initializers)
 ls_test(import_dead SOURCES import_dead.cpp NO_DOCTEST CUTS memory_guest_pool import_dead_code import_dead_grace submit_give_back INCLUDES "${REPO}/gpu/vk"
         NEEDS unix FLAGS -O1 WARN)
 ls_test(mem_check SOURCES mem_check.cpp NO_DOCTEST INCLUDES "${REPO}/gpu/vk" WARN)

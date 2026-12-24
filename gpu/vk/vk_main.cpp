@@ -48,6 +48,7 @@
 #include "vk_fsr4_fg.h"
 #include "vk_xess.h"
 #include "vk_headset.h"
+#include "dma_buf_queue.h"
 #include "vk_reflex.h"
 #include "vk_antilag.h"
 #include "vk_gpu_clock.h"
@@ -1401,6 +1402,11 @@ bool create_device() {
         if (g_dlss_async_family != UINT32_MAX) queues(g_dlss_async_family, async_index + 1);
         logf("vk: async DLSS: %s", g_dlss_async_family != UINT32_MAX ? "on, a compute queue for it (RX_VK_ASYNC_DLSS=0: off)" : "off, the GPU has no compute queue to spare");
     }
+    // (longshot) The queue that binds a guest pool of several dma-bufs (dma_buf_queue.h). RADV before Mesa 25.1 binds sparse
+    // memory on a family of its own only: such a pool was refused there, and foliage was lit every other frame (#2608)
+    const uint32_t bind_family = dev.dma_buf_import && f.features.sparseBinding
+                                     ? dma_buf_sparse_family(families.data(), n, dev.queue_family, compute_family) : UINT32_MAX;
+    if (bind_family != UINT32_MAX) queues(bind_family, 1);
     // (longshot) The queues' global priority (VK_KHR_global_priority, else VK_EXT_global_priority): the replay's queue's is
     // the device policy's (device_policy.h replay_queue_priority: none by default; with the Debug tab's Game queue priority
     // row at Low, low with NVIDIA's driver on Windows and a fixed frame generation multiplier at the start; its switch over
@@ -1599,6 +1605,11 @@ bool create_device() {
     dev.present_family = dev.queue_family;
     if (compute_family != UINT32_MAX) vkGetDeviceQueue(dev.device, compute_family, 0, &dev.present_queue), dev.present_family = compute_family;
     if (gate_queue) vkGetDeviceQueue(dev.device, dev.queue_family, 1, &dev.present_queue), dev.present_family = dev.queue_family;
+    dev.dma_buf_sparse_queue = VK_NULL_HANDLE;
+    if (bind_family != UINT32_MAX) vkGetDeviceQueue(dev.device, bind_family, 0, &dev.dma_buf_sparse_queue);
+    if (bind_family != UINT32_MAX && bind_family != dev.queue_family)
+        logf("vk: pools of several dma-bufs are bound on queue family %u%s: the graphics family binds no sparse memory", bind_family,
+             bind_family == compute_family ? ", the presents'" : "");
     dev.headset_queue = VK_NULL_HANDLE;
     if (g_dlss_async_family != UINT32_MAX) vkGetDeviceQueue(dev.device, g_dlss_async_family, async_index, &g_dlss_async_queue);
     if (headset_queue >= 0)

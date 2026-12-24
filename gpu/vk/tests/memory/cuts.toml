@@ -367,6 +367,36 @@ parts = [{block = "void destroy_import_buffer("}, {block = "bool import_on_hold(
          {block = "bool import_dma_buf("}, {block = "bool import_pool("}]
 replace = [["#ifdef __linux__", "#if TEST_DMA_FALLBACK"]]
 
+# (import_sparse_queue: a pool of several dma-bufs, bound on the queue that can)
+[import_sparse_queue]
+source = "gpu/vk/vk_memory.cpp"
+parts = [{block = "bool import_dma_buf_pieces("}, {block = "bool import_dma_buf("}]
+
+[[import_sparse_queue.mutant]]
+name = "the presents' queue binds without its lock"
+replace = [["else if (dev.dma_buf_sparse_queue == dev.present_queue) pq.lock();", ""]]
+
+[[import_sparse_queue.mutant]]
+name = "a queue of its own flushes what the replay holds"
+replace = [["if (dev.dma_buf_sparse_queue == dev.queue) queue_flush_locked();", "queue_flush_locked(); if (dev.dma_buf_sparse_queue == dev.queue) {}"]]
+
+# (create_device: the family asked for before the device is made, and its queue fetched after)
+[import_sparse_queue_ask]
+source = "gpu/vk/vk_main.cpp"
+between = ["    const uint32_t bind_family = dev.dma_buf_import", "    // (longshot) The queues' global priority (VK_KHR_global_priority"]
+
+[[import_sparse_queue_ask.mutant]]
+name = "the binding family's queue is not asked for"
+replace = [["if (bind_family != UINT32_MAX) queues(bind_family, 1);", ""]]
+
+[import_sparse_queue_fetch]
+source = "gpu/vk/vk_main.cpp"
+between = ["    dev.dma_buf_sparse_queue = VK_NULL_HANDLE;", "    dev.headset_queue = VK_NULL_HANDLE;"]
+
+[[import_sparse_queue_fetch.mutant]]
+name = "the binding queue is not fetched"
+replace = [["if (bind_family != UINT32_MAX) vkGetDeviceQueue(dev.device, bind_family, 0, &dev.dma_buf_sparse_queue);", ""]]
+
 # (import_dead: the dead imports' code and the evicted pools' wait at imports_give_back's head)
 [import_dead_code]
 source = "gpu/vk/vk_memory.cpp"
